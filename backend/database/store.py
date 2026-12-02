@@ -1,0 +1,208 @@
+"""Small SQLite repository. Services group related writes in one transaction."""
+
+from __future__ import annotations
+
+import json
+import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
+from pathlib import Path
+from typing import Any
+
+TABLES = frozenset({"projects", "tasks", "sprints", "ceremonies", "coach_replies"})
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS projects (
+    id TEXT PRIMARY KEY,
+    data TEXT NOT NULL CHECK(json_valid(data))
+);
+CREATE TABLE IF NOT EXISTS sprints (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    data TEXT NOT NULL CHECK(json_valid(data)),
+    UNIQUE(id, project_id)
+);
+CREATE TABLE IF NOT EXISTS tasks (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    sprint_id TEXT,
+    story_id TEXT,
+    data TEXT NOT NULL CHECK(json_valid(data)),
+    FOREIGN KEY(sprint_id, project_id) REFERENCES sprints(id, project_id),
+    UNIQUE(project_id, story_id)
+);
+CREATE TABLE IF NOT EXISTS artifacts (
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    kind TEXT NOT NULL,
+    version INTEGER NOT NULL CHECK(version > 0),
+    updated_at TEXT NOT NULL,
+    data TEXT NOT NULL CHECK(json_valid(data)),
+    PRIMARY KEY(project_id, kind)
+);
+CREATE TABLE IF NOT EXISTS ceremonies (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    sprint_id TEXT NOT NULL,
+    data TEXT NOT NULL CHECK(json_valid(data)),
+    FOREIGN KEY(sprint_id, project_id) REFERENCES sprints(id, project_id) ON DELETE CASCADE
+);
+CREATE TABLE IF NOT EXISTS coach_replies (
+    id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    data TEXT NOT NULL CHECK(json_valid(data))
+);
+CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_id);
+CREATE INDEX IF NOT EXISTS idx_sprints_project ON sprints(project_id);
+CREATE INDEX IF NOT EXISTS idx_ceremonies_project ON ceremonies(project_id);
+CREATE INDEX IF NOT EXISTS idx_coach_project ON coach_replies(project_id);
+PRAGMA user_version = 1;
+"""
+
+
+def encode(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, allow_nan=False)
+
+
+class Repository:
+    def __init__(self, connection: sqlite3.Connection) -> None:
+        self.connection = connection
+
+    def get(self, table: str, record_id: str) -> dict | None:
+        assert table in TABLES
+        row = self.connection.execute(
+            f"SELECT data FROM {table} WHERE id = ?", (record_id,)
+        ).fetchone()
+        return json.loads(row[0]) if row else None
+
+    def list(self, table: str, project_id: str | None = None) -> list[dict]:
+        assert table in TABLES
+        if project_id is None:
+            rows = self.connection.execute(f"SELECT data FROM {table} ORDER BY rowid").fetchall()
+        else:
+            rows = self.connection.execute(
+                f"SELECT data FROM {table} WHERE project_id = ? ORDER BY rowid", (project_id,)
+            ).fetchall()
+        return [json.loads(row[0]) for row in rows]
+
+    def project_page(self, offset: int, limit: int) -> list[dict]:
+        # SQLite binds signed 64-bit integers; a larger offset is past every row.
+        if offset > 2**63 - 1:
+            return []
+        rows = self.connection.execute(
+            "SELECT data FROM projects ORDER BY rowid LIMIT ? OFFSET ?", (limit, offset)
+        )
+        return [json.loads(data) for (data,) in rows]
+
+    def linked_stories(self, project_id: str) -> set[str]:
+        rows = self.connection.execute(
+            "SELECT story_id FROM tasks WHERE project_id = ? AND story_id IS NOT NULL",
+            (project_id,),
+        )
+        return {story_id for (story_id,) in rows}
+
+    def daily_outside(self, sprint_id: str, start: str, end: str) -> bool:
+        row = self.connection.execute(
+            "SELECT 1 FROM ceremonies WHERE sprint_id = ? "
+            "AND json_extract(data, '$.kind') = 'daily' "
+            "AND json_extract(data, '$.occurred_on') NOT BETWEEN ? AND ? LIMIT 1",
+            (sprint_id, start, end),
+        ).fetchone()
+        return row is not None
+
+    def artifacts(self, project_id: str) -> dict[str, dict]:
+        rows = self.connection.execute(
+            "SELECT kind, data, version FROM artifacts WHERE project_id = ?", (project_id,)
+        )
+        return {
+            kind: {"data": json.loads(data), "version": version} for kind, data, version in rows
+        }
+
+    def saved_kinds(self, project_id: str) -> set[str]:
+        rows = self.connection.execute(
+            "SELECT kind FROM artifacts WHERE project_id = ?", (project_id,)
+        )
+        return {kind for (kind,) in rows}
+
+    def save(self, table: str, record: dict) -> dict:
+        assert table in TABLES
+        columns = {"id": record["id"], "data": encode(record)}
+        if table != "projects":
+            columns["project_id"] = record["project_id"]
+        if table in {"tasks", "ceremonies"}:
+            columns["sprint_id"] = record["sprint_id"]
+        if table == "tasks":
+            columns["story_id"] = record["story_id"]
+        names = ", ".join(columns)
+        placeholders = ", ".join("?" for _ in columns)
+        updates = ", ".join(f"{name} = excluded.{name}" for name in columns if name != "id")
+        self.connection.execute(
+            f"INSERT INTO {table} ({names}) VALUES ({placeholders}) "
+            f"ON CONFLICT(id) DO UPDATE SET {updates}",
+            tuple(columns.values()),
+        )
+        return record
+
+    def delete(self, table: str, record_id: str) -> None:
+        assert table in TABLES
+        self.connection.execute(f"DELETE FROM {table} WHERE id = ?", (record_id,))
+
+    def artifact(self, project_id: str, kind: str) -> dict | None:
+        row = self.connection.execute(
+            "SELECT data, version, updated_at FROM artifacts WHERE project_id = ? AND kind = ?",
+            (project_id, kind),
+        ).fetchone()
+        if not row:
+            return None
+        return {
+            "project_id": project_id,
+            "kind": kind,
+            "data": json.loads(row[0]),
+            "version": row[1],
+            "updated_at": row[2],
+        }
+
+    def save_artifact(self, record: dict) -> dict:
+        self.connection.execute(
+            "INSERT INTO artifacts (project_id, kind, data, version, updated_at) "
+            "VALUES (?, ?, ?, ?, ?) ON CONFLICT(project_id, kind) DO UPDATE SET "
+            "data = excluded.data, version = excluded.version, updated_at = excluded.updated_at",
+            (
+                record["project_id"],
+                record["kind"],
+                encode(record["data"]),
+                record["version"],
+                record["updated_at"],
+            ),
+        )
+        return record
+
+
+class Database:
+    def __init__(self, path: str) -> None:
+        self.path = path
+
+    def connect(self) -> sqlite3.Connection:
+        connection = sqlite3.connect(self.path, timeout=10)
+        connection.execute("PRAGMA foreign_keys = ON")
+        return connection
+
+    def initialize(self) -> None:
+        Path(self.path).parent.mkdir(parents=True, exist_ok=True)
+        with self.transaction() as repo:
+            version = repo.connection.execute("PRAGMA user_version").fetchone()[0]
+            if version > 1:
+                raise RuntimeError("Database schema is newer than this application")
+            repo.connection.executescript(SCHEMA)
+
+    @contextmanager
+    def transaction(self, *, write: bool = False) -> Iterator[Repository]:
+        connection = self.connect()
+        try:
+            connection.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            yield Repository(connection)
+            connection.commit()
+        except BaseException:
+            connection.rollback()
+            raise
+        finally:
+            connection.close()
