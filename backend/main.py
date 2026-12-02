@@ -1,0 +1,149 @@
+"""Run from the repository root: python -m uvicorn backend.main:app --reload."""
+
+import logging
+import sqlite3
+from contextlib import asynccontextmanager
+from pathlib import Path
+
+from fastapi import FastAPI, Request
+from fastapi.exceptions import RequestValidationError
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.openapi.docs import get_swagger_ui_html, get_swagger_ui_oauth2_redirect_html
+from fastapi.responses import JSONResponse
+from fastapi.staticfiles import StaticFiles
+from pydantic import ValidationError
+from starlette.exceptions import HTTPException
+
+from backend.ai.provider import CoachProvider, OpenRouterProvider
+from backend.api.routes import router
+from backend.config import Settings
+from backend.database.store import Database
+from backend.services.coach import CoachService
+from backend.services.errors import DomainError
+from backend.services.projects import ProjectService
+
+logger = logging.getLogger(__name__)
+
+
+def create_app(settings: Settings | None = None, provider: CoachProvider | None = None) -> FastAPI:
+    settings = settings or Settings.from_env()
+    database = Database(settings.database_path)
+    projects = ProjectService(database)
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI):
+        database.initialize()
+        yield
+
+    app = FastAPI(
+        title="УНЦ-5 — ИИ-тренер",
+        version="1.0.0",
+        lifespan=lifespan,
+        docs_url=None,
+        redoc_url=None,
+    )
+    app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")
+
+    @app.get("/docs", include_in_schema=False)
+    def documentation():
+        return get_swagger_ui_html(
+            openapi_url="/openapi.json",
+            title=f"{app.title} — API",
+            swagger_js_url="/static/swagger/swagger-ui-bundle.js",
+            swagger_css_url="/static/swagger/swagger-ui.css",
+            swagger_favicon_url="data:,",
+            oauth2_redirect_url="/docs/oauth2-redirect",
+        )
+
+    @app.get("/docs/oauth2-redirect", include_in_schema=False)
+    def oauth_redirect():
+        return get_swagger_ui_oauth2_redirect_html()
+
+    app.state.projects = projects
+    app.state.coach = CoachService(projects, provider or OpenRouterProvider(settings))
+
+    @app.exception_handler(DomainError)
+    async def domain_error(request: Request, exc: DomainError) -> JSONResponse:
+        return JSONResponse(
+            status_code=exc.status,
+            content={"error": {"code": exc.code, "message": exc.message}},
+            headers={"Retry-After": "60"} if exc.status == 429 else None,
+        )
+
+    @app.exception_handler(HTTPException)
+    async def http_error(request: Request, exc: HTTPException) -> JSONResponse:
+        return JSONResponse(
+            status_code=exc.status_code,
+            content={"error": {"code": "http_error", "message": str(exc.detail)}},
+            headers=exc.headers,
+        )
+
+    async def validation_error(request: Request, exc: ValidationError) -> JSONResponse:
+        details = [
+            {"location": list(error["loc"]), "message": error["msg"], "type": error["type"]}
+            for error in exc.errors()
+        ]
+        return JSONResponse(
+            status_code=422,
+            content={
+                "error": {
+                    "code": "validation_error",
+                    "message": "Проверьте введённые данные.",
+                    "details": details,
+                }
+            },
+        )
+
+    app.add_exception_handler(RequestValidationError, validation_error)
+    app.add_exception_handler(ValidationError, validation_error)
+
+    @app.exception_handler(sqlite3.IntegrityError)
+    async def integrity_error(request: Request, exc: sqlite3.IntegrityError) -> JSONResponse:
+        return JSONResponse(
+            status_code=409,
+            content={
+                "error": {
+                    "code": "data_conflict",
+                    "message": "Операция нарушает связи данных проекта.",
+                }
+            },
+        )
+
+    @app.exception_handler(sqlite3.OperationalError)
+    async def database_error(request: Request, exc: sqlite3.OperationalError) -> JSONResponse:
+        logger.error("SQLite operation failed: %s", type(exc).__name__)
+        return JSONResponse(
+            status_code=503,
+            content={
+                "error": {
+                    "code": "database_unavailable",
+                    "message": "Хранилище временно недоступно.",
+                }
+            },
+        )
+
+    @app.exception_handler(Exception)
+    async def unexpected_error(request: Request, exc: Exception) -> JSONResponse:
+        logger.error("Unhandled backend error: %s", type(exc).__name__)
+        return JSONResponse(
+            status_code=500,
+            content={
+                "error": {
+                    "code": "internal_error",
+                    "message": "Внутренняя ошибка сервера.",
+                }
+            },
+        )
+
+    # Explicit Vite origins; no credential sharing is needed for this local MVP.
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=list(settings.cors_origins),
+        allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+        allow_headers=["Content-Type"],
+    )
+    app.include_router(router)
+    return app
+
+
+app = create_app()
