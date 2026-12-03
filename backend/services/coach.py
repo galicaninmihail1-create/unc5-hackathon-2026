@@ -4,9 +4,30 @@ from pydantic import ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from backend.ai.provider import CoachProvider
-from backend.api.models import ARTIFACT_MODELS, ArtifactKind, CoachAdvice, CoachRequest
+from backend.api.models import ARTIFACT_MODELS, ArtifactKind, CoachAdvice, CoachRequest, Hypothesis
 from backend.services.errors import DomainError
 from backend.services.projects import ProjectService, new_record, require
+
+
+def _draft_hypotheses(proposed: list[dict], saved: list[dict]) -> list[dict]:
+    if not isinstance(proposed, list):
+        raise ValueError("Expected a list of hypotheses")
+    # Trials with the same statement can use different verification criteria.
+    # Preserve the team's evidence only for the precise claim it tested.
+    recorded: dict[tuple[str, str], list[dict]] = {}
+    for item in saved:
+        if item["evidence"]:
+            key = (item["statement"], item["validation_criteria"])
+            recorded.setdefault(key, []).append(item)
+
+    result = []
+    for item in proposed:
+        candidate = Hypothesis.model_validate(item | {"status": "unverified", "evidence": ""})
+        matches = recorded.get((candidate.statement, candidate.validation_criteria))
+        result.append(matches.pop(0) if matches else candidate.model_dump())
+    for remaining in recorded.values():
+        result.extend(remaining)
+    return result
 
 
 class CoachService:
@@ -22,20 +43,18 @@ class CoachService:
             if advice.draft is not None:
                 kind = ArtifactKind(request.mode.value)
                 proposed = advice.draft.copy()
+                saved = context["artifacts"].get(kind, {})
                 # Do not let AI fabricate observations or validated research evidence.
                 if kind == ArtifactKind.USER_RESEARCH:
-                    observations = (
-                        context["artifacts"].get("user_research", {}).get("observations", [])
+                    proposed["observations"] = saved.get("observations", [])
+                if kind == ArtifactKind.RESEARCH_PLAN and "hypotheses" in proposed:
+                    proposed["hypotheses"] = _draft_hypotheses(
+                        proposed["hypotheses"], saved.get("hypotheses", [])
                     )
-                    proposed["observations"] = observations
-                if kind == ArtifactKind.RESEARCH_PLAN:
-                    for hypothesis in proposed.get("hypotheses", []):
-                        hypothesis.update(status="unverified", evidence="")
-                advice.draft = (
-                    ARTIFACT_MODELS[kind]
-                    .model_validate(context["artifacts"].get(kind, {}) | proposed)
-                    .model_dump(mode="json")
+                draft = (
+                    ARTIFACT_MODELS[kind].model_validate(saved | proposed).model_dump(mode="json")
                 )
+                advice = advice.model_copy(update={"draft": draft})
         except (ValueError, TypeError, AttributeError, ValidationError) as exc:
             raise DomainError(
                 "ai_invalid_response", "Черновик ИИ не прошёл проверку формата.", 502

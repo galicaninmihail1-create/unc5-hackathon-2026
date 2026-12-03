@@ -57,6 +57,13 @@ def validate_assignee(project: dict, assignee: str | None) -> None:
         raise DomainError("unknown_assignee", "Ответственный отсутствует в команде проекта.", 422)
 
 
+def require_tasks(repo: Repository, project_id: str, task_ids: list[str]) -> list[dict]:
+    records = repo.tasks_by_id(project_id, task_ids)
+    if len(records) != len(task_ids):
+        raise not_found("Задача")
+    return [records[task_id] for task_id in task_ids]
+
+
 def task_statistics(tasks: list[dict]) -> dict:
     counts = {status.value: 0 for status in TaskStatus}
     for task in tasks:
@@ -159,9 +166,7 @@ class ProjectService:
                 }
                 if data.story_id not in ids:
                     raise DomainError("unknown_story", "История не найдена в карте проекта.", 422)
-                if any(
-                    task["story_id"] == data.story_id for task in repo.list("tasks", project_id)
-                ):
+                if repo.story_has_task(project_id, data.story_id):
                     raise DomainError("duplicate_story", "Задача по этой истории уже существует.")
             task = new_record(data.model_dump(mode="json"), project_id)
             task["sprint_id"] = None
@@ -183,6 +188,13 @@ class ProjectService:
             task = require(repo, "tasks", task_id, project_id)
             task.update(data.model_dump(mode="json", exclude_unset=True))
             validate_assignee(project, task["assignee"])
+            if (
+                data.status is not None
+                and data.status != TaskStatus.DONE
+                and task["sprint_id"]
+                and repo.sprint_completed(task["sprint_id"])
+            ):
+                task["sprint_id"] = None
             task["updated_at"] = now()
             return repo.save("tasks", task)
 
@@ -227,14 +239,14 @@ class ProjectService:
     def _validate_sprint_tasks(
         self, repo: Repository, project_id: str, data: SprintCreate, sprint_id: str | None = None
     ) -> list[dict]:
-        tasks = [require(repo, "tasks", task_id, project_id) for task_id in data.task_ids]
+        tasks = require_tasks(repo, project_id, data.task_ids)
         for task in tasks:
-            if task["sprint_id"] and task["sprint_id"] != sprint_id:
-                assigned = require(repo, "sprints", task["sprint_id"], project_id)
-                if assigned["status"] != "completed":
-                    raise DomainError(
-                        "task_already_planned", "Задача уже включена в другой спринт."
-                    )
+            if (
+                task["sprint_id"]
+                and task["sprint_id"] != sprint_id
+                and not repo.sprint_completed(task["sprint_id"])
+            ):
+                raise DomainError("task_already_planned", "Задача уже включена в другой спринт.")
             if task["status"] == TaskStatus.DONE and (
                 sprint_id is None or task["sprint_id"] != sprint_id
             ):
@@ -279,8 +291,8 @@ class ProjectService:
                     "daily_outside_plan", "Новые даты спринта исключают сохранённый Daily."
                 )
             tasks = self._validate_sprint_tasks(repo, project_id, data, sprint_id)
-            for task_id in set(sprint["task_ids"]) - set(data.task_ids):
-                task = require(repo, "tasks", task_id, project_id)
+            removed_ids = sorted(set(sprint["task_ids"]) - set(data.task_ids))
+            for task in require_tasks(repo, project_id, removed_ids):
                 task.update(sprint_id=None, updated_at=now())
                 repo.save("tasks", task)
             sprint.update(data.model_dump(mode="json"), updated_at=now())
@@ -297,12 +309,10 @@ class ProjectService:
             if status == "active":
                 if not sprint["task_ids"]:
                     raise DomainError("empty_sprint", "Добавьте задачи перед стартом спринта.")
-                if any(s["status"] == "active" for s in repo.list("sprints", project_id)):
+                if repo.active_sprint_id(project_id):
                     raise DomainError("active_sprint_exists", "В проекте уже есть активный спринт.")
             else:
-                tasks = [
-                    require(repo, "tasks", task_id, project_id) for task_id in sprint["task_ids"]
-                ]
+                tasks = require_tasks(repo, project_id, sprint["task_ids"])
                 sprint["result"] = task_statistics(tasks)
                 for task in tasks:
                     if task["status"] != TaskStatus.DONE:
@@ -349,27 +359,25 @@ class ProjectService:
     def _progress(
         project_id: str,
         tasks: list[dict],
-        sprints: list[dict],
-        ceremonies: list[dict],
+        active_id: str | None,
+        dailies: list[dict],
         saved_kinds: set[str],
     ) -> dict:
-        active = next((s for s in sprints if s["status"] == "active"), None)
         current = None
-        if active:
+        if active_id:
             current = {
-                **task_statistics([t for t in tasks if t["sprint_id"] == active["id"]]),
-                "sprint_id": active["id"],
+                **task_statistics([t for t in tasks if t["sprint_id"] == active_id]),
+                "sprint_id": active_id,
             }
         # Latest Daily per participant of the active sprint replaces previous blockers.
         latest = {}
-        for report in sorted(ceremonies, key=lambda r: (r["occurred_on"], r["created_at"])):
-            if report["kind"] == "daily" and active and report["sprint_id"] == active["id"]:
-                latest[report["data"]["member"]] = report["data"]["blockers"]
+        for report in sorted(dailies, key=lambda r: (r["occurred_on"], r["created_at"])):
+            latest[report["data"]["member"]] = report["data"]["blockers"]
         artifacts = [kind for kind in ArtifactKind if kind in saved_kinds]
         missing = []
         if not tasks:
             missing.append("Нет задач для расчёта процента выполнения.")
-        if not active:
+        if not active_id:
             missing.append("Нет активного спринта.")
         return {
             **task_statistics(tasks),
@@ -383,11 +391,12 @@ class ProjectService:
     def progress(self, project_id: str) -> dict:
         with self.database.transaction() as repo:
             require(repo, "projects", project_id)
+            active_id = repo.active_sprint_id(project_id)
             return self._progress(
                 project_id,
-                repo.list("tasks", project_id),
-                repo.list("sprints", project_id),
-                repo.list("ceremonies", project_id),
+                repo.task_states(project_id),
+                active_id,
+                repo.sprint_dailies(active_id) if active_id else [],
                 repo.saved_kinds(project_id),
             )
 
@@ -399,6 +408,10 @@ class ProjectService:
             tasks = repo.list("tasks", project_id)
             sprints = repo.list("sprints", project_id)
             ceremonies = repo.list("ceremonies", project_id)
+            active_id = next((s["id"] for s in sprints if s["status"] == "active"), None)
+            dailies = [
+                r for r in ceremonies if r["sprint_id"] == active_id and r["kind"] == "daily"
+            ]
             return {
                 "project": project,
                 "artifacts": {kind: record["data"] for kind, record in artifacts.items()},
@@ -408,5 +421,5 @@ class ProjectService:
                 "tasks": tasks,
                 "sprints": sprints,
                 "ceremonies": ceremonies,
-                "progress": self._progress(project_id, tasks, sprints, ceremonies, set(artifacts)),
+                "progress": self._progress(project_id, tasks, active_id, dailies, set(artifacts)),
             }
