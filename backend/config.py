@@ -1,5 +1,7 @@
 """Environment configuration; no secrets are exposed in HTTP responses."""
 
+import logging
+import math
 import os
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -7,6 +9,7 @@ from pathlib import Path
 from dotenv import load_dotenv
 
 ROOT = Path(__file__).resolve().parent.parent
+logger = logging.getLogger(__name__)
 
 
 @dataclass(frozen=True)
@@ -20,8 +23,18 @@ class Settings:
     @classmethod
     def from_env(cls) -> "Settings":
         load_dotenv(ROOT / ".env", override=False)
+        timeout = cls.ai_timeout_seconds
+        raw_timeout = os.getenv("AI_TIMEOUT_SECONDS", "").strip()
+        if raw_timeout:
+            try:
+                timeout = float(raw_timeout)
+                if not math.isfinite(timeout) or timeout <= 0:
+                    raise ValueError
+            except ValueError:
+                timeout = cls.ai_timeout_seconds
+                logger.warning("Invalid AI_TIMEOUT_SECONDS, using %s seconds", timeout)
         return cls(
-            database_path=os.getenv("DATABASE_PATH", str(ROOT / "backend/database/unc5.sqlite3")),
+            database_path=os.getenv("DATABASE_PATH") or cls.database_path,
             cors_origins=tuple(
                 origin.strip()
                 for origin in os.getenv(
@@ -29,7 +42,7 @@ class Settings:
                 ).split(",")
                 if origin.strip()
             ),
-            openrouter_api_key=os.getenv("OPENROUTER_API_KEY", ""),
-            openrouter_model=os.getenv("OPENROUTER_MODEL", ""),
-            ai_timeout_seconds=float(os.getenv("AI_TIMEOUT_SECONDS", "45")),
+            openrouter_api_key=os.getenv("OPENROUTER_API_KEY", "").strip(),
+            openrouter_model=os.getenv("OPENROUTER_MODEL", "").strip(),
+            ai_timeout_seconds=timeout,
         )

@@ -9,7 +9,7 @@ from fastapi import FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.docs import get_swagger_ui_html, get_swagger_ui_oauth2_redirect_html
-from fastapi.responses import JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 from starlette.exceptions import HTTPException
@@ -45,18 +45,19 @@ def create_app(settings: Settings | None = None, provider: CoachProvider | None 
     app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")
 
     @app.get("/docs", include_in_schema=False)
-    def documentation():
+    def documentation(request: Request) -> HTMLResponse:
+        root_path = request.scope.get("root_path", "").rstrip("/")
         return get_swagger_ui_html(
-            openapi_url="/openapi.json",
+            openapi_url=f"{root_path}/openapi.json",
             title=f"{app.title} — API",
-            swagger_js_url="/static/swagger/swagger-ui-bundle.js",
-            swagger_css_url="/static/swagger/swagger-ui.css",
+            swagger_js_url=f"{root_path}/static/swagger/swagger-ui-bundle.js",
+            swagger_css_url=f"{root_path}/static/swagger/swagger-ui.css",
             swagger_favicon_url="data:,",
-            oauth2_redirect_url="/docs/oauth2-redirect",
+            oauth2_redirect_url=f"{root_path}/docs/oauth2-redirect",
         )
 
     @app.get("/docs/oauth2-redirect", include_in_schema=False)
-    def oauth_redirect():
+    def oauth_redirect() -> HTMLResponse:
         return get_swagger_ui_oauth2_redirect_html()
 
     app.state.projects = projects
