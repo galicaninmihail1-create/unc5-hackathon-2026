@@ -1,15 +1,30 @@
 """Version 1 contracts shared by HTTP, services and the AI integration."""
 
+import re
 from datetime import date, datetime
 from enum import StrEnum
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 Title = Annotated[str, Field(min_length=1, max_length=200)]
 Text = Annotated[str, Field(max_length=10000)]
 Identifier = Annotated[str, Field(min_length=1, max_length=100)]
 TextList = Annotated[list[Title], Field(max_length=100)]
+# PATCH uses an internal None default for omitted fields. Explicit null is rejected.
+Omitted = SkipJsonSchema[None]
+
+
+def parse_calendar_date(value: object) -> date:
+    if type(value) is date:
+        return value
+    if isinstance(value, str) and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+        return date.fromisoformat(value)
+    raise ValueError("Укажите дату в формате YYYY-MM-DD")
+
+
+CalendarDate = Annotated[date, BeforeValidator(parse_calendar_date)]
 
 
 class Model(BaseModel):
@@ -21,16 +36,19 @@ class TeamMember(Model):
     role: Title
 
 
+Team = Annotated[list[TeamMember], Field(max_length=50)]
+
+
 class ProjectCreate(Model):
     name: Title
     description: Text = ""
-    team: list[TeamMember] = Field(default_factory=list, max_length=50)
+    team: Team = Field(default_factory=list)
 
 
 class ProjectUpdate(Model):
-    name: Title | None = None
-    description: Text | None = None
-    team: list[TeamMember] | None = Field(default=None, max_length=50)
+    name: Title | Omitted = None
+    description: Text | Omitted = None
+    team: Team | Omitted = None
 
     @model_validator(mode="after")
     def reject_nulls(self) -> "ProjectUpdate":
@@ -90,7 +108,7 @@ class ResearchObservation(Model):
     method: Literal["interview", "survey", "observation", "other"]
     source: Title
     findings: Annotated[str, Field(min_length=1, max_length=10000)]
-    recorded_on: date | None = None
+    recorded_on: CalendarDate | None = None
 
 
 class UserResearch(Model):
@@ -114,7 +132,7 @@ class Goal(Model):
     measurable: Text = ""
     achievable: Text = ""
     relevant: Text = ""
-    time_bound: date | None = None
+    time_bound: CalendarDate | None = None
     evaluate: Text = ""
     revise: Text = ""
 
@@ -173,7 +191,7 @@ ArtifactData = Idea | ResearchPlan | UserResearch | Smarter | Canvas | StoryMap
 
 class ArtifactWrite(Model):
     data: dict
-    expected_version: Annotated[int, Field(ge=0)]
+    expected_version: Annotated[int, Field(ge=0, strict=True)]
 
 
 class Artifact(Model):
@@ -202,12 +220,12 @@ class TaskCreate(Model):
 
 
 class TaskUpdate(Model):
-    title: Title | None = None
-    description: Text | None = None
-    priority: Literal["low", "medium", "high", "critical"] | None = None
-    status: TaskStatus | None = None
+    title: Title | Omitted = None
+    description: Text | Omitted = None
+    priority: Literal["low", "medium", "high", "critical"] | Omitted = None
+    status: TaskStatus | Omitted = None
     assignee: Title | None = None
-    acceptance_criteria: TextList | None = None
+    acceptance_criteria: TextList | Omitted = None
 
     @model_validator(mode="after")
     def reject_nulls(self) -> "TaskUpdate":
@@ -245,8 +263,8 @@ class TaskProgress(Model):
 class SprintCreate(Model):
     name: Title
     goal: Annotated[str, Field(min_length=1, max_length=10000)]
-    start_date: date
-    end_date: date
+    start_date: CalendarDate
+    end_date: CalendarDate
     task_ids: list[Identifier] = Field(default_factory=list, max_length=200)
     expected_results: TextList = Field(default_factory=list)
     agent_instructions: list[AgentInstruction] = Field(default_factory=list, max_length=200)
@@ -312,7 +330,7 @@ CEREMONY_MODELS: dict[CeremonyKind, type[Model]] = {
 
 class CeremonyWrite(Model):
     sprint_id: Identifier
-    occurred_on: date
+    occurred_on: CalendarDate
     data: dict
 
 
