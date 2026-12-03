@@ -1,5 +1,6 @@
 """Thin HTTP routes. Domain rules live in backend.services."""
 
+from functools import cache
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request, Response
@@ -60,11 +61,12 @@ Coach = Annotated[CoachService, Depends(coach_service)]
 @router.get("/health", tags=["system"])
 def health(service: Projects) -> dict:
     with service.database.transaction() as repo:
-        repo.connection.execute("SELECT 1").fetchone()
+        repo.connection.execute("SELECT 1 FROM projects LIMIT 1").fetchone()
     return {"status": "ok"}
 
 
 @router.get("/schemas", tags=["system"])
+@cache
 def schemas() -> dict:
     """JSON schemas of the dynamic data fields, for frontend forms and AI adapters."""
     from backend.api.models import ARTIFACT_MODELS, CEREMONY_MODELS
