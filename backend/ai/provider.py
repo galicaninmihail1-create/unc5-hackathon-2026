@@ -1,5 +1,6 @@
 """AI provider boundary. Ragim can replace CoachProvider without changing HTTP API."""
 
+import asyncio
 import json
 from typing import Protocol
 
@@ -30,6 +31,14 @@ class CoachProvider(Protocol):
     async def advise(self, mode: CoachMode, message: str, context: dict) -> CoachAdvice:
         """Return validated advice; raise DomainError on expected provider failures."""
         ...
+
+
+def _provider_failure(code: int | None = None) -> DomainError:
+    if code == 429:
+        return DomainError("ai_rate_limited", "Лимит ИИ-сервиса исчерпан. Повторите позже.", 429)
+    if code in (408, 504):
+        return DomainError("ai_timeout", "ИИ не ответил вовремя. Повторите запрос позже.", 504)
+    return DomainError("ai_unavailable", "ИИ-сервис временно недоступен.", 503)
 
 
 class OpenRouterProvider:
@@ -81,11 +90,14 @@ class OpenRouterProvider:
                 " Для этого режима draft должен быть null; предложения пиши в recommendations."
             )
         try:
-            async with httpx.AsyncClient(
-                timeout=settings.ai_timeout_seconds,
-                transport=self.transport,
-                follow_redirects=False,
-            ) as client:
+            async with (
+                asyncio.timeout(settings.ai_timeout_seconds),
+                httpx.AsyncClient(
+                    timeout=settings.ai_timeout_seconds,
+                    transport=self.transport,
+                    follow_redirects=False,
+                ) as client,
+            ):
                 response = await client.post(
                     "https://openrouter.ai/api/v1/chat/completions",
                     headers={"Authorization": f"Bearer {settings.openrouter_api_key}"},
@@ -107,22 +119,35 @@ class OpenRouterProvider:
                         "response_format": {"type": "json_object"},
                         "max_tokens": 2500,
                         "temperature": 0.3,
-                        "provider": {"allow_fallbacks": False},
+                        "provider": {
+                            "allow_fallbacks": False,
+                            "max_price": {"prompt": 0, "completion": 0, "request": 0},
+                        },
                     },
                 )
-        except httpx.TimeoutException as exc:
-            raise DomainError(
-                "ai_timeout", "ИИ не ответил вовремя. Повторите запрос позже.", 504
-            ) from exc
+        except (TimeoutError, httpx.TimeoutException) as exc:
+            raise _provider_failure(504) from exc
         except httpx.RequestError as exc:
             raise DomainError("ai_unavailable", "Не удалось связаться с ИИ-сервисом.", 503) from exc
-        if response.status_code == 429:
-            raise DomainError("ai_rate_limited", "Лимит ИИ-сервиса исчерпан. Повторите позже.", 429)
-        if response.is_error or response.is_redirect:
-            raise DomainError("ai_unavailable", "ИИ-сервис временно недоступен.", 503)
+        if not response.is_success:
+            raise _provider_failure(response.status_code)
         try:
             payload = response.json()
-            content = payload["choices"][0]["message"]["content"]
+            if not isinstance(payload, dict):
+                raise ValueError("Invalid response envelope")
+            if payload.get("error") is not None:
+                raise _provider_failure(payload["error"]["code"])
+            choice = payload["choices"][0]
+            if not isinstance(choice, dict):
+                raise ValueError("Invalid choice")
+            if choice.get("error") is not None:
+                raise _provider_failure(choice["error"]["code"])
+            finish_reason = choice.get("finish_reason")
+            if finish_reason == "error":
+                raise _provider_failure()
+            if finish_reason not in (None, "stop"):
+                raise ValueError("Incomplete AI content")
+            content = choice["message"]["content"]
             if not isinstance(content, str) or len(content) > 100000:
                 raise ValueError("Invalid AI content")
             return CoachAdvice.model_validate_json(content)
