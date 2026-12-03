@@ -10,19 +10,20 @@ from pathlib import Path
 from typing import Any
 
 TABLES = frozenset({"projects", "tasks", "sprints", "ceremonies", "coach_replies"})
+SCHEMA_VERSION = 2
 
-SCHEMA = """
-CREATE TABLE IF NOT EXISTS projects (
+SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS projects (
     id TEXT PRIMARY KEY,
     data TEXT NOT NULL CHECK(json_valid(data))
-);
-CREATE TABLE IF NOT EXISTS sprints (
+)""",
+    """CREATE TABLE IF NOT EXISTS sprints (
     id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     data TEXT NOT NULL CHECK(json_valid(data)),
     UNIQUE(id, project_id)
-);
-CREATE TABLE IF NOT EXISTS tasks (
+)""",
+    """CREATE TABLE IF NOT EXISTS tasks (
     id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     sprint_id TEXT,
@@ -30,33 +31,33 @@ CREATE TABLE IF NOT EXISTS tasks (
     data TEXT NOT NULL CHECK(json_valid(data)),
     FOREIGN KEY(sprint_id, project_id) REFERENCES sprints(id, project_id),
     UNIQUE(project_id, story_id)
-);
-CREATE TABLE IF NOT EXISTS artifacts (
+)""",
+    """CREATE TABLE IF NOT EXISTS artifacts (
     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     kind TEXT NOT NULL,
     version INTEGER NOT NULL CHECK(version > 0),
     updated_at TEXT NOT NULL,
     data TEXT NOT NULL CHECK(json_valid(data)),
     PRIMARY KEY(project_id, kind)
-);
-CREATE TABLE IF NOT EXISTS ceremonies (
+)""",
+    """CREATE TABLE IF NOT EXISTS ceremonies (
     id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     sprint_id TEXT NOT NULL,
     data TEXT NOT NULL CHECK(json_valid(data)),
     FOREIGN KEY(sprint_id, project_id) REFERENCES sprints(id, project_id) ON DELETE CASCADE
-);
-CREATE TABLE IF NOT EXISTS coach_replies (
+)""",
+    """CREATE TABLE IF NOT EXISTS coach_replies (
     id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
     data TEXT NOT NULL CHECK(json_valid(data))
-);
-CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_id);
-CREATE INDEX IF NOT EXISTS idx_sprints_project ON sprints(project_id);
-CREATE INDEX IF NOT EXISTS idx_ceremonies_project ON ceremonies(project_id);
-CREATE INDEX IF NOT EXISTS idx_coach_project ON coach_replies(project_id);
-PRAGMA user_version = 1;
-"""
+)""",
+    "CREATE INDEX IF NOT EXISTS idx_tasks_project ON tasks(project_id)",
+    "CREATE INDEX IF NOT EXISTS idx_sprints_project ON sprints(project_id)",
+    "CREATE INDEX IF NOT EXISTS idx_ceremonies_project ON ceremonies(project_id)",
+    "CREATE INDEX IF NOT EXISTS idx_ceremonies_sprint ON ceremonies(sprint_id)",
+    "CREATE INDEX IF NOT EXISTS idx_coach_project ON coach_replies(project_id)",
+)
 
 
 def encode(value: Any) -> str:
@@ -99,6 +100,52 @@ class Repository:
             (project_id,),
         )
         return {story_id for (story_id,) in rows}
+
+    def story_has_task(self, project_id: str, story_id: str) -> bool:
+        row = self.connection.execute(
+            "SELECT 1 FROM tasks WHERE project_id = ? AND story_id = ?", (project_id, story_id)
+        ).fetchone()
+        return row is not None
+
+    def tasks_by_id(self, project_id: str, task_ids: list[str]) -> dict[str, dict]:
+        if not task_ids:
+            return {}
+        placeholders = ", ".join("?" for _ in task_ids)
+        rows = self.connection.execute(
+            f"SELECT id, data FROM tasks WHERE project_id = ? AND id IN ({placeholders})",
+            (project_id, *task_ids),
+        )
+        return {task_id: json.loads(data) for task_id, data in rows}
+
+    def sprint_completed(self, sprint_id: str) -> bool:
+        row = self.connection.execute(
+            "SELECT 1 FROM sprints WHERE id = ? AND json_extract(data, '$.status') = 'completed'",
+            (sprint_id,),
+        ).fetchone()
+        return row is not None
+
+    def active_sprint_id(self, project_id: str) -> str | None:
+        row = self.connection.execute(
+            "SELECT id FROM sprints WHERE project_id = ? AND json_extract(data, '$.status') "
+            "= 'active' LIMIT 1",
+            (project_id,),
+        ).fetchone()
+        return row[0] if row else None
+
+    def task_states(self, project_id: str) -> list[dict]:
+        rows = self.connection.execute(
+            "SELECT sprint_id, json_extract(data, '$.status') FROM tasks WHERE project_id = ?",
+            (project_id,),
+        )
+        return [{"sprint_id": sprint_id, "status": status} for sprint_id, status in rows]
+
+    def sprint_dailies(self, sprint_id: str) -> list[dict]:
+        rows = self.connection.execute(
+            "SELECT data FROM ceremonies WHERE sprint_id = ? AND json_extract(data, '$.kind') "
+            "= 'daily' ORDER BY rowid",
+            (sprint_id,),
+        )
+        return [json.loads(data) for (data,) in rows]
 
     def daily_outside(self, sprint_id: str, start: str, end: str) -> bool:
         row = self.connection.execute(
@@ -188,11 +235,36 @@ class Database:
 
     def initialize(self) -> None:
         Path(self.path).parent.mkdir(parents=True, exist_ok=True)
-        with self.transaction() as repo:
-            version = repo.connection.execute("PRAGMA user_version").fetchone()[0]
-            if version > 1:
+        with self.transaction(write=True) as repo:
+            connection = repo.connection
+            version = connection.execute("PRAGMA user_version").fetchone()[0]
+            if version > SCHEMA_VERSION:
                 raise RuntimeError("Database schema is newer than this application")
-            repo.connection.executescript(SCHEMA)
+            # executescript would commit the open transaction before running DDL.
+            for statement in SCHEMA:
+                connection.execute(statement)
+            if connection.execute("PRAGMA quick_check").fetchone() != ("ok",):
+                raise RuntimeError("SQLite integrity check failed")
+            if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                raise RuntimeError("Database contains broken foreign keys")
+            mismatch = connection.execute(
+                "SELECT 1 FROM tasks WHERE sprint_id IS NOT json_extract(data, '$.sprint_id') "
+                "OR json_type(data, '$.sprint_id') IS NULL LIMIT 1"
+            ).fetchone()
+            if mismatch:
+                raise RuntimeError("Task sprint assignment differs between the row and its JSON")
+            if version == 1:
+                # v1 kept a completed sprint assigned when a finished task was reopened.
+                connection.execute(
+                    "UPDATE tasks SET sprint_id = NULL, data = json_set(data, '$.sprint_id', NULL) "
+                    "WHERE sprint_id IS NOT NULL AND json_extract(data, '$.status') "
+                    "IN ('todo', 'in_progress', 'review') AND EXISTS ("
+                    "SELECT 1 FROM sprints WHERE id = tasks.sprint_id "
+                    "AND project_id = tasks.project_id AND json_extract(data, '$.status') "
+                    "= 'completed')"
+                )
+            if version != SCHEMA_VERSION:
+                connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
     @contextmanager
     def transaction(self, *, write: bool = False) -> Iterator[Repository]:
