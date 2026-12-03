@@ -267,7 +267,10 @@ class SmarterCriterionCheck(BaseModel):
         ...,
         description="Название критерия (Specific, Measurable, Achievable, Relevant, Time-bound, Evaluated, Reviewed)",
     )
-    is_met: bool = Field(..., description="Выполнен ли критерий в черновике цели")
+    status: str = Field(
+        ...,
+        description="Статус проверки строго одно из трех значений: Выполнен, Не выполнен или Недостаточно данных",
+    )
     comment: str = Field(
         ..., description="Пояснение: что именно хорошо или чего не хватает по этому критерию"
     )
