@@ -192,6 +192,7 @@ def test_provider_payload_and_structured_response():
     payload = json.loads(requests[0].content)
     assert payload["model"].endswith(":free")
     assert payload["provider"]["allow_fallbacks"] is False
+    assert payload["provider"]["max_price"] == {"prompt": 0, "completion": 0, "request": 0}
     assert payload["response_format"] == {"type": "json_object"}
     assert (
         json.loads(payload["messages"][1]["content"])["project_context"]["project"]["name"]
