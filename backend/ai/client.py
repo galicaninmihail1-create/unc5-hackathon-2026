@@ -1,7 +1,7 @@
 import json
 import os
 import re
-from typing import Any, Type, TypeVar
+from typing import Any, Type, TypeVar, get_args, get_origin
 
 from dotenv import load_dotenv
 from gigachat import GigaChat
@@ -53,8 +53,6 @@ class GigaChatClient:
         cls, schema_cls: Type[BaseModel], indent: int = 0
     ) -> str:
         """Формирует компактный, но полный пример JSON со всеми вложенными полями."""
-        from typing import get_args, get_origin
-
         pad = "  " * indent
         inner_pad = "  " * (indent + 1)
         lines: list[str] = ["{"]
@@ -79,12 +77,17 @@ class GigaChatClient:
                     lines.append(
                         f'{inner_pad}"{name}": ["строка 1 ({desc})", "строка 2"],'
                     )
+            elif annotation is bool:
+                lines.append(f'{inner_pad}"{name}": true,')
+            elif annotation is int:
+                lines.append(f'{inner_pad}"{name}": 1,')
+            elif annotation is float:
+                lines.append(f'{inner_pad}"{name}": 0.5,')
             else:
                 lines.append(f'{inner_pad}"{name}": "строка ({desc})",')
 
         lines.append(f"{pad}}}")
         return "\n".join(lines)
-
 
     async def generate_text(
         self,
@@ -136,7 +139,7 @@ class GigaChatClient:
         enforced_system_prompt = (
             f"{system_prompt}\n\n"
             "Ответь СТРОГО в формате валидного JSON без лишнего текста до или после. "
-            f"Используй следующую структуру ключей:\n{schema_hint}"
+            f"Используй строго указанные имена ключей и типы данных:\n{schema_hint}"
         )
 
         raw_response = await self.generate_text(
