@@ -1,20 +1,12 @@
 import { ChevronRight, Plus } from 'lucide-react'
 import { useState } from 'react'
-import { newId, priorities, statuses, updateById, updateSprint, type Activity, type Priority, type Project, type Status, type Story, type Task } from './model'
+import { newId, priorities, statuses, storyTask, updateById, updateSprint, type Activity, type Priority, type Project, type Status, type Story, type Task } from './model'
 import { pageUrl } from './navigation'
 import type { SaveProject } from './project'
 import { Add, Context, Empty, Field, Form, Header, Select, optionsOf } from './ui'
 
 const none = { value: '', label: 'Без назначения' }
 const cancelButton = (close: () => void) => <button className="button" type="button" onClick={close}>Отмена</button>
-
-export function storyTask(project: Project, story?: Story): Task {
-  const title = project.activities.find(activity => activity.id === story?.activityId)?.title
-  return {
-    id: newId(), title: title ?? '', description: story?.text ?? '', priority: story?.priority ?? 'Средний',
-    status: 'К выполнению', ownerId: '', criteria: '', storyId: story?.id,
-  }
-}
 
 export function TaskMap({ project, save }: { project: Project; save: SaveProject }) {
   const [activity, setActivity] = useState<Activity | null>(null)

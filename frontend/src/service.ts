@@ -1,9 +1,11 @@
 import { demoWorkspace } from './demo'
-import { completion, getSprint, type Fields, type Page, type Project, type Workspace } from './model'
+import { completion, getSprint, isRitual, type Fields, type MentorDraft, type Page, type Project, type Workspace } from './model'
 
-export type CoachRequest = { project: Project; page: Page; date: string; question: string; agentTaskId: string }
-type Suggestion<T extends string> = { kind: T; fields: Fields }
-export type CoachReply = { text: string; suggestion?: Suggestion<'fields' | 'story' | 'backlog' | 'agent'> }
+export type CoachRequest = {
+  project: Project; page: Page; date: string; question: string; agentTaskId: string
+  revise?: MentorDraft
+}
+export type CoachReply = { text: string; suggestion?: MentorDraft }
 
 // Временный интерфейс фронтенда. HTTP-модели будут определены согласованным API.
 export interface WorkspaceService {
@@ -31,24 +33,58 @@ export const workspaceService: WorkspaceService = {
   async ask(request) {
     if (!request.question.trim()) throw new Error('Введите вопрос для тренера.')
     await new Promise(resolve => setTimeout(resolve, 350))
+    if (request.revise) return reviseDraft(request.revise, request.question.trim())
     return draftReply(request)
   },
 }
 
+function reviseDraft(draft: MentorDraft, instruction: string): CoachReply {
+  const [first, ...others] = Object.keys(draft.fields)
+  const key = others.includes('chosen') ? 'chosen' : first
+  if (!key) return { text: 'Уточните, какую формулировку нужно подготовить.' }
+  const current = draft.fields[key]
+  const shorten = /^(сократ|короч|кратче)/i.test(instruction)
+  const compact = current.split(/\n|(?<=[.!?])\s+/).find(Boolean) ?? current
+  const next = shorten ? compact : instruction.replace(/^(замени[^:]*|добавь[^:]*)\s*:\s*/i, '').trim()
+  if (!next || next === current) return { text: 'Укажите точную формулировку для правки или измените поле вручную.' }
+  const value = /^добавь[^:]*:/i.test(instruction) ? current + '\n' + next : next
+  return {
+    text: 'Обновил первое смысловое поле черновика. Сравните с предыдущей версией и проверьте, остались ли важные детали.',
+    suggestion: { ...draft, fields: { ...draft.fields, [key]: value } },
+  }
+}
+
 function draftReply({ project, page, date, agentTaskId, question }: CoachRequest): CoachReply {
+  const profile = /^(название|описание|участник)\s*:\s*(.+)$/is.exec(question)
+  if (profile) {
+    const [, label, value] = profile
+    const fields: Fields = {}
+    if (/^название$/i.test(label)) fields.name = value.slice(0, 140)
+    else if (/^описание$/i.test(label)) fields.description = value
+    else Object.assign(fields, { memberName: value.slice(0, 140), memberRole: '' })
+    return { text: 'Подготовил изменение для раздела «Описание и команда». Проверьте его перед сохранением.', suggestion: { kind: 'profile', fields } }
+  }
   const { idea, plan, research, goals, canvas } = project.documents
   const sprint = getSprint(project)
   const status = completion(project.tasks)
   const sprintTasks = project.tasks.filter(task => sprint?.taskIds.includes(task.id))
-  const choice = (text: string, fields: Fields): CoachReply => ({ text, suggestion: { kind: 'fields', fields } })
+  const choice = (text: string, fields: Fields): CoachReply => ({
+    text, suggestion: { kind: 'fields', fields, target: isRitual(page) ? { sprintId: sprint?.id, date } : undefined },
+  })
 
   switch (page) {
     case 'idea':
-      if (!idea.problem || !idea.audience) return { text: 'Чья это проблема? Опишите последнюю ситуацию, в которой она возникала. По сохранённому примеру легче сравнить решения.' }
+      if (!idea.problem) return choice('Я записал вашу формулировку как рабочую гипотезу. Вспомните конкретный эпизод: кто столкнулся с проблемой и что пытался сделать? Уточните это в черновике перед сохранением.', {
+        problem: question, audience: '',
+      })
+      if (!idea.audience) return choice('Проверьте, что описали людей с общим опытом, которых можно пригласить на интервью. После сохранения расскажите, какое решение хотите проверить первым.', {
+        audience: question, ideal: 'Опишите, что пользователь сможет сделать, если проблема решена.',
+      })
       return choice(`Для «${idea.audience}» сначала опишите полезный результат и проверьте его без разработки. Так команда сможет отличить проблему от выбранного способа её решить.`, {
         ideal: idea.ideal || `Пользователь решает проблему «${idea.problem}» доступным ему способом и может проверить результат.`,
         variants: idea.variants || '1. Упростить существующий процесс.\n2. Проверить новый процесс вручную.\n3. Собрать прототип одного критичного шага.',
         tradeoffs: idea.tradeoffs || 'Текущий процесс проще менять, но он сохраняет часть ограничений. Ручной пилот даёт наблюдения. Прототип проще показать, но его ещё предстоит проверить.',
+        chosen: idea.chosen || question,
       })
     case 'plan':
       if (!idea.problem) return { text: 'Что известно о проблеме? Сохраните её в разделе «Идея и ИКР», чтобы привязать гипотезу к конкретной ситуации.' }
@@ -61,6 +97,9 @@ function draftReply({ project, page, date, agentTaskId, question }: CoachRequest
         criteria: plan.criteria || 'Заранее согласовать порог повторяемости. Записывать подтверждающие и опровергающие примеры.',
       })
     case 'research':
+      if (/^(наблюдения|заметки|результаты)\s*:/i.test(question)) return choice('Сохраним ваши заметки как наблюдения. Прежде чем делать вывод, выделите, что повторялось, и проверьте, есть ли исключения.', {
+        findings: question.slice(question.indexOf(':') + 1).trim(),
+      })
       if (!research.findings || /^(состав|подготов|предлож|сгенер).*вопрос/i.test(question)) return choice('После интервью добавьте наблюдения. Вопросы о конкретном прошлом опыте дают материал для проверки гипотезы.', {
         interview: research.interview || `Вспомните последний раз, когда возникла ситуация ${idea.problem || 'из исследования'}. Что вы сделали? Где потеряли время?`,
         survey: research.survey || 'Как часто возникала проблема за последний месяц? Каким способом вы её решали?',
@@ -88,14 +127,15 @@ function draftReply({ project, page, date, agentTaskId, question }: CoachRequest
       const empty = Object.keys(values).filter(key => !canvas[key] && !fields[key]).length
       const summary = empty ? `Разделов без исходных данных после автозаполнения: ${empty}. Проверьте согласованность проблемы, решения и измеримого критерия успеха.` :
         'Сравните ценность с результатами исследования, а критерии успеха со SMARTER-целью. Проверьте, как риски влияют на показ.'
-      return Object.keys(fields).length ? choice(summary, fields) : { text: summary }
+      if (Object.keys(fields).length) return choice(summary, fields)
+      return canvas.value ? choice(summary, { value: canvas.value, risks: canvas.risks ?? '' }) : { text: summary }
     }
     case 'stories': {
       const activity = project.activities[0]
       if (!activity) return { text: 'Добавьте первое действие пользователя. Опишите наблюдаемое действие, которое приближает его к нужному результату.' }
       return {
         text: `Начните с действия «${activity.title}». Проверьте историю по цели «${goals.agreed || idea.chosen || 'согласовать цель'}».`,
-        suggestion: { kind: 'story', fields: {
+        suggestion: { kind: 'story', target: { activityId: activity.id }, fields: {
           text: `Как ${idea.audience || 'пользователь'}, я хочу выполнить действие «${activity.title}», чтобы ${research.needs || idea.ideal || 'достичь ожидаемого результата'}.`,
         } },
       }
@@ -105,7 +145,7 @@ function draftReply({ project, page, date, agentTaskId, question }: CoachRequest
       if (!story && !goals.agreed) return { text: 'Создайте пользовательскую историю или согласуйте измеримую цель перед генерацией задач. Приоритет зависит от вклада в цель.' }
       return {
         text: 'Приоритет отдайте задаче, которая снимает главный риск или открывает проверку пользовательского сценария.',
-        suggestion: { kind: 'backlog', fields: {
+        suggestion: { kind: 'backlog', target: { storyId: story?.id }, fields: {
           title: story ? `Реализовать шаг «${project.activities.find(item => item.id === story.activityId)?.title || 'Сценарий'}»` : 'Проверить достижение цели на прототипе',
           description: story?.text || goals.agreed,
           criteria: `Зафиксировать ожидаемый и фактический результат. ${goals.agreed || 'Проверить, достиг ли пользователь результата истории.'}`,
@@ -119,7 +159,7 @@ function draftReply({ project, page, date, agentTaskId, question }: CoachRequest
         : 'Создайте спринт, определите ожидаемый результат и выберите задачи из бэклога.' }
       return {
         text: 'Задачу можно поручить агенту, если входные данные доступны и результат проверяется. Назначьте участника для проверки результата.',
-        suggestion: { kind: 'agent', fields: {
+        suggestion: { kind: 'agent', target: { sprintId: sprint?.id, taskId: task.id }, fields: {
           inputs: task.description || task.title, limits: 'Использовать предоставленные материалы. Отметить недостающие данные.',
           output: `Результат задачи «${task.title}» и список принятых допущений.`,
           checks: task.criteria || 'Участник команды воспроизводит результат и сверяет его с целью спринта.',
