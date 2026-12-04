@@ -1,4 +1,7 @@
 # Byte-compiled / optimized / DLL files
+# Local SQLite project data (including sidecar files)
+*.sqlite3
+*.sqlite3-*
 __pycache__/
 *.py[codz]
 *$py.class

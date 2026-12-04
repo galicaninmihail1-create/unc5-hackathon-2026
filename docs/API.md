@@ -1,0 +1,418 @@
+# Backend API v1
+
+Первая реализация контракта на основе `docs/MVP.md`. В исходном снимке
+`c3268f181a6fd75fb8f269513a25b7e3f7ed8a1a` API-контрактов и кода не было.
+Контракт подготовлен для интеграции с Frontend и AI Engineer; согласование
+с командой ещё не происходило. Существующих контрактов реализация не меняет.
+
+Базовый адрес: `http://localhost:8000/api/v1`. Обмен — JSON UTF-8.
+Даты — `YYYY-MM-DD`; серверные временные метки — ISO 8601 UTC.
+Идентификаторы сущностей создаёт сервер (UUID). Авторизации в локальном MVP нет.
+
+Полная машинная спецификация: `/openapi.json`; интерактивная: `/docs`.
+Точные схемы содержимого динамических полей `data`: `GET /api/v1/schemas`.
+Модели — `backend/api/models.py`. Неизвестные поля запрещены.
+Строки очищаются от пробелов по краям; названия непустые, до 200 символов;
+тексты — до 10 000. Большинство строковых списков ограничено 100 элементами.
+
+## Системные маршруты
+
+| Метод | Путь | Результат |
+|---|---|---|
+| GET | `/health` | `200 {"status":"ok"}`, если доступна таблица проектов. При ошибке чтения возвращает 503 |
+| GET | `/schemas` | `200 {artifacts: {...JSON Schema}, ceremonies: {...JSON Schema}}` |
+
+## Проекты
+
+| Метод | Путь | Тело / параметры | Успех |
+|---|---|---|---|
+| POST | `/projects` | `ProjectCreate` | `201 Project` |
+| GET | `/projects` | `offset=0`, `limit=100` (1–100) | `200 Project[]` |
+| GET | `/projects/{project_id}` | — | `200 Project` |
+| PATCH | `/projects/{project_id}` | Любая часть `ProjectCreate` | `200 Project` |
+| DELETE | `/projects/{project_id}` | — | `204`, удаляет также все данные проекта |
+
+`ProjectCreate`:
+
+```json
+{
+  "name": "Тренер команды",
+  "description": "Помощник для работы над учебным проектом",
+  "team": [
+    {"name": "Денис", "role": "Backend"},
+    {"name": "Айдар", "role": "Backend"}
+  ]
+}
+```
+
+Обязательно только `name`; `description` по умолчанию `""`, `team` — `[]`.
+До 50 участников, имена уникальны. `Project` дополнительно содержит
+`id`, `created_at`, `updated_at`. В PATCH пропущенные поля сохраняются,
+явный `null` для полей проекта запрещён. Нельзя убрать из команды человека,
+которому назначены задачи: сначала переназначьте их или задайте `assignee: null`.
+
+## Материалы этапов
+
+| Метод | Путь | Тело | Успех |
+|---|---|---|---|
+| GET | `/projects/{id}/artifacts/{kind}` | — | `200 Artifact`, `404` до первого сохранения |
+| PUT | `/projects/{id}/artifacts/{kind}` | `{data: object, expected_version: integer}` | `200 Artifact` |
+
+`kind`: `idea`, `research_plan`, `user_research`, `smarter`, `canvas`, `story_map`.
+Сохраняется целый документ; PUT заменяет содержимое, пропущенные поля получают
+значения по умолчанию. Частичное редактирование выполняется клиентом: GET →
+изменение документа → PUT. Черновики могут быть неполными.
+
+Первое сохранение:
+
+```json
+{
+  "expected_version": 0,
+  "data": {"problem": "Студентам сложно планировать", "ideal_result": "Команда умеет планировать"}
+}
+```
+
+Ответ:
+
+```json
+{
+  "project_id": "uuid",
+  "kind": "idea",
+  "data": {
+    "problem": "Студентам сложно планировать",
+    "target_audience": "",
+    "ideal_result": "Команда умеет планировать",
+    "solutions": [],
+    "advantages": [],
+    "disadvantages": [],
+    "selected_idea": "",
+    "value": ""
+  },
+  "version": 1,
+  "updated_at": "2026-12-03T00:00:00+00:00"
+}
+```
+
+При следующем PUT передавайте полученную `version` как `expected_version`.
+Если версия изменилась, сервер возвращает `409 version_conflict` без перезаписи.
+
+Состав `data` по этапам (поля необязательны, кроме явно указанных вложенных полей):
+
+| kind | Поля |
+|---|---|
+| `idea` | `problem`, `target_audience`, `ideal_result`, `selected_idea`, `value` — тексты; `solutions`, `advantages`, `disadvantages` — строки[] |
+| `research_plan` | `objectives`, `methods`, `steps` — строки[]; `target_audience` — текст; `hypotheses` — гипотезы[] |
+| `user_research` | `interview_questions`, `survey_questions`, `needs`, `problems` — строки[]; `conclusions` — текст; `observations` — наблюдения[] |
+| `smarter` | `goals` — цели[] |
+| `canvas` | `problem`, `target_audience`, `solution`, `value` — тексты; `goals`, `resources`, `constraints`, `risks`, `success_criteria` — строки[] |
+| `story_map` | `activities` — группы историй[] |
+
+Гипотеза:
+
+```json
+{
+  "statement": "Командам нужен помощник планирования",
+  "validation_criteria": "Указанный командой критерий проверки",
+  "status": "unverified",
+  "evidence": ""
+}
+```
+
+Обязательно `statement`. Статусы: `unverified` (по умолчанию), `confirmed`,
+`rejected`. Для последних двух нужен непустой `evidence`.
+
+Наблюдение:
+
+```json
+{
+  "method": "interview",
+  "source": "Обезличенные заметки команды",
+  "findings": "Сюда вручную вводятся реальные результаты",
+  "recorded_on": "2026-12-03"
+}
+```
+
+Обязательны `method`, `source`, `findings`; `recorded_on` — дата или null.
+Метод: `interview`, `survey`, `observation`, `other`. До 200 наблюдений.
+Нельзя сохранять `needs`, `problems` или `conclusions` без наблюдений (422).
+Сервер проверяет наличие источников; достоверность внесённых человеком данных
+должна проверять команда.
+
+Цель:
+
+```json
+{
+  "title": "Показать MVP",
+  "specific": "Реализовать ручной цикл проекта",
+  "measurable": "Все обязательные этапы доступны через API",
+  "achievable": "Работа распределена между участниками",
+  "relevant": "Соответствует кейсу",
+  "time_bound": "2026-12-10",
+  "evaluate": "Проверить сценарий по чек-листу",
+  "revise": "Пересмотреть цель на Retro"
+}
+```
+
+Обязательно только `title`; `time_bound` — дата/null, остальные поля — тексты.
+E = Evaluate, R = Revise — предварительная трактовка, которую команда должна
+сверить с методическими материалами организаторов.
+
+Story Map:
+
+```json
+{
+  "activities": [{
+    "name": "Планирование",
+    "stories": [{
+      "id": "story-1",
+      "role": "Студент",
+      "action": "Создать проект",
+      "benefit": "Начать командную работу",
+      "priority": "high",
+      "acceptance_criteria": ["Проект сохранён и доступен после перезапуска"]
+    }]
+  }]
+}
+```
+
+В группе обязателен `name`; в истории — `id`, `role`, `action`, `benefit`.
+Приоритет по умолчанию `medium`. ID истории задаёт клиент; он уникален в карте
+проекта. До 50 групп, до 100 историй в группе. Удаление/смена ID уже связанных
+с задачами историй даёт `409 story_in_use`: сначала удалите связанные задачи.
+Генерация бэклога не переписывает существующие задачи.
+
+## Бэклог
+
+| Метод | Путь | Тело / параметры | Успех |
+|---|---|---|---|
+| POST | `/projects/{id}/tasks` | `TaskCreate` | `201 Task` |
+| GET | `/projects/{id}/tasks` | Необязательный фильтр `status` | `200 Task[]` |
+| PATCH | `/projects/{id}/tasks/{task_id}` | Изменяемые поля задачи | `200 Task` |
+| DELETE | `/projects/{id}/tasks/{task_id}` | — | `204` |
+| POST | `/projects/{id}/backlog/from-story-map` | Без тела | `200 {created: Task[]}` |
+
+`TaskCreate`:
+
+```json
+{
+  "title": "Создать API проекта",
+  "description": "Реализовать сохранение проекта",
+  "priority": "high",
+  "status": "todo",
+  "assignee": "Денис",
+  "acceptance_criteria": ["POST /projects сохраняет проект"],
+  "story_id": null
+}
+```
+
+Обязательно `title`. По умолчанию: описание `""`, приоритет `medium`, статус
+`todo`, ответственный/null, критерии `[]`, история/null. `story_id`, если задан,
+должен присутствовать в карте этого проекта; одна история порождает одну задачу.
+Ответ дополнительно содержит `id`, `project_id`, `sprint_id`/null,
+`created_at`, `updated_at`.
+
+Приоритет: `critical`, `high`, `medium`, `low` (в этом порядке выдаёт список).
+Статус: `todo`, `in_progress`, `review`, `done`.
+PATCH меняет `title`, `description`, `priority`, `status`, `assignee`,
+`acceptance_criteria`; `assignee: null` снимает назначение. Ответственный —
+участник команды. Членство в спринте изменяется через план спринта.
+
+Удаление задачи, когда она есть в плане спринта, даёт 409. Из планируемого
+спринта её можно исключить через PUT плана. История завершённого спринта сохраняется.
+Генерация из карты создаёт только недостающие задачи; повторный вызов возвращает
+пустой `created`. Существующие статусы, назначения и приоритеты не перезаписываются.
+
+## Спринты
+
+| Метод | Путь | Тело | Успех |
+|---|---|---|---|
+| POST | `/projects/{id}/sprints` | `SprintCreate` | `201 Sprint` |
+| GET | `/projects/{id}/sprints` | — | `200 Sprint[]` |
+| PUT | `/projects/{id}/sprints/{sprint_id}` | Целый `SprintCreate` | `200 Sprint` |
+| PATCH | `/projects/{id}/sprints/{sprint_id}/status` | `{status: "active"}` или `{status: "completed"}` | `200 Sprint` |
+
+План:
+
+```json
+{
+  "name": "Спринт 1",
+  "goal": "Показать работающий цикл проекта",
+  "start_date": "2026-12-03",
+  "end_date": "2026-12-10",
+  "task_ids": ["uuid-задачи"],
+  "expected_results": ["Рабочий API"],
+  "agent_instructions": [{
+    "task_id": "uuid-задачи",
+    "prompt": "Реализуй API согласно docs/API.md",
+    "input_data": "Согласованные контракты",
+    "constraints": ["Не меняй стек", "Не добавляй платные сервисы"],
+    "expected_result": "Код и инструкция по проверке",
+    "verification": ["Пройти ручной сценарий", "Запустить тесты"]
+  }]
+}
+```
+
+Обязательны `name`, `goal`, `start_date`, `end_date`. Списки по умолчанию пустые.
+Конец не раньше начала. До 200 уникальных задач и 200 инструкций. Инструкция
+обязательно содержит `task_id`, `prompt`, `expected_result`, непустой
+`verification`; указывает на задачу этого спринта, не более одной инструкции
+на задачу. Реальный запуск внешних агентов не выполняется.
+
+`Sprint` дополнительно: `id`, `project_id`, `status`, `result`/null,
+`created_at`, `updated_at`.
+
+Состояния: `planned → active → completed`. Обратные/повторные переходы — 409.
+В проекте один активный спринт. Пустой спринт можно сохранить, но нельзя начать.
+Нельзя включить чужую задачу, выполненную задачу или задачу другого незавершённого
+спринта. Все изменения плана и назначений транзакционные.
+
+План меняется только в `planned`. Если новые даты исключают сохранённый Daily, сервер возвращает `409 daily_outside_plan`. По завершении сохраняется снимок `result`
+с фактическим прогрессом на момент закрытия; незавершённые задачи освобождаются
+для следующего спринта. Старый снимок от их дальнейших изменений не меняется.
+Если после закрытия спринта команда возвращает выполненную задачу в работу,
+сервер сбрасывает её `sprint_id` в `null`. Задачу можно включить в новый спринт,
+а прежний спринт сохраняет исходный список задач и итоговый процент.
+
+## Daily, Demo, Retro
+
+| Метод | Путь | Тело | Успех |
+|---|---|---|---|
+| POST | `/projects/{id}/ceremonies/{kind}` | `CeremonyWrite` | `201 Ceremony` |
+| GET | `/projects/{id}/ceremonies/{kind}` | — | `200 Ceremony[]` |
+| PUT | `/projects/{id}/ceremonies/{kind}/{ceremony_id}` | Целый `CeremonyWrite` | `200 Ceremony` |
+
+`kind`: `daily`, `demo`, `retro`. Общая оболочка:
+
+```json
+{
+  "sprint_id": "uuid-спринта",
+  "occurred_on": "2026-12-03",
+  "data": {"member": "Денис", "completed": ["Создал API"], "planned": ["Подключить ИИ"], "blockers": []}
+}
+```
+
+Все три поля обязательны. Спринт должен относиться к проекту, дата Daily — входить
+в его интервал. Demo/Retro могут быть записаны после спринта.
+Ответ добавляет `id`, `project_id`, `kind`, `created_at`.
+Это записи команды; сохранение Daily/Demo не меняет статусы задач автоматически.
+
+| kind | Поля data |
+|---|---|
+| `daily` | Обязательный `member` (участник команды); `completed`, `planned`, `blockers` — строки[] |
+| `demo` | `delivered`, `acceptance_checks`, `demonstration_plan`, `feedback` — строки[] |
+| `retro` | `successes`, `problems`, `root_causes`, `actions` — строки[] |
+
+Все списки по умолчанию пустые.
+
+## Прогресс
+
+`GET /projects/{id}/progress` → 200:
+
+```json
+{
+  "project_id": "uuid",
+  "total": 2,
+  "done": 1,
+  "unfinished": 1,
+  "completion_percent": 50.0,
+  "by_status": {"todo": 1, "in_progress": 0, "review": 0, "done": 1},
+  "current_sprint": {
+    "sprint_id": "uuid",
+    "total": 2, "done": 1, "unfinished": 1, "completion_percent": 50.0,
+    "by_status": {"todo": 1, "in_progress": 0, "review": 0, "done": 1}
+  },
+  "blockers": [],
+  "saved_artifacts": ["idea", "canvas"],
+  "missing_data": []
+}
+```
+
+Процент — `done / total × 100`, два знака после запятой. При отсутствии задач
+`completion_percent: null` и сообщение в `missing_data`. Активного спринта нет —
+`current_sprint: null`. `blockers` берутся из последнего Daily каждого участника
+активного спринта (по дате, затем времени создания); новый Daily с пустым списком
+закрывает прежние препятствия этого участника. `saved_artifacts` отмечает наличие
+сохранённого документа, а не подтверждённую готовность этапа.
+
+## ИИ-тренер
+
+| Метод | Путь | Тело | Успех |
+|---|---|---|---|
+| POST | `/projects/{id}/coach` | `{mode, message}` | `200 CoachReply` |
+| GET | `/projects/{id}/coach` | — | `200 CoachReply[]` |
+
+Режимы: `idea`, `research_plan`, `user_research`, `smarter`, `canvas`, `story_map`,
+`backlog`, `sprint`, `daily`, `demo`, `retro`, `progress`.
+Оба поля обязательны, `message` — непустой текст до 10 000 символов.
+
+```json
+{"mode": "canvas", "message": "Проверь согласованность Canvas и объясни слабые места"}
+```
+
+Ответ содержит `id`, `project_id`, `mode`, `message`, `created_at`, `base_version` и `advice`:
+
+```json
+{
+  "summary": "Объяснение тренера",
+  "recommendations": ["Конкретное предложение с обоснованием"],
+  "questions": ["Уточняющий вопрос"],
+  "warnings": [],
+  "draft": null
+}
+```
+
+`draft` разрешён только для шести материалов и проверяется их Pydantic-схемой;
+для остальных режимов рекомендации текстовые. Это предложение, не изменение
+проекта. Клиент показывает черновик, даёт исправить и явно сохраняет через PUT
+материала. Передайте `base_version` из ответа тренера как `expected_version`.
+Это версия документа на момент запроса к модели (0 для нового документа).
+Поля верхнего уровня, которые модель пропустила, сохраняют значения из этого
+снимка. Если модель вернула список, он заменяет соответствующий список целиком.
+При 409 покажите пользователю актуальный материал для сравнения и повторного
+редактирования. Для старых записей истории и советов без черновика сервер
+возвращает `base_version: null`. У старого черновика сначала сравните содержимое
+с текущим материалом. Сохранение бэклога/спринта требует
+отдельного явного действия пользователя.
+
+Контекст включает проект, все материалы, задачи, спринты, встречи и фактический
+прогресс. Ключи/настройки сервера в него не включаются. Контекст более 80 000
+символов отклоняется (413), не обрезается молча. При генерации исследований
+наблюдения берутся только из уже сохранённых данных, новые наблюдения от ИИ
+не принимаются. У новой гипотезы или у предложения с изменённым критерием
+проверки статус `unverified`. Черновик сохраняет внесённые командой
+гипотезы с доказательствами, даже если модель пропустила их в списке.
+
+Без ключа/модели — `503 ai_not_configured`. Неудачные ответы не попадают в историю.
+Для 429 сервер возвращает `Retry-After: 60` — консервативная пауза, не гарантия
+восстановления внешней квоты.
+
+## Ошибки
+
+Единая оболочка (содержимое запроса и секреты в ошибках не возвращаются):
+
+```json
+{
+  "error": {
+    "code": "validation_error",
+    "message": "Проверьте введённые данные.",
+    "details": [{"location": ["body", "name"], "message": "...", "type": "string_too_short"}]
+  }
+}
+```
+
+`details` присутствует только при ошибках валидации. Для вложенного `data`
+`location` начинается с поля его внутренней схемы.
+
+| HTTP | Основные коды |
+|---|---|
+| 404 | `not_found` (нет сущности или она принадлежит другому проекту), `http_error` (нет маршрута) |
+| 409 | `version_conflict`, `daily_outside_plan`, `duplicate_story`, `story_in_use`, `task_in_sprint`, `task_already_planned`, `task_already_done`, `sprint_locked`, `invalid_transition`, `empty_sprint`, `active_sprint_exists`, `missing_story_map`, `data_conflict` |
+| 413 | `ai_context_too_large` |
+| 422 | `validation_error`, `duplicate_member`, `unknown_assignee`, `unknown_story`, `outside_sprint` |
+| 429 | `ai_rate_limited` |
+| 500 | `internal_error` |
+| 502 | `ai_invalid_response` |
+| 503 | `ai_not_configured`, `ai_model_not_free`, `ai_unavailable`, `database_unavailable` |
+| 504 | `ai_timeout` |
+
+Сервер не делает автоматических повторов ИИ-запросов и не меняет модель.
