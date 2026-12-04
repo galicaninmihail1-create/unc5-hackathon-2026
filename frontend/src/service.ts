@@ -1,4 +1,3 @@
-import { demoWorkspace } from './demo'
 import { completion, getSprint, isRitual, type Fields, type MentorDraft, type Page, type Project, type Workspace } from './model'
 
 export type CoachRequest = {
@@ -19,13 +18,13 @@ export const storageKey = 'sprintmind.workspace.v1'
 export const workspaceService: WorkspaceService = {
   async load() {
     const raw = localStorage.getItem(storageKey)
-    if (!raw) return demoWorkspace()
+    if (!raw) return { version: 1, projects: [], selectedId: '' }
     const value = JSON.parse(raw) as Workspace
-    if (value?.version !== 1 || !Array.isArray(value.projects) || !value.projects.length ||
-      !value.projects.some(project => project.id === value.selectedId)) {
+    if (value?.version !== 1 || !Array.isArray(value.projects)) {
       throw new Error('Не удалось прочитать сохранённое рабочее пространство.')
     }
-    return value
+    const selected = value.projects.find(project => project.id === value.selectedId) ?? value.projects[0]
+    return { ...value, selectedId: selected?.id ?? '' }
   },
   async save(workspace) {
     localStorage.setItem(storageKey, JSON.stringify(workspace))
