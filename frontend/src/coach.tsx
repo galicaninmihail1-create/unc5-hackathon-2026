@@ -1,155 +1,200 @@
-import { ArrowUp, BrainCircuit, Check, PanelRightClose } from 'lucide-react'
-import { useState } from 'react'
-import { storyTask } from './backlog'
-import { getSprint, isRitual, newId, sections, updateSprint, type AgentBrief, type Fields, type Page, type Project, type SavedAdvice } from './model'
-import { pageTitle } from './navigation'
+import { ArrowDownRight, ArrowRight, ArrowUp, Check, FileText, MessageSquare, Pencil, X } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { applyMentorDraft, guidance } from './mentor'
+import { newId, sections, updateById, type Fields, type MentorDraft, type MentorTurn, type Page, type Project } from './model'
+import { pageComplete, pageTitle, projectMentor, stages } from './navigation'
 import type { SaveProject } from './project'
-import { workspaceService, type CoachReply } from './service'
+import { workspaceService } from './service'
 import { agentLabels, tidy } from './stages'
-import { Field } from './ui'
+import { Drawer, Field } from './ui'
 
-const starters: Record<Page, string> = {
-  overview: 'С чего начать работу над проектом?', progress: 'Что сейчас мешает продвижению?',
-  idea: 'Разбери проблему и предложи варианты решения.', plan: 'Как проверить гипотезу исследования?',
-  research: 'Помоги с вопросами или разбором заметок.', goals: 'Проверь мою цель по SMARTER.',
-  canvas: 'Заполни пропуски в Canvas из сохранённых данных.', stories: 'Предложи историю для первого действия.',
-  backlog: 'Предложи задачу на основе карты и цели.', sprints: 'Разбери план или подготовь инструкцию для задачи.',
-  daily: 'Предложи действия по итогам Daily.', demo: 'Помоги подготовить показ спринта.',
-  retro: 'Какое изменение стоит проверить в следующем спринте?',
+function artifactPage(turn: MentorTurn): Page {
+  return turn.draft?.kind === 'profile' ? 'overview' : turn.page
 }
 
-function adviceContext(page: Page, date: string, sprintId: string, taskId: string) {
-  if (page === 'daily') return sprintId + ':' + date
-  if (isRitual(page)) return sprintId
-  if (page === 'sprints') return sprintId + ':' + taskId
-  return ''
-}
-
-export function Coach({ project, page, date, agentTask, close, save, refresh }: {
-  project: Project; page: Page; date: string; agentTask: string; close: () => void; save: SaveProject; refresh: () => void
+export function Mentor({ project, date, agentTask, save, openMaterial, startStage }: {
+  project: Project; date: string; agentTask: string; save: SaveProject
+  openMaterial: (page: Page) => void; startStage: (page: Page) => void
 }) {
-  const [question, setQuestion] = useState('')
-  const [pending, setPending] = useState(false)
+  const { stage, turns } = projectMentor(project)
+  const [input, setInput] = useState('')
+  const [pending, setPending] = useState('')
   const [error, setError] = useState('')
-  const [draft, setDraft] = useState<CoachReply | null>(null)
-  const [asked, setAsked] = useState('')
-  const [confirm, setConfirm] = useState(false)
-  const [editing, setEditing] = useState<SavedAdvice | null>(null)
-  const sprint = getSprint(project)
-  const context = adviceContext(page, date, sprint?.id ?? '', agentTask)
-  const saved = project.advice.filter(item => item.context === context && item.page === page)
-  const fieldLabels: Fields = draft?.suggestion?.kind === 'agent' ? agentLabels :
-    draft?.suggestion?.kind === 'story' ? { text: 'Пользовательская история' } :
-      draft?.suggestion?.kind === 'backlog' ? { title: 'Название задачи', description: 'Описание', criteria: 'Критерии готовности' } :
-        page in sections ? sections[page as keyof typeof sections].fields : {}
+  const [revision, setRevision] = useState<{ turnId: string; draft: MentorDraft }>()
+  const [draftId, openDraft] = useState('')
+  const composer = useRef<HTMLTextAreaElement>(null)
+  const scroll = useRef<HTMLDivElement>(null)
+  const draftTurn = turns.find(turn => turn.id === draftId)
+  const revisingTurn = turns.find(turn => turn.id === revision?.turnId)
+  const stageTurns = turns.some(turn => turn.page === stage)
+  const guide = guidance[stage]
+  const action = stage === 'sprints' && agentTask ? 'Подготовить инструкцию для задачи' :
+    !stageTurns && (stage !== 'idea' || project.documents.idea.audience) ? guide.action : undefined
 
-  async function ask(input: string) {
-    if (!input.trim() || pending) return
-    setError(''); setPending(true); setAsked(input.trim()); setConfirm(false); setDraft(null); setEditing(null)
+  useEffect(() => {
+    if (scroll.current) scroll.current.scrollTop = scroll.current.scrollHeight
+  }, [turns.length, stage, pending])
+
+  async function send(question: string) {
+    const text = question.trim()
+    if (!text || pending) return
+    const page = revisingTurn?.page ?? stage
+    const id = newId()
+    setPending(text); setError('')
     try {
-      setDraft(await workspaceService.ask({ project, page, date, question: input.trim(), agentTaskId: agentTask }))
-      setQuestion('')
+      const reply = await workspaceService.ask({ project, page, date, question: text, agentTaskId: agentTask, revise: revision?.draft })
+      const turn: MentorTurn = { id, page, question: text, text: reply.text, draft: reply.suggestion, revises: revisingTurn?.id }
+      const { id: originalId } = revisingTurn ?? {}
+      const saved = await save(current => {
+        const mentor = projectMentor(current)
+        return {
+          ...current, mentor: { ...mentor, turns: [
+            ...mentor.turns.map(item => item.id === originalId && turn.draft ? { ...item, replacedBy: id } : item), turn,
+          ] },
+        }
+      })
+      if (saved) {
+        setInput('')
+        if (turn.draft || !revisingTurn) setRevision(undefined)
+      } else setInput(text)
     } catch {
-      setError('Тренер временно недоступен. Повторите запрос.')
-    } finally { setPending(false) }
+      setError('Наставник временно недоступен. Повторите запрос.')
+      setInput(text)
+    } finally { setPending('') }
   }
 
-  async function saveDraft() {
-    if (!draft?.text.trim()) { setError('Введите текст рекомендации.'); return }
-    const suggestion = draft.suggestion && { ...draft.suggestion, fields: tidy(draft.suggestion.fields) }
-    if (suggestion?.kind === 'story' && !suggestion.fields.text || suggestion?.kind === 'backlog' && !suggestion.fields.title || suggestion?.kind === 'agent' && !suggestion.fields.prompt) {
-      setError('Заполните основное поле черновика.'); return
-    }
-    const entry = { id: editing?.id ?? newId(), page, context, text: draft.text.trim(), question: asked }
-    const stored = await save(current => {
-      const updated = applySuggestion(current, page, date, agentTask, suggestion)
-      const advice = [...updated.advice.filter(item => item.id !== entry.id), entry]
-      return { ...updated, advice }
-    })
-    if (stored) {
-      if (suggestion?.kind === 'fields' || suggestion?.kind === 'agent') refresh()
-      setDraft(null); setEditing(null); setConfirm(false); setError('')
-    }
-  }
-
-  return <>
-    <header className="coach-head"><h2><BrainCircuit size={17} aria-hidden="true" /> ИИ-тренер</h2>
-      <button className="icon-button" aria-label="Свернуть ИИ-тренера" onClick={close}><PanelRightClose size={17} /></button>
-    </header>
-    <div className="coach-body">
-      <div className="coach-context"><span className="channel-dot" />Имитация ИИ <span>·</span> {pageTitle(page)}</div>
-      {!draft && !pending && <button className="coach-starter" type="button" onClick={() => void ask(starters[page])}>{starters[page]} <ArrowUp size={15} /></button>}
-      {pending && <p role="status">Готовлю учебный ответ…</p>}
-      {error && <p className="alert" role="alert">{error}</p>}
-      {draft && <section className="coach-draft">
-        <h3>{editing ? 'Сохранённая рекомендация' : 'Черновик ответа'}</h3>
-        <p className="coach-question">{asked}</p>
-        <Field label="Рекомендация" multiline required value={draft.text} onChange={value => {
-          setDraft({ ...draft, text: value }); setConfirm(false)
-        }} />
-        {draft.suggestion && Object.entries(draft.suggestion.fields).map(([key, value]) => <Field key={key}
-          label={fieldLabels[key] ?? key} multiline value={value}
-          onChange={next => {
-            if (draft.suggestion) setDraft({ ...draft, suggestion: { ...draft.suggestion, fields: { ...draft.suggestion.fields, [key]: next } } })
-            setConfirm(false)
-          }} />)}
-        {confirm && <p className="subtle">{draft.suggestion
-          ? 'Поля черновика будут применены к сохранённым данным. Несохранённые правки открытой формы могут потеряться.'
-          : 'Рекомендация будет сохранена в материалах этого этапа.'}</p>}
-        <div className="actions">
-          <button className="button primary" type="button" onClick={() => confirm ? void saveDraft() : setConfirm(true)}>
-            <Check size={15} />{confirm ? 'Подтвердить и сохранить' : 'Проверить и сохранить'}
-          </button>
-          <button className="button" type="button" onClick={() => { setDraft(null); setEditing(null); setError(''); setConfirm(false) }}>Закрыть черновик</button>
-        </div>
-      </section>}
-      {saved.length > 0 && <section className="coach-saved"><h3>Сохранённые рекомендации</h3>
-        {[...saved].reverse().map(item => <article key={item.id}>
-          <p>{item.text}</p>
-          <button type="button" className="text-link" disabled={pending || Boolean(draft)} onClick={() => {
-            setEditing(item); setAsked(item.question); setDraft({ text: item.text })
-          }}>Редактировать</button>
-        </article>)}
-      </section>}
+  return <section className="mentor" aria-label="Диалог с наставником">
+    <div className="dialog-scroll" ref={scroll}>
+      <div className={'dialog-column' + (!turns.length ? ' dialog-empty' : '')}>
+        {turns.length > 0 && <div className="dialog-history">{turns.map(turn => {
+          const saved = project.advice.find(item => item.id === turn.adviceId)
+          const next = stages[stages.indexOf(turn.page) + 1]
+          const canAdvance = Boolean(saved && next && stage === turn.page && stages.includes(turn.page) && pageComplete(project, stage) && turn.draft?.kind !== 'profile')
+          return <div key={turn.id} className="exchange">
+            <div className="student-turn"><p>{turn.question}</p></div>
+            <article className="mentor-turn">
+              <span className="mentor-mark"><ArrowDownRight size={17} aria-hidden="true" /></span>
+              <div className="turn-content">
+                <div className="turn-heading"><strong>Наставник</strong><span>{pageTitle(turn.page)}{turn.revises && ' · Доработка'}</span></div>
+                <p>{saved?.text ?? turn.text}</p>
+                {turn.draft && <div className="artifact-card">
+                  <FileText size={17} aria-hidden="true" />
+                  <div><strong>{pageTitle(artifactPage(turn))}</strong><span>{saved ? 'Сохранено в проекте' : turn.replacedBy ? 'Есть новая версия' : 'Черновик для проверки'}</span></div>
+                  <button className="button" type="button" onClick={() => saved ? openMaterial(artifactPage(turn)) : openDraft(turn.id)}>
+                    {saved ? 'Открыть материал' : turn.replacedBy ? 'Предыдущая версия' : 'Открыть черновик'}
+                  </button>
+                </div>}
+                {!turn.draft && <button className="text-link" type="button" onClick={() => openMaterial(turn.page)}>Открыть материал <ArrowRight size={14} /></button>}
+                {canAdvance && <div className="move-forward">
+                  <p>{pageTitle(next)} — следующий шаг. {guidance[next].goal}</p>
+                  <button className="button" type="button" disabled={Boolean(pending)} onClick={() => startStage(next)}>Перейти к следующему этапу <ArrowRight size={15} /></button>
+                </div>}
+              </div>
+            </article>
+          </div>
+        })}</div>}
+        {!stageTurns && <div className="mentor-intro">
+          <span className="step-label"><ArrowDownRight size={17} aria-hidden="true" />{pageTitle(stage)}</span>
+          <h1>{stage === 'idea' && project.documents.idea.problem && !project.documents.idea.audience
+            ? 'Кто сталкивается с этой проблемой?' : guide.question}</h1>
+          <p>{guide.goal}</p>
+        </div>}
+        {pending && <div className="exchange" aria-busy="true">
+          <div className="student-turn"><p>{pending}</p></div>
+          <p className="pending-turn" role="status">Наставник готовит ответ…</p>
+        </div>}
+      </div>
     </div>
-    <form className="coach-form" onSubmit={event => { event.preventDefault(); void ask(question) }}>
-      <label className="sr-only" htmlFor="coach-question">Вопрос тренеру</label>
-      <textarea id="coach-question" rows={2} placeholder="Задайте вопрос о текущем этапе" maxLength={1000}
-        value={question} onChange={event => setQuestion(event.target.value)} />
-      <button className="icon-button" disabled={pending || Boolean(draft) || !question.trim()} aria-label="Отправить вопрос"><ArrowUp size={17} /></button>
-    </form>
-  </>
+    <div className="mentor-composer">
+      <div className="dialog-column">
+        <div className="conversation-actions">
+          {action && !revision &&
+            <button type="button" className="button" disabled={Boolean(pending)} onClick={() => void send(action)}>{action} <ArrowRight size={15} /></button>}
+          <button type="button" className="text-link" onClick={() => openMaterial(stage)}><FileText size={15} /> Материалы этапа</button>
+        </div>
+        {revisingTurn && <div className="revision-note"><Pencil size={15} /> Доработка · {pageTitle(artifactPage(revisingTurn))}
+          <button type="button" className="icon-button" aria-label="Отменить доработку" onClick={() => setRevision(undefined)}><X size={15} /></button>
+        </div>}
+        {error && <p className="alert" role="alert">{error}</p>}
+        <form className="composer" onSubmit={event => { event.preventDefault(); void send(input) }}>
+          <label className="sr-only" htmlFor="mentor-input">Сообщение наставнику</label>
+          <textarea id="mentor-input" ref={composer} value={input} onChange={event => setInput(event.target.value)} maxLength={1000} rows={2}
+            placeholder={revisingTurn ? 'Например: «Замени: …» или «Сократи»' : 'Напишите наставнику'}
+            onKeyDown={event => {
+              if (event.key === 'Enter' && !event.shiftKey && !event.nativeEvent.isComposing) {
+                event.preventDefault()
+                void send(input)
+              }
+            }} />
+          <button className="send-button" type="submit" disabled={!input.trim() || Boolean(pending)} aria-label="Отправить сообщение"><ArrowUp size={19} /></button>
+        </form>
+        <p className="composer-meta">Демонстрационный наставник <span>·</span> Ответы имитируются</p>
+      </div>
+    </div>
+    {draftTurn?.draft && <DraftEditor key={draftTurn.id} project={project} turn={draftTurn} save={save}
+      close={() => openDraft('')} revise={draft => {
+        openDraft(''); setRevision({ turnId: draftTurn.id, draft }); requestAnimationFrame(() => composer.current?.focus())
+      }} />}
+  </section>
 }
 
-function applySuggestion(project: Project, page: Page, date: string, agentTask: string, suggestion: CoachReply['suggestion']): Project {
-  if (!suggestion) return project
-  const { fields } = suggestion
-  if (suggestion.kind === 'story') {
-    const activity = project.activities[0]
-    return activity ? { ...project, stories: [...project.stories, {
-      id: newId(), activityId: activity.id, priority: 'Высокий', text: fields.text,
-    }] } : project
+function DraftEditor({ project, turn, save, close, revise }: {
+  project: Project; turn: MentorTurn; save: SaveProject; close: () => void; revise: (draft: MentorDraft) => void
+}) {
+  const draft = turn.draft!
+  const [text, setText] = useState(turn.text)
+  const [fields, setFields] = useState(draft.fields)
+  const [error, setError] = useState('')
+  const [saving, setSaving] = useState(false)
+  const labels: Fields = draft.kind === 'agent' ? agentLabels :
+    draft.kind === 'profile' ? { name: 'Название проекта', description: 'Описание проекта', memberName: 'Имя участника', memberRole: 'Роль' } :
+      draft.kind === 'story' ? { text: 'Пользовательская история' } :
+        draft.kind === 'backlog' ? { title: 'Название задачи', description: 'Описание', criteria: 'Критерии готовности' } :
+          turn.page in sections ? sections[turn.page as keyof typeof sections].fields : {}
+  const requiredKey = draft.kind === 'agent' ? 'prompt' : draft.kind === 'backlog' ? 'title' : draft.kind === 'story' ? 'text' : undefined
+
+  async function submit() {
+    const values = tidy(fields)
+    if (!text.trim() || !Object.values(values).some(Boolean) || (requiredKey && !values[requiredKey])) {
+      setError('Заполните рекомендацию и основное поле черновика.')
+      return
+    }
+    const update = (current: Project) => applyMentorDraft(current, turn.page, draft, values)
+    if (!update(project)) { setError('Связанный материал изменился. Откройте его и запросите новый черновик.'); return }
+    const adviceId = newId()
+    setSaving(true); setError('')
+    try {
+      const stored = await save(current => {
+        const mentor = projectMentor(current)
+        const original = mentor.turns.find(item => item.id === turn.id)
+        const updated = update(current)
+        if (!updated || original?.adviceId || original?.replacedBy) throw new Error('Черновик уже изменён.')
+        return {
+          ...updated,
+          advice: updateById(updated.advice, { id: adviceId, page: artifactPage(turn), context: draft.target?.sprintId ?? '', text: text.trim(), question: turn.question }),
+          mentor: { ...mentor, turns: updateById(mentor.turns, { ...turn, text: text.trim(), draft: { ...draft, fields: values }, adviceId }) },
+        }
+      })
+      if (stored) close()
+      else setError('Не удалось сохранить черновик. Введённые правки доступны для повторной попытки.')
+    } finally { setSaving(false) }
   }
-  if (suggestion.kind === 'backlog') {
-    const story = project.stories.find(item => !project.tasks.some(task => task.storyId === item.id))
-    return { ...project, tasks: [...project.tasks, { ...storyTask(project, story), title: fields.title, description: fields.description, criteria: fields.criteria }] }
-  }
-  const sprint = getSprint(project)
-  if (suggestion.kind === 'agent') {
-    if (!sprint?.taskIds.includes(agentTask)) return project
-    const brief: AgentBrief = { taskId: agentTask, inputs: fields.inputs, limits: fields.limits, output: fields.output, checks: fields.checks, prompt: fields.prompt }
-    return updateSprint(project, sprint.id, item => ({ ...item, briefs: [...item.briefs.filter(existing => existing.taskId !== agentTask), brief] }))
-  }
-  if (isRitual(page)) {
-    if (!sprint) return project
-    if (page !== 'daily') return updateSprint(project, sprint.id, item => ({ ...item, [page]: { ...item[page], ...fields } }))
-    return updateSprint(project, sprint.id, item => ({
-      ...item, daily: [...item.daily.filter(record => record.date !== date),
-        { date, fields: { ...item.daily.find(record => record.date === date)?.fields, ...fields } }],
-    }))
-  }
-  if (page === 'idea' || page === 'plan' || page === 'research' || page === 'goals' || page === 'canvas') {
-    return { ...project, documents: { ...project.documents, [page]: { ...project.documents[page], ...fields } } }
-  }
-  return project
+
+  return <Drawer title={pageTitle(artifactPage(turn))} label="Черновик наставника" close={close}>
+    <form className="form-stack" onSubmit={event => { event.preventDefault(); void submit() }}>
+      <p className="subtle">{turn.replacedBy ? 'Эта версия сохранена в истории. Для работы откройте новый черновик в диалоге.' :
+        'Проверьте формулировки. При сохранении поля черновика обновят материал проекта.'}</p>
+      <fieldset disabled={Boolean(turn.replacedBy) || saving} className="form-stack">
+        <Field label="Рекомендация наставника" multiline required value={text} onChange={setText} />
+        {Object.entries(fields).map(([key, value]) => <Field key={key} label={labels[key] ?? key}
+          multiline={!(key === 'name' || key === 'memberName' || key === 'memberRole' || key === 'title')}
+          required={key === requiredKey} value={value} onChange={next => setFields(current => ({ ...current, [key]: next }))} />)}
+        {error && <p className="alert" role="alert">{error}</p>}
+        {!turn.replacedBy && <div className="form-actions">
+          <button className="button primary" type="submit"><Check size={16} /> Сохранить в проект</button>
+          <button className="button" type="button" onClick={() => revise({ ...draft, fields: tidy(fields) })}><MessageSquare size={15} /> Попросить доработать</button>
+        </div>}
+      </fieldset>
+    </form>
+  </Drawer>
 }

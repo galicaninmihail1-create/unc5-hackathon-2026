@@ -74,11 +74,22 @@ export type Sprint = {
   taskIds: string[]; briefs: AgentBrief[]; daily: Daily[]; demo: Fields; retro: Fields
 }
 export type SavedAdvice = { id: string; page: Page; context: string; text: string; question: string }
+export type DraftTarget = { sprintId?: string; date?: string; taskId?: string; activityId?: string; storyId?: string }
+export type MentorDraft = {
+  kind: 'fields' | 'story' | 'backlog' | 'agent' | 'profile'
+  fields: Fields
+  target?: DraftTarget
+}
+export type MentorTurn = {
+  id: string; page: Page; question: string; text: string
+  draft?: MentorDraft; adviceId?: string; replacedBy?: string; revises?: string
+}
 export type Project = {
   id: string; name: string; description: string; example: boolean; members: Member[]
   documents: Record<DocumentSection, Fields>
   activities: Activity[]; stories: Story[]; tasks: Task[]; sprints: Sprint[]; activeSprintId: string
   advice: SavedAdvice[]
+  mentor?: { stage: Page; turns: MentorTurn[] }
 }
 export type Workspace = { version: 1; projects: Project[]; selectedId: string }
 
@@ -93,6 +104,7 @@ export function newProject(name: string, description = ''): Project {
     id: newId(), name, description, example: false, members: [],
     documents: { idea: {}, plan: {}, research: {}, goals: {}, canvas: {} },
     activities: [], stories: [], tasks: [], sprints: [], activeSprintId: '', advice: [],
+    mentor: { stage: 'idea', turns: [] },
   }
 }
 
@@ -110,4 +122,12 @@ export function updateById<T extends { id: string }>(items: T[], item: T): T[] {
   return items.some(existing => existing.id === item.id)
     ? items.map(existing => existing.id === item.id ? item : existing)
     : [...items, item]
+}
+
+export function storyTask(project: Project, story?: Story): Task {
+  const title = project.activities.find(activity => activity.id === story?.activityId)?.title
+  return {
+    id: newId(), title: title ?? '', description: story?.text ?? '', priority: story?.priority ?? 'Средний',
+    status: 'К выполнению', ownerId: '', criteria: '', storyId: story?.id,
+  }
 }

@@ -30,8 +30,8 @@ export function DocumentPage({ project, page, save }: { project: Project; page: 
   </>
 }
 
-export function Sprints({ project, save, agentTask, setAgentTask, openCoach, revision }: {
-  project: Project; save: SaveProject; agentTask: string; setAgentTask: (id: string) => void; openCoach: () => void; revision: number
+export function Sprints({ project, save, agentTask, setAgentTask, openCoach }: {
+  project: Project; save: SaveProject; agentTask: string; setAgentTask: (id: string) => void; openCoach: () => void
 }) {
   const sprint = getSprint(project)
   const [draft, setDraft] = useState<Sprint | null>(null)
@@ -125,8 +125,8 @@ export function Sprints({ project, save, agentTask, setAgentTask, openCoach, rev
               value: task.id, label: task.title + (sprint.briefs.some(brief => brief.taskId === task.id) ? ' · есть инструкция' : ''),
             }))]} />
           {selectedTask && <>
-            <button type="button" className="button self-start" onClick={openCoach}><Bot size={16} /> Открыть ИИ-тренера</button>
-            <AgentForm key={sprint.id + selectedTask.id + revision} brief={sprint.briefs.find(item => item.taskId === selectedTask.id)}
+            <button type="button" className="button self-start" onClick={openCoach}><Bot size={16} /> Открыть наставника</button>
+            <AgentForm key={sprint.id + selectedTask.id} brief={sprint.briefs.find(item => item.taskId === selectedTask.id)}
               save={brief => void save(current => updateSprint(current, sprint.id, item => ({
                 ...item, briefs: [...item.briefs.filter(existing => existing.taskId !== selectedTask.id), { ...brief, taskId: selectedTask.id }],
               })))} />
@@ -151,8 +151,8 @@ function AgentForm({ brief, save }: { brief?: AgentBrief; save: (fields: Omit<Ag
     })} />
 }
 
-export function RitualPage({ project, page, date, setDate, revision, save }: {
-  project: Project; page: Ritual; date: string; setDate: (date: string) => void; revision: number; save: SaveProject
+export function RitualPage({ project, page, date, setDate, save }: {
+  project: Project; page: Ritual; date: string; setDate: (date: string) => void; save: SaveProject
 }) {
   const sprint = getSprint(project)
   const section = sections[page]
@@ -174,7 +174,7 @@ export function RitualPage({ project, page, date, setDate, revision, save }: {
             <button type="button" className="text-link" key={item.date} onClick={() => setDate(item.date)}>{item.date}</button>)}
         </details>}
       </div>}
-      <RitualForm key={[sprint.id, page, date, revision].join(':')}
+      <RitualForm key={[sprint.id, page, date].join(':')}
         fields={section.fields} initial={page === 'daily' ? sprint.daily.find(entry => entry.date === date)?.fields : sprint[page]}
         save={values => void save(current => updateSprint(current, sprint.id, item => {
           if (page !== 'daily') return { ...item, [page]: values }

@@ -1,40 +1,46 @@
-import { ArrowUpRight, BrainCircuit, Check, ChevronRight, Menu, X } from 'lucide-react'
+import { ArrowDownRight, ArrowLeft, ArrowUpRight, Check, Folder, Menu, Plus, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Backlog, TaskMap } from './backlog'
-import { Coach } from './coach'
-import { dateKey, getSprint, isRitual, newProject, productName, updateById, type Page, type Project, type Workspace } from './model'
-import { navigation, pages, pageTitle, pageUrl } from './navigation'
-import { Overview, Progress, type SaveProject } from './project'
+import { Mentor } from './coach'
+import { dateKey, newProject, productName, type Page, type Project, type Workspace } from './model'
+import { materialsUrl, mentorUrl, pages, pageTitle, projectListUrl, projectMentor, projectProgress } from './navigation'
+import { Materials, Progress, ProjectDetails, ProjectPicker, type SaveProject } from './project'
 import { workspaceService } from './service'
 import { DocumentPage, RitualPage, Sprints } from './stages'
-import { Brand, Landing } from './ui'
+import { Brand, Drawer, Landing } from './ui'
 import './styles.css'
 
-function readPage(): Page | null {
-  const match = window.location.hash.match(/^#\/workspace(?:\/([^/]+))?\/?$/)
-  if (!match) return null
-  return pages.find(item => item.page === match[1])?.page ?? 'overview'
+type Route = { view: 'landing' | 'mentor' | 'materials' } | { view: 'projects'; create?: boolean } | { view: 'material'; page: Page }
+
+function readRoute(): Route {
+  const parts = window.location.hash.replace(/^#\/?/, '').split('/').filter(Boolean)
+  if (parts[0] === 'projects') return { view: 'projects', create: parts[1] === 'new' }
+  if (parts[0] !== 'workspace') return { view: 'landing' }
+  const route = parts[1] === 'project' ? parts[2] : parts[1]
+  if (parts[1] === 'project' && !route) return { view: 'materials' }
+  const page = pages.find(item => item.page === route)?.page
+  return page ? { view: 'material', page } : { view: 'mentor' }
 }
 
 function App() {
-  const [page, setPage] = useState(readPage)
+  const [route, setRoute] = useState(readRoute)
   useEffect(() => {
-    const navigate = () => { setPage(readPage()); window.scrollTo(0, 0) }
+    const navigate = () => { setRoute(readRoute()); window.scrollTo(0, 0) }
     window.addEventListener('hashchange', navigate)
     return () => window.removeEventListener('hashchange', navigate)
   }, [])
 
-  return page ? <WorkspaceApp page={page} /> : <Landing />
+  return route.view === 'landing' ? <Landing /> : <WorkspaceApp route={route} />
 }
 
-function WorkspaceApp({ page }: { page: Page }) {
+function WorkspaceApp({ route }: { route: Route }) {
   const [workspace, setWorkspace] = useState<Workspace | null>(null)
   const [loading, setLoading] = useState(true)
   const [loadError, setLoadError] = useState('')
   const [notice, setNotice] = useState('')
   const [saveError, setSaveError] = useState('')
-  const saving = useRef(false)
+  const queue = useRef(Promise.resolve())
   const state = useRef<Workspace | null>(null)
 
   async function load() {
@@ -55,22 +61,26 @@ function WorkspaceApp({ page }: { page: Page }) {
     return () => window.clearTimeout(timer)
   }, [notice])
 
-  async function commit(change: (current: Workspace) => Workspace) {
-    if (!state.current || saving.current) return false
-    saving.current = true
-    setNotice('Сохранение…'); setSaveError('')
-    try {
-      const next = change(state.current)
-      await workspaceService.save(next)
-      state.current = next
-      setWorkspace(next)
-      setNotice('Сохранено в браузере')
-      return true
-    } catch {
-      setNotice('')
-      setSaveError('Не удалось сохранить изменения. Проверьте локальное хранилище браузера и попробуйте ещё раз.')
-      return false
-    } finally { saving.current = false }
+  function commit(change: (current: Workspace) => Workspace) {
+    const result = queue.current.then(async () => {
+      if (!state.current) return false
+      try {
+        const next = change(state.current)
+        if (next === state.current) return true
+        setNotice('Сохранение…'); setSaveError('')
+        await workspaceService.save(next)
+        state.current = next
+        setWorkspace(next)
+        setNotice('Сохранено в браузере')
+        return true
+      } catch {
+        setNotice('')
+        setSaveError('Не удалось сохранить изменения. Проверьте локальное хранилище браузера и попробуйте ещё раз.')
+        return false
+      }
+    })
+    queue.current = result.then(() => undefined)
+    return result
   }
 
   const project = workspace?.projects.find(item => item.id === workspace.selectedId)
@@ -87,93 +97,133 @@ function WorkspaceApp({ page }: { page: Page }) {
   const save: SaveProject = change => commit(current => ({
     ...current, projects: current.projects.map(item => item.id === project.id ? change(item) : item),
   }))
-  const create = async (name: string, description: string) => {
-    const item = newProject(name, description)
-    return commit(current => ({ ...current, projects: updateById(current.projects, item), selectedId: item.id }))
+  const open = async (id: string) => {
+    if (await commit(current => current.selectedId === id ? current : { ...current, selectedId: id })) window.location.hash = mentorUrl
   }
-  const switchProject = (id: string) => void commit(current => ({ ...current, selectedId: id }))
-
-  return <Desk key={project.id} {...{ project, page, save, create, switchProject, notice, saveError }} allProjects={workspace.projects} />
+  const create = async (name: string) => {
+    const saved = await commit(current => {
+      let title = name || 'Новый проект'
+      if (!name) {
+        for (let suffix = 2; current.projects.some(item => item.name === title); suffix++) title = 'Новый проект ' + suffix
+      }
+      const item = newProject(title)
+      return { ...current, projects: [...current.projects, item], selectedId: item.id }
+    })
+    if (saved) window.location.hash = mentorUrl
+    return saved
+  }
+  if (route.view === 'projects') {
+    return <main className="project-index">
+      <header className="index-top"><a href="#"><Brand /></a></header>
+      {saveError && <p className="alert" role="alert">{saveError}</p>}
+      <ProjectPicker key={String(route.create)} projects={workspace.projects} beginCreating={route.create} {...{ create, open }} />
+    </main>
+  }
+  return <Desk key={project.id} {...{ project, route, save, open, notice, saveError }} projects={workspace.projects} />
 }
 
-function Desk({ project, page, save, switchProject, allProjects, create, notice, saveError }: {
-  project: Project; page: Page; save: SaveProject; switchProject: (id: string) => void; allProjects: Project[]
-  create: (name: string, description: string) => Promise<boolean>; notice: string; saveError: string
+function Desk({ project, route, save, open, projects, notice, saveError }: {
+  project: Project; route: Route; save: SaveProject; open: (id: string) => Promise<void>; projects: Project[]
+  notice: string; saveError: string
 }) {
-  const [coachOpen, setCoachOpen] = useState(() => !window.matchMedia('(max-width: 1050px)').matches)
   const [mobileNav, setMobileNav] = useState(false)
+  const [artifact, setArtifact] = useState<Page | null>(null)
   const [date, setDate] = useState(dateKey)
   const [agentTask, setAgentTask] = useState('')
-  const [revision, setRevision] = useState(0)
-  const mainRef = useRef<HTMLDivElement>(null)
-  const sprint = getSprint(project)
-  const group = navigation.find(item => item.links.some(link => link.page === page))
+  const workScroll = useRef<HTMLDivElement>(null)
+  const stage = projectMentor(project).stage
+  const progress = projectProgress(project)
+  const mentoring = route.view === 'mentor'
 
-  useEffect(() => { mainRef.current?.scrollTo(0, 0) }, [page])
+  useEffect(() => {
+    workScroll.current?.scrollTo(0, 0)
+    setArtifact(null)
+    setMobileNav(false)
+  }, [route])
 
-  const content = () => {
-    switch (page) {
-      case 'overview': return <Overview {...{ project, save, switchProject, allProjects, create }} />
-      case 'progress': return <Progress project={project} />
-      case 'stories': return <TaskMap project={project} save={save} />
-      case 'backlog': return <Backlog project={project} save={save} />
-      case 'sprints': return <Sprints {...{ project, save, agentTask, setAgentTask, revision }} openCoach={() => setCoachOpen(true)} />
-      case 'daily':
-      case 'demo':
-      case 'retro': return <RitualPage {...{ project, page, date, setDate, revision, save }} />
-      default: return <DocumentPage key={revision} {...{ project, page, save }} />
+  async function startStage(page: Page) {
+    if (await save(current => ({ ...current, mentor: { ...projectMentor(current), stage: page } }))) {
+      setArtifact(null)
+      window.location.hash = mentorUrl
     }
   }
 
-  return <div className="desk" data-coach={coachOpen} onKeyDown={event => {
-    if (event.key === 'Escape') { setMobileNav(false); setCoachOpen(false) }
+  function editor(page: Page) {
+    switch (page) {
+      case 'overview': return <ProjectDetails project={project} save={save} />
+      case 'progress': return <Progress project={project} />
+      case 'stories': return <TaskMap project={project} save={save} />
+      case 'backlog': return <Backlog project={project} save={save} />
+      case 'sprints': return <Sprints {...{ project, save, agentTask, setAgentTask }} openCoach={() => void startStage('sprints')} />
+      case 'daily':
+      case 'demo':
+      case 'retro': return <RitualPage {...{ project, page, date, setDate, save }} />
+      default: return <DocumentPage {...{ project, page, save }} />
+    }
+  }
+
+  return <div className="desk" onKeyDown={event => {
+    if (event.key === 'Escape' && mobileNav) setMobileNav(false)
   }}>
     <a className="skip" href="#work-content" onClick={event => {
       event.preventDefault()
       document.getElementById('work-content')?.focus()
     }}>К рабочей области</a>
-    {mobileNav && <button className="scrim" onClick={() => setMobileNav(false)} aria-label="Закрыть навигацию" />}
+    {mobileNav && <button className="scrim" onClick={() => setMobileNav(false)} aria-label="Закрыть меню" />}
     <aside className="sidebar" data-open={mobileNav}>
       <div className="side-head"><a href="#"><Brand /></a>
         <button className="icon-button mobile-only" aria-label="Закрыть навигацию" onClick={() => setMobileNav(false)}><X size={17} /></button>
       </div>
-      <a className="project-shortcut" href={pageUrl('overview')} onClick={() => setMobileNav(false)}>
-        <span className="project-initial">{project.name.charAt(0).toUpperCase()}</span>
-        <span><strong>{project.name}</strong><small>{project.example ? 'Учебный проект' : 'Рабочее пространство'}</small></span><ChevronRight size={14} aria-hidden="true" />
-      </a>
-      <nav aria-label="Этапы проекта">{navigation.map(item => <section key={item.name} className="nav-group">
-        <h2>{item.name}</h2>
-        {item.links.map(link => <a key={link.page} href={pageUrl(link.page)} onClick={() => setMobileNav(false)} aria-current={link.page === page ? 'page' : undefined}>
-          <link.icon size={16} aria-hidden="true" />{link.title}
-        </a>)}
-      </section>)}</nav>
-      <footer className="side-foot"><a href="#">Главная <ArrowUpRight size={14} aria-hidden="true" /></a></footer>
+      <nav className="project-tabs" aria-label="Вкладки проекта">
+        <a href={mentorUrl} onClick={() => setMobileNav(false)} aria-current={mentoring ? 'page' : undefined}><ArrowDownRight size={17} /> Наставник</a>
+        <a href={materialsUrl} onClick={() => setMobileNav(false)} aria-current={!mentoring ? 'page' : undefined}><Folder size={17} /> Мой проект</a>
+      </nav>
+      <div className="side-projects">
+        <div className="side-project-heading"><a href={projectListUrl}>Проекты</a>
+          <a className="icon-button" href={projectListUrl + '/new'} aria-label="Новый проект"><Plus size={16} /></a>
+        </div>
+        <ul>{projects.map(item => <li key={item.id}>
+          <button type="button" aria-current={item.id === project.id ? 'true' : undefined} onClick={() => {
+            setMobileNav(false)
+            void open(item.id)
+          }}><span className="project-dot" />{item.name}</button>
+        </li>)}</ul>
+      </div>
+      <footer className="project-status">
+        <p><span>Готовность материалов</span><strong>{progress}%</strong></p>
+        <progress value={progress} max={100} aria-label="Готовность материалов" />
+        <p>{pageTitle(stage)}</p>
+      </footer>
     </aside>
     <div className="workspace-main">
       <header className="workspace-bar">
-        <div className="breadcrumbs">
+        <div className="workspace-title">
           <button className="icon-button mobile-only" onClick={() => setMobileNav(true)} aria-label="Открыть навигацию"><Menu size={18} /></button>
-          <a href={pageUrl('overview')}>{group?.name}</a><ChevronRight size={14} aria-hidden="true" /><strong>{pageTitle(page)}</strong>
+          <div className="workspace-identity"><strong>{project.name}</strong>{project.example && <small>Учебный проект</small>}</div>
         </div>
         <div className="bar-actions">
           <span className="save-notice" role="status">{notice && <><Check size={14} />{notice}</>}</span>
-          <button type="button" className="button coach-toggle" aria-expanded={coachOpen} aria-controls="coach-panel" onClick={() => setCoachOpen(open => !open)}>
-            <BrainCircuit size={16} /> <span>ИИ-тренер</span>
-          </button>
+          {mentoring && <span className="workspace-step"><ArrowDownRight size={15} />{pageTitle(stage)}</span>}
         </div>
       </header>
-      <div className="work-scroll" ref={mainRef}>
+      {saveError && <p className="alert workspace-alert" role="alert">{saveError}</p>}
+      {mentoring ? <main className="mentor-main" id="work-content" tabIndex={-1}>
+        <Mentor {...{ project, date, agentTask, save, startStage }} openMaterial={setArtifact} />
+      </main> : <div className="work-scroll" ref={workScroll}>
         <main className="work-content" id="work-content" tabIndex={-1}>
-          {project.example && <p className="demo-label"><span className="channel-dot" /> Демонстрация · учебные данные</p>}
-          {saveError && <p className="alert" role="alert">{saveError}</p>}
-          <div className="page-content" key={page}>{content()}</div>
+          {route.view === 'material' ? <div className="page-content" key={route.page}>
+            <div className="material-toolbar">
+              <a className="text-link" href={materialsUrl}><ArrowLeft size={15} /> Мой проект</a>
+              <button type="button" className="text-link" onClick={() => void startStage(route.page)}>Обсудить с наставником <ArrowUpRight size={15} /></button>
+            </div>
+            {editor(route.page)}
+          </div> : <div className="page-content"><Materials project={project} save={save} /></div>}
         </main>
-      </div>
+      </div>}
     </div>
-    <aside className="coach-panel" id="coach-panel" aria-label="ИИ-тренер" hidden={!coachOpen}>
-      <Coach key={[page, isRitual(page) || page === 'sprints' ? sprint?.id : '', page === 'daily' ? date : '', page === 'sprints' ? agentTask : ''].join(':')}
-        {...{ project, page, date, agentTask, save }} close={() => setCoachOpen(false)} refresh={() => setRevision(value => value + 1)} />
-    </aside>
+    {artifact && <Drawer title="Материал проекта" close={() => setArtifact(null)}>
+      <div className="page-content" key={artifact}>{editor(artifact)}</div>
+    </Drawer>}
   </div>
 }
 

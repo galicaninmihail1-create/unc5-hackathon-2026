@@ -1,33 +1,51 @@
-import { Activity, Boxes, ClipboardList, Compass, Flag, FlaskConical, Gauge, Lightbulb, ListTodo, Map, MessagesSquare, Presentation, Timer, type LucideIcon } from 'lucide-react'
 import { getSprint, sections, type Page, type Project } from './model'
 
-export const navigation: { name: string; links: { page: Page; title: string; icon: LucideIcon }[] }[] = [
-  { name: 'Проект', links: [
-    { page: 'overview', title: 'Обзор проекта', icon: Compass },
-    { page: 'progress', title: 'Прогресс', icon: Gauge },
+export const navigation: { name: string; links: { page: Page; title: string }[] }[] = [
+  { name: 'Основа проекта', links: [{ page: 'overview', title: 'Описание и команда' }] },
+  { name: 'Исследование и формулировка', links: [
+    { page: 'idea', title: sections.idea.title },
+    { page: 'plan', title: sections.plan.title },
+    { page: 'research', title: sections.research.title },
+    { page: 'goals', title: sections.goals.title },
   ] },
-  { name: 'Исследование', links: [
-    { page: 'idea', title: sections.idea.title, icon: Lightbulb },
-    { page: 'plan', title: sections.plan.title, icon: ClipboardList },
-    { page: 'research', title: sections.research.title, icon: FlaskConical },
-    { page: 'goals', title: sections.goals.title, icon: Flag },
+  { name: 'Структура продукта', links: [
+    { page: 'canvas', title: sections.canvas.title },
+    { page: 'stories', title: 'User Story Map' },
   ] },
-  { name: 'Проектирование', links: [
-    { page: 'canvas', title: sections.canvas.title, icon: Boxes },
-    { page: 'stories', title: 'User Story Map', icon: Map },
-    { page: 'backlog', title: 'Бэклог', icon: ListTodo },
+  { name: 'Планирование', links: [
+    { page: 'backlog', title: 'Бэклог' },
+    { page: 'sprints', title: 'Спринты и инструкции агентам' },
   ] },
-  { name: 'Разработка', links: [
-    { page: 'sprints', title: 'Спринты и агенты', icon: Timer },
-    { page: 'daily', title: sections.daily.title, icon: Activity },
-    { page: 'demo', title: sections.demo.title, icon: Presentation },
-    { page: 'retro', title: sections.retro.title, icon: MessagesSquare },
+  { name: 'Ритуалы и рефлексия', links: [
+    { page: 'daily', title: sections.daily.title },
+    { page: 'demo', title: sections.demo.title },
+    { page: 'retro', title: sections.retro.title },
   ] },
+  { name: 'Прогресс', links: [{ page: 'progress', title: 'Задачи, спринт и препятствия' }] },
 ]
 
 export const pages = navigation.flatMap(group => group.links)
 export const pageTitle = (page: Page) => pages.find(item => item.page === page)?.title ?? page
-export const pageUrl = (page: Page) => '#/workspace/' + page
+export const projectListUrl = '#/projects'
+export const mentorUrl = '#/workspace/mentor'
+export const materialsUrl = '#/workspace/project'
+export const pageUrl = (page: Page) => materialsUrl + '/' + page
+
+export const stages: Page[] = [
+  'idea', 'plan', 'research', 'goals', 'canvas', 'stories', 'backlog', 'sprints', 'daily', 'demo', 'retro',
+]
+
+export function projectMentor(project: Project) {
+  // У старых проектов история наставника отсутствует. Учебный проект открывается с первого шага показа.
+  return project.mentor ?? {
+    stage: project.example ? 'idea' : stages.find(stage => !pageComplete(project, stage)) ?? 'retro',
+    turns: [],
+  }
+}
+
+export function projectProgress(project: Project) {
+  return Math.round(100 * stages.filter(page => pageComplete(project, page)).length / stages.length)
+}
 
 export function pageComplete(project: Project, page: Page) {
   switch (page) {
@@ -40,7 +58,7 @@ export function pageComplete(project: Project, page: Page) {
     case 'backlog': return project.tasks.length > 0
     case 'sprints': return Boolean(getSprint(project)?.taskIds.length)
     case 'daily': return Boolean(getSprint(project)?.daily.some(record => Object.values(record.fields).some(Boolean)))
-    case 'demo': return Boolean(Object.values(getSprint(project)?.demo ?? {}).some(Boolean))
+    case 'demo': return Object.values(getSprint(project)?.demo ?? {}).some(Boolean)
     case 'retro': return Boolean(getSprint(project)?.retro.actions)
     default: return false
   }

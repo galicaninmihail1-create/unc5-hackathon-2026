@@ -1,56 +1,25 @@
-import { ArrowRight, Check, ChevronRight, Flag, Users } from 'lucide-react'
+import { ArrowRight, ChevronRight, Plus, Users } from 'lucide-react'
 import { useState } from 'react'
-import { completion, getSprint, newId, updateById, type Member, type Project } from './model'
-import { navigation, pageComplete, pageUrl } from './navigation'
+import { completion, getSprint, newId, updateById, type Member, type Page, type Project, type SavedAdvice } from './model'
+import { navigation, pageComplete, pageTitle, pageUrl, projectMentor, projectProgress } from './navigation'
 import { Add, Empty, Field, Form, Header, ProgressLine } from './ui'
 
 export type SaveProject = (change: (project: Project) => Project) => Promise<boolean>
 
-export function Overview({ project, save, switchProject, allProjects, create }: {
-  project: Project; save: SaveProject; switchProject: (id: string) => void
-  allProjects: Project[]; create: (name: string, description: string) => Promise<boolean>
-}) {
-  const [projectForm, setProjectForm] = useState<'new' | 'edit' | null>(null)
+export function ProjectDetails({ project, save }: { project: Project; save: SaveProject }) {
+  const [projectForm, setProjectForm] = useState(false)
   const [member, setMember] = useState<Member | null>(null)
   const [removeMember, setRemoveMember] = useState(false)
-  const sprint = getSprint(project)
-  const taskStats = completion(project.tasks)
 
-  const editProject = (mode: 'new' | 'edit') => { setProjectForm(mode); setMember(null) }
-  const editMember = (item: Member) => { setMember(item); setRemoveMember(false); setProjectForm(null) }
+  const editMember = (item: Member) => { setMember(item); setRemoveMember(false); setProjectForm(false) }
 
   return <>
-    <Header title={project.name} description={project.description || 'Добавьте описание, чтобы команда видела контекст проекта.'}
-      actions={<><button className="button" onClick={() => editProject('edit')}>Редактировать</button><Add onClick={() => editProject('new')}>Проект</Add></>} />
-    {projectForm && <ProjectForm key={projectForm} project={projectForm === 'edit' ? project : undefined} onCancel={() => setProjectForm(null)}
+    <Header title="Описание и команда" description={project.description || 'Добавьте краткое описание проекта.'}
+      actions={<button className="button" onClick={() => { setProjectForm(true); setMember(null) }}>Редактировать проект</button>} />
+    {projectForm && <ProjectForm project={project} onCancel={() => setProjectForm(false)}
       onSave={async (name, description) => {
-        const saved = await (projectForm === 'new' ? create(name, description) : save(current => ({ ...current, name, description })))
-        if (saved) setProjectForm(null)
+        if (await save(current => ({ ...current, name, description }))) setProjectForm(false)
       }} />}
-    <div className="overview-grid">
-      <section className="panel overview-panel">
-        <div className="section-head"><h2><Flag size={17} aria-hidden="true" /> Текущий спринт</h2><a href={pageUrl('sprints')} aria-label="Перейти к плану спринта"><ArrowRight size={17} /></a></div>
-        {sprint ? <><h3>{sprint.title}</h3><p>{sprint.goal}</p><ProgressLine label="Задачи спринта" value={completion(project.tasks.filter(task => sprint.taskIds.includes(task.id))).percent} /></>
-          : <p>Создайте первый спринт и добавьте задачи из бэклога.</p>}
-      </section>
-      <section className="panel overview-panel">
-        <div className="section-head"><h2>Бэклог</h2><a href={pageUrl('progress')} aria-label="Посмотреть прогресс проекта"><ArrowRight size={17} /></a></div>
-        <div className="headline-number">{taskStats.done}<span> / {taskStats.total}</span></div>
-        <p>{taskStats.total ? 'Задач выполнено' : 'Задач пока нет'}</p>
-      </section>
-    </div>
-    <section className="content-block">
-      <div className="section-head"><h2>Маршрут проекта</h2></div>
-      <div className="milestones">
-        {navigation.slice(1).map(group => <section key={group.name}>
-          <h3>{group.name}</h3>
-          {group.links.map(link => <a key={link.page} href={pageUrl(link.page)}>
-            {pageComplete(project, link.page) ? <Check className="positive" size={15} aria-label="Заполнено" /> : <link.icon size={15} aria-hidden="true" />}
-            <span>{link.title}</span><ChevronRight size={14} aria-hidden="true" />
-          </a>)}
-        </section>)}
-      </div>
-    </section>
     <section className="content-block">
       <div className="section-head"><h2><Users size={17} aria-hidden="true" /> Команда</h2><Add onClick={() => editMember({ id: newId(), name: '', role: '' })}>Участник</Add></div>
       {member && <Form onSubmit={async () => {
@@ -78,12 +47,6 @@ export function Overview({ project, save, switchProject, allProjects, create }: 
           <strong>{item.name}</strong></span><span className="member-role">{item.role || 'Роль не указана'}</span><ChevronRight size={15} aria-hidden="true" /></button>
       </li>)}</ul> : <Empty title="Команда пока пуста" description="Добавьте участников, чтобы назначать им задачи." />}
     </section>
-    {allProjects.length > 1 && <section className="content-block">
-      <div className="section-head"><h2>Другие проекты</h2></div>
-      <ul className="team-list">{allProjects.filter(item => item.id !== project.id).map(item => <li key={item.id}>
-        <button onClick={() => switchProject(item.id)}>{item.name}<ChevronRight size={15} aria-hidden="true" /></button>
-      </li>)}</ul>
-    </section>}
   </>
 }
 
@@ -125,4 +88,97 @@ export function Progress({ project }: { project: Project }) {
         : <Empty title="Препятствия пока не зафиксированы" />}
     </section>
   </>
+}
+
+export function ProjectPicker({ projects, beginCreating, create, open }: {
+  projects: Project[]; beginCreating?: boolean; create: (name: string) => Promise<boolean>; open: (id: string) => Promise<void>
+}) {
+  const [creating, setCreating] = useState(Boolean(beginCreating))
+  const [busy, setBusy] = useState(false)
+  const [name, setName] = useState('')
+  return <section className="project-picker">
+    <Header title="Проекты" actions={<button className="button primary" onClick={() => setCreating(true)} disabled={creating || busy}>
+      <Plus size={16} /> Новый проект
+    </button>} />
+    {creating && <form className="editor form-stack" onSubmit={async event => {
+      event.preventDefault()
+      if (busy) return
+      setBusy(true)
+      if (!await create(name.trim())) setBusy(false)
+    }}>
+      <Field label="Название проекта" value={name} onChange={setName} placeholder="Можно указать позже" />
+      <div className="form-actions">
+        <button className="button primary" type="submit" disabled={busy}>Начать с наставником <ArrowRight size={16} /></button>
+        <button className="button" type="button" onClick={() => setCreating(false)} disabled={busy}>Отмена</button>
+      </div>
+    </form>}
+    <ul className="picker-list">{projects.map(project => <li key={project.id}>
+      <button type="button" disabled={busy} onClick={() => void open(project.id)}>
+        <span className="project-initial">{project.name.charAt(0).toUpperCase()}</span>
+        <span className="picker-info"><strong>{project.name}</strong><small>{project.example ? 'Учебный проект · ' : ''}{pageTitle(projectMentor(project).stage)}</small></span>
+        <span className="picker-progress" aria-label="Готовность материалов">{projectProgress(project)}%</span>
+        <ArrowRight size={16} aria-hidden="true" />
+      </button>
+    </li>)}</ul>
+  </section>
+}
+
+function materialSummary(project: Project, page: Page) {
+  const sprint = getSprint(project)
+  switch (page) {
+    case 'overview': return project.description || (project.members.length ? 'Участников: ' + project.members.length : 'Укажите описание и добавьте участников')
+    case 'idea': return project.documents.idea.chosen || project.documents.idea.problem
+    case 'plan': return project.documents.plan.objective || project.documents.plan.plan
+    case 'research': return project.documents.research.conclusions || project.documents.research.findings
+    case 'goals': return project.documents.goals.agreed || project.documents.goals.initial
+    case 'canvas': return project.documents.canvas.solution || project.documents.canvas.problem
+    case 'stories': return project.stories.length ? 'Историй: ' + project.stories.length : ''
+    case 'backlog': return project.tasks.length ? 'Задач: ' + project.tasks.length : ''
+    case 'sprints': return sprint ? sprint.title + ' · Инструкций: ' + sprint.briefs.length : ''
+    case 'daily': return sprint?.daily.length ? 'Записей: ' + sprint.daily.length : ''
+    case 'demo': return sprint?.demo.delivered || sprint?.demo.script
+    case 'retro': return sprint?.retro.actions || sprint?.retro.issues
+    case 'progress': {
+      const tasks = completion(project.tasks)
+      return tasks.total ? 'Выполнено задач: ' + tasks.done + ' из ' + tasks.total : ''
+    }
+  }
+}
+
+export function Materials({ project, save }: { project: Project; save: SaveProject }) {
+  return <>
+    <Header title="Мой проект" description={project.name} />
+    <div className="materials-stage">
+      <span>Текущий этап <strong>{pageTitle(projectMentor(project).stage)}</strong></span>
+      <span>Готовность материалов <strong>{projectProgress(project)}%</strong></span>
+    </div>
+    <div className="materials-grid">{navigation.map(group => <section key={group.name}>
+      <h2>{group.name}</h2>
+      <ul>{group.links.map(({ page, title }) => <li key={page}>
+        <a href={pageUrl(page)}>
+          <div className="material-info"><span>{title}</span><small>{materialSummary(project, page) || (pageComplete(project, page) ? 'Есть материалы' : 'Можно заполнить')}</small></div>
+          <ChevronRight size={15} aria-hidden="true" />
+        </a>
+      </li>)}</ul>
+    </section>)}</div>
+    <SavedRecommendations project={project} save={save} />
+  </>
+}
+
+function SavedRecommendations({ project, save }: { project: Project; save: SaveProject }) {
+  const [editing, setEditing] = useState<SavedAdvice | null>(null)
+  if (!project.advice.length) return null
+  return <details className="recommendations">
+    <summary>Сохранённые рекомендации <span>{project.advice.length}</span></summary>
+    {editing && <Form onSubmit={async () => {
+      if (!editing.text.trim()) return
+      if (await save(current => ({ ...current, advice: updateById(current.advice, { ...editing, text: editing.text.trim() }) }))) setEditing(null)
+    }} actions={<button type="button" className="button" onClick={() => setEditing(null)}>Отмена</button>}>
+      <Field label="Рекомендация наставника" multiline required value={editing.text} onChange={text => setEditing({ ...editing, text })} />
+    </Form>}
+    {[...project.advice].reverse().map(item => <article key={item.id}>
+      <strong>{pageTitle(item.page)}</strong><p>{item.text}</p>
+      <button type="button" className="text-link" onClick={() => setEditing(item)}>Редактировать рекомендацию</button>
+    </article>)}
+  </details>
 }
