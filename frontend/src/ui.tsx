@@ -142,7 +142,7 @@ export function Landing() {
     <section className="hero">
       <h1>От идеи до продукта.<span>Вместе с ИИ-наставником.</span></h1>
       <p>Учитесь создавать продукты, создавая их.</p>
-      <a href="#/projects" className="button primary">Начать проект <ArrowRight size={17} aria-hidden="true" /></a>
+      <a href="#/workspace/mentor" className="button primary">Начать проект <ArrowRight size={17} aria-hidden="true" /></a>
     </section>
   </main>
 }

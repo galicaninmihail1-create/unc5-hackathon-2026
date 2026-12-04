@@ -26,7 +26,6 @@ export const navigation: { name: string; links: { page: Page; title: string }[] 
 
 export const pages = navigation.flatMap(group => group.links)
 export const pageTitle = (page: Page) => pages.find(item => item.page === page)?.title ?? page
-export const projectListUrl = '#/projects'
 export const mentorUrl = '#/workspace/mentor'
 export const materialsUrl = '#/workspace/project'
 export const pageUrl = (page: Page) => materialsUrl + '/' + page

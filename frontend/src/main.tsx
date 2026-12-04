@@ -1,21 +1,22 @@
-import { ArrowDownRight, ArrowLeft, ArrowUpRight, Check, Folder, Menu, Plus, X } from 'lucide-react'
+import { ArrowDownRight, ArrowLeft, ArrowUpRight, Check, ChevronRight, Folder, Menu, Plus, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
 import { Backlog, TaskMap } from './backlog'
 import { Mentor } from './coach'
+import { demoWorkspace } from './demo'
 import { dateKey, newProject, productName, type Page, type Project, type Workspace } from './model'
-import { materialsUrl, mentorUrl, pages, pageTitle, projectListUrl, projectMentor, projectProgress } from './navigation'
-import { Materials, Progress, ProjectDetails, ProjectPicker, type SaveProject } from './project'
+import { materialsUrl, mentorUrl, pages, pageTitle, projectMentor } from './navigation'
+import { Materials, Progress, ProjectCreate, ProjectDetails, type SaveProject } from './project'
 import { workspaceService } from './service'
 import { DocumentPage, RitualPage, Sprints } from './stages'
 import { Brand, Drawer, Landing } from './ui'
 import './styles.css'
 
-type Route = { view: 'landing' | 'mentor' | 'materials' } | { view: 'projects'; create?: boolean } | { view: 'material'; page: Page }
+type Route = { view: 'landing' | 'materials' } | { view: 'mentor'; create?: boolean } | { view: 'material'; page: Page }
 
 function readRoute(): Route {
   const parts = window.location.hash.replace(/^#\/?/, '').split('/').filter(Boolean)
-  if (parts[0] === 'projects') return { view: 'projects', create: parts[1] === 'new' }
+  if (parts[0] === 'projects') return { view: 'mentor', create: parts[1] === 'new' }
   if (parts[0] !== 'workspace') return { view: 'landing' }
   const route = parts[1] === 'project' ? parts[2] : parts[1]
   if (parts[1] === 'project' && !route) return { view: 'materials' }
@@ -40,6 +41,7 @@ function WorkspaceApp({ route }: { route: Route }) {
   const [loadError, setLoadError] = useState('')
   const [notice, setNotice] = useState('')
   const [saveError, setSaveError] = useState('')
+  const [creating, setCreating] = useState(route.view === 'mentor' && Boolean(route.create))
   const queue = useRef(Promise.resolve())
   const state = useRef<Workspace | null>(null)
 
@@ -55,6 +57,9 @@ function WorkspaceApp({ route }: { route: Route }) {
   }
 
   useEffect(() => { void load() }, [])
+  useEffect(() => {
+    if (route.view === 'mentor' && route.create) setCreating(true)
+  }, [route])
   useEffect(() => {
     if (notice !== 'Сохранено в браузере') return
     const timer = window.setTimeout(() => setNotice(''), 3500)
@@ -84,7 +89,7 @@ function WorkspaceApp({ route }: { route: Route }) {
   }
 
   const project = workspace?.projects.find(item => item.id === workspace.selectedId)
-  if (loading || loadError || !project || !workspace) {
+  if (loading || loadError || !workspace) {
     return <main className="workspace-loading">
       <a href="#"><Brand /></a>
       {loading ? <p role="status">Загружаем рабочее пространство…</p> : <>
@@ -94,11 +99,15 @@ function WorkspaceApp({ route }: { route: Route }) {
     </main>
   }
 
-  const save: SaveProject = change => commit(current => ({
-    ...current, projects: current.projects.map(item => item.id === project.id ? change(item) : item),
-  }))
   const open = async (id: string) => {
     if (await commit(current => current.selectedId === id ? current : { ...current, selectedId: id })) window.location.hash = mentorUrl
+  }
+  const finishCreation = (saved: boolean) => {
+    if (saved) {
+      setCreating(false)
+      window.location.hash = mentorUrl
+    }
+    return saved
   }
   const create = async (name: string) => {
     const saved = await commit(current => {
@@ -109,22 +118,96 @@ function WorkspaceApp({ route }: { route: Route }) {
       const item = newProject(title)
       return { ...current, projects: [...current.projects, item], selectedId: item.id }
     })
-    if (saved) window.location.hash = mentorUrl
-    return saved
+    return finishCreation(saved)
   }
-  if (route.view === 'projects') {
-    return <main className="project-index">
-      <header className="index-top"><a href="#"><Brand /></a></header>
+  const openDemo = async () => {
+    const saved = await commit(current => {
+      const demo = current.projects.find(item => item.example)
+      if (demo) return { ...current, selectedId: demo.id }
+      const sample = demoWorkspace()
+      return { ...current, projects: [...current.projects, ...sample.projects], selectedId: sample.selectedId }
+    })
+    return finishCreation(saved)
+  }
+  if (!project) return <EmptyDesk {...{ create, openDemo, saveError }} />
+
+  const save: SaveProject = change => commit(current => ({
+    ...current, projects: current.projects.map(item => item.id === project.id ? change(item) : item),
+  }))
+  const closeCreation = () => setCreating(false)
+  return <>
+    <Desk key={project.id} {...{ project, route, save, open, notice, saveError }}
+      projects={workspace.projects} beginCreation={() => { setSaveError(''); setCreating(true) }} />
+    {creating && <Drawer title="Новый проект" close={closeCreation}>
       {saveError && <p className="alert" role="alert">{saveError}</p>}
-      <ProjectPicker key={String(route.create)} projects={workspace.projects} beginCreating={route.create} {...{ create, open }} />
-    </main>
-  }
-  return <Desk key={project.id} {...{ project, route, save, open, notice, saveError }} projects={workspace.projects} />
+      <ProjectCreate create={create} cancel={closeCreation} openDemo={workspace.projects.some(item => item.example) ? undefined : openDemo} />
+    </Drawer>}
+  </>
 }
 
-function Desk({ project, route, save, open, projects, notice, saveError }: {
+function ProjectSidebar({ project, projects, mentoring, mobileNav, close, open, beginCreation }: {
+  project?: Project; projects: Project[]; mentoring: boolean; mobileNav: boolean
+  close: () => void; open?: (id: string) => Promise<void>; beginCreation: () => void
+}) {
+  return <>
+    {mobileNav && <button className="scrim" onClick={close} aria-label="Закрыть меню" />}
+    <aside className="sidebar" data-open={mobileNav}>
+      <div className="side-head"><a href="#"><Brand /></a>
+        <button className="icon-button mobile-only" aria-label="Закрыть навигацию" onClick={close}><X size={17} /></button>
+      </div>
+      <nav className="side-projects" aria-labelledby="project-nav-title">
+        <div className="side-project-heading"><h2 id="project-nav-title">Проекты</h2>
+          <button type="button" className="icon-button" onClick={beginCreation} aria-label="Новый проект"><Plus size={16} aria-hidden="true" /></button>
+        </div>
+        <ul>{projects.map(item => {
+          const selected = item.id === project?.id
+          return <li key={item.id}>
+            <button type="button" className="project-row" aria-expanded={selected} aria-controls={selected ? 'current-project-tabs' : undefined}
+              onClick={() => { close(); void open?.(item.id) }}>
+              <ChevronRight className="project-chevron" size={16} aria-hidden="true" /><span>{item.name}</span>
+            </button>
+            {selected && <div className="project-tabs" id="current-project-tabs">
+              <a href={mentorUrl} onClick={close} aria-current={mentoring ? 'page' : undefined}><ArrowDownRight size={16} aria-hidden="true" /> Наставник</a>
+              <a href={materialsUrl} onClick={close} aria-current={!mentoring ? 'page' : undefined}><Folder size={16} aria-hidden="true" /> Мой проект</a>
+            </div>}
+          </li>
+        })}</ul>
+      </nav>
+    </aside>
+  </>
+}
+
+function EmptyDesk({ create, openDemo, saveError }: {
+  create: (name: string) => Promise<boolean>; openDemo: () => Promise<boolean>; saveError: string
+}) {
+  const [mobileNav, setMobileNav] = useState(false)
+  const formArea = useRef<HTMLElement>(null)
+  return <div className="desk" onKeyDown={event => {
+    if (event.key === 'Escape') setMobileNav(false)
+  }}>
+    <ProjectSidebar projects={[]} mentoring={false} mobileNav={mobileNav} close={() => setMobileNav(false)}
+      beginCreation={() => { setMobileNav(false); formArea.current?.querySelector('input')?.focus() }} />
+    <div className="workspace-main">
+      <header className="workspace-bar">
+        <div className="workspace-title">
+          <button className="icon-button mobile-only" onClick={() => setMobileNav(true)} aria-label="Открыть навигацию"><Menu size={18} /></button>
+          <div className="workspace-identity"><strong>Рабочее пространство</strong></div>
+        </div>
+      </header>
+      <div className="work-scroll">
+        <main className="work-content project-start page-content" ref={formArea}>
+          <h1>Создайте первый проект</h1>
+          {saveError && <p className="alert" role="alert">{saveError}</p>}
+          <ProjectCreate create={create} openDemo={openDemo} />
+        </main>
+      </div>
+    </div>
+  </div>
+}
+
+function Desk({ project, route, save, open, projects, beginCreation, notice, saveError }: {
   project: Project; route: Route; save: SaveProject; open: (id: string) => Promise<void>; projects: Project[]
-  notice: string; saveError: string
+  beginCreation: () => void; notice: string; saveError: string
 }) {
   const [mobileNav, setMobileNav] = useState(false)
   const [artifact, setArtifact] = useState<Page | null>(null)
@@ -132,7 +215,6 @@ function Desk({ project, route, save, open, projects, notice, saveError }: {
   const [agentTask, setAgentTask] = useState('')
   const workScroll = useRef<HTMLDivElement>(null)
   const stage = projectMentor(project).stage
-  const progress = projectProgress(project)
   const mentoring = route.view === 'mentor'
 
   useEffect(() => {
@@ -169,32 +251,8 @@ function Desk({ project, route, save, open, projects, notice, saveError }: {
       event.preventDefault()
       document.getElementById('work-content')?.focus()
     }}>К рабочей области</a>
-    {mobileNav && <button className="scrim" onClick={() => setMobileNav(false)} aria-label="Закрыть меню" />}
-    <aside className="sidebar" data-open={mobileNav}>
-      <div className="side-head"><a href="#"><Brand /></a>
-        <button className="icon-button mobile-only" aria-label="Закрыть навигацию" onClick={() => setMobileNav(false)}><X size={17} /></button>
-      </div>
-      <nav className="project-tabs" aria-label="Вкладки проекта">
-        <a href={mentorUrl} onClick={() => setMobileNav(false)} aria-current={mentoring ? 'page' : undefined}><ArrowDownRight size={17} /> Наставник</a>
-        <a href={materialsUrl} onClick={() => setMobileNav(false)} aria-current={!mentoring ? 'page' : undefined}><Folder size={17} /> Мой проект</a>
-      </nav>
-      <div className="side-projects">
-        <div className="side-project-heading"><a href={projectListUrl}>Проекты</a>
-          <a className="icon-button" href={projectListUrl + '/new'} aria-label="Новый проект"><Plus size={16} /></a>
-        </div>
-        <ul>{projects.map(item => <li key={item.id}>
-          <button type="button" aria-current={item.id === project.id ? 'true' : undefined} onClick={() => {
-            setMobileNav(false)
-            void open(item.id)
-          }}><span className="project-dot" />{item.name}</button>
-        </li>)}</ul>
-      </div>
-      <footer className="project-status">
-        <p><span>Готовность материалов</span><strong>{progress}%</strong></p>
-        <progress value={progress} max={100} aria-label="Готовность материалов" />
-        <p>{pageTitle(stage)}</p>
-      </footer>
-    </aside>
+    <ProjectSidebar {...{ project, projects, mentoring, mobileNav, open }} close={() => setMobileNav(false)}
+      beginCreation={() => { setMobileNav(false); beginCreation() }} />
     <div className="workspace-main">
       <header className="workspace-bar">
         <div className="workspace-title">

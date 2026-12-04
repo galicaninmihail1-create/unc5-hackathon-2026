@@ -1,4 +1,4 @@
-import { ArrowRight, ChevronRight, Plus, Users } from 'lucide-react'
+import { ArrowRight, ChevronRight, Users } from 'lucide-react'
 import { useState } from 'react'
 import { completion, getSprint, newId, updateById, type Member, type Page, type Project, type SavedAdvice } from './model'
 import { navigation, pageComplete, pageTitle, pageUrl, projectMentor, projectProgress } from './navigation'
@@ -90,37 +90,27 @@ export function Progress({ project }: { project: Project }) {
   </>
 }
 
-export function ProjectPicker({ projects, beginCreating, create, open }: {
-  projects: Project[]; beginCreating?: boolean; create: (name: string) => Promise<boolean>; open: (id: string) => Promise<void>
+export function ProjectCreate({ create, openDemo, cancel }: {
+  create: (name: string) => Promise<boolean>; openDemo?: () => Promise<boolean>; cancel?: () => void
 }) {
-  const [creating, setCreating] = useState(Boolean(beginCreating))
   const [busy, setBusy] = useState(false)
   const [name, setName] = useState('')
-  return <section className="project-picker">
-    <Header title="Проекты" actions={<button className="button primary" onClick={() => setCreating(true)} disabled={creating || busy}>
-      <Plus size={16} /> Новый проект
-    </button>} />
-    {creating && <form className="editor form-stack" onSubmit={async event => {
-      event.preventDefault()
-      if (busy) return
-      setBusy(true)
-      if (!await create(name.trim())) setBusy(false)
-    }}>
-      <Field label="Название проекта" value={name} onChange={setName} placeholder="Можно указать позже" />
-      <div className="form-actions">
-        <button className="button primary" type="submit" disabled={busy}>Начать с наставником <ArrowRight size={16} /></button>
-        <button className="button" type="button" onClick={() => setCreating(false)} disabled={busy}>Отмена</button>
-      </div>
-    </form>}
-    <ul className="picker-list">{projects.map(project => <li key={project.id}>
-      <button type="button" disabled={busy} onClick={() => void open(project.id)}>
-        <span className="project-initial">{project.name.charAt(0).toUpperCase()}</span>
-        <span className="picker-info"><strong>{project.name}</strong><small>{project.example ? 'Учебный проект · ' : ''}{pageTitle(projectMentor(project).stage)}</small></span>
-        <span className="picker-progress" aria-label="Готовность материалов">{projectProgress(project)}%</span>
-        <ArrowRight size={16} aria-hidden="true" />
-      </button>
-    </li>)}</ul>
-  </section>
+  async function submit(action: () => Promise<boolean>) {
+    if (busy) return
+    setBusy(true)
+    if (!await action()) setBusy(false)
+  }
+  return <form className="form-stack" onSubmit={event => {
+    event.preventDefault()
+    void submit(() => create(name.trim()))
+  }}>
+    <Field label="Название проекта" value={name} onChange={setName} placeholder="Можно указать позже" />
+    <div className="form-actions">
+      <button className="button primary" type="submit" disabled={busy}>Начать с наставником <ArrowRight size={16} /></button>
+      {openDemo && <button className="button" type="button" onClick={() => void submit(openDemo)} disabled={busy}>Открыть демо-проект</button>}
+      {cancel && <button className="button" type="button" onClick={cancel} disabled={busy}>Отмена</button>}
+    </div>
+  </form>
 }
 
 function materialSummary(project: Project, page: Page) {
