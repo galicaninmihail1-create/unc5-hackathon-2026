@@ -39,10 +39,10 @@ export function Mentor({ project, date, agentTask, save, openMaterial, startStag
     const text = question.trim()
     if (!text || pending) return
     const page = revisingTurn?.page ?? stage
-    const id = newId()
     setPending(text); setError('')
     try {
       const reply = await workspaceService.ask({ project, page, date, question: text, agentTaskId: agentTask, revise: revision?.draft })
+      const id = reply.id
       const turn: MentorTurn = { id, page, question: text, text: reply.text, draft: reply.suggestion, revises: revisingTurn?.id }
       const { id: originalId } = revisingTurn ?? {}
       const saved = await save(current => {
@@ -57,8 +57,8 @@ export function Mentor({ project, date, agentTask, save, openMaterial, startStag
         setInput('')
         if (turn.draft || !revisingTurn) setRevision(undefined)
       } else setInput(text)
-    } catch {
-      setError('Наставник временно недоступен. Повторите запрос.')
+    } catch (error) {
+      setError(error instanceof Error ? error.message : 'Наставник временно недоступен. Повторите запрос.')
       setInput(text)
     } finally { setPending('') }
   }
@@ -128,7 +128,7 @@ export function Mentor({ project, date, agentTask, save, openMaterial, startStag
             }} />
           <button className="send-button" type="submit" disabled={!input.trim() || Boolean(pending)} aria-label="Отправить сообщение"><ArrowUp size={19} /></button>
         </form>
-        <p className="composer-meta">Демонстрационный наставник <span>·</span> Ответы имитируются</p>
+        <p className="composer-meta">ИИ-наставник <span>·</span> Ответы через сервер</p>
       </div>
     </div>
     {draftTurn?.draft && <DraftEditor key={draftTurn.id} project={project} turn={draftTurn} save={save}

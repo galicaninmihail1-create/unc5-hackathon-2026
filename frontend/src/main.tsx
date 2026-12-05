@@ -7,7 +7,7 @@ import { demoWorkspace } from './demo'
 import { dateKey, newProject, productName, type Page, type Project, type Workspace } from './model'
 import { materialsUrl, mentorUrl, pages, pageTitle, projectMentor } from './navigation'
 import { Materials, Progress, ProjectCreate, ProjectDetails, type SaveProject } from './project'
-import { workspaceService } from './service'
+import { supportedDocument, workspaceService } from './service'
 import { DocumentPage, RitualPage, Sprints } from './stages'
 import { Brand, Drawer, Landing } from './ui'
 import './styles.css'
@@ -51,8 +51,8 @@ function WorkspaceApp({ route }: { route: Route }) {
       const loaded = await workspaceService.load()
       state.current = loaded
       setWorkspace(loaded)
-    } catch {
-      setLoadError('Не удалось открыть сохранённые данные. Проверьте доступ браузера к локальному хранилищу и повторите попытку.')
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : 'Не удалось подключиться к серверу.')
     } finally { setLoading(false) }
   }
 
@@ -61,7 +61,7 @@ function WorkspaceApp({ route }: { route: Route }) {
     if (route.view === 'mentor' && route.create) setCreating(true)
   }, [route])
   useEffect(() => {
-    if (notice !== 'Сохранено в браузере') return
+    if (notice !== 'Сохранено') return
     const timer = window.setTimeout(() => setNotice(''), 3500)
     return () => window.clearTimeout(timer)
   }, [notice])
@@ -73,14 +73,14 @@ function WorkspaceApp({ route }: { route: Route }) {
         const next = change(state.current)
         if (next === state.current) return true
         setNotice('Сохранение…'); setSaveError('')
-        await workspaceService.save(next)
-        state.current = next
-        setWorkspace(next)
-        setNotice('Сохранено в браузере')
+        const saved = await workspaceService.save(next, state.current)
+        state.current = saved
+        setWorkspace(saved)
+        setNotice('Сохранено')
         return true
-      } catch {
+      } catch (error) {
         setNotice('')
-        setSaveError('Не удалось сохранить изменения. Проверьте локальное хранилище браузера и попробуйте ещё раз.')
+        setSaveError(error instanceof Error ? error.message : 'Не удалось сохранить изменения на сервере.')
         return false
       }
     })
@@ -231,6 +231,7 @@ function Desk({ project, route, save, open, projects, beginCreation, notice, sav
   }
 
   function editor(page: Page) {
+    if (page !== 'overview' && !supportedDocument(page)) return <p role="status">Раздел пока не подключён к серверу. Доступны описание проекта, Идея и ИКР, Project Canvas и наставник.</p>
     switch (page) {
       case 'overview': return <ProjectDetails project={project} save={save} />
       case 'progress': return <Progress project={project} />
