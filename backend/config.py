@@ -19,6 +19,7 @@ class Settings:
     openrouter_api_key: str = field(default="", repr=False)
     openrouter_model: str = ""
     ai_timeout_seconds: float = 45
+    gigachat_free_quota_confirmed: bool = False
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -45,4 +46,7 @@ class Settings:
             openrouter_api_key=os.getenv("OPENROUTER_API_KEY", "").strip(),
             openrouter_model=os.getenv("OPENROUTER_MODEL", "").strip(),
             ai_timeout_seconds=timeout,
+            gigachat_free_quota_confirmed=(
+                os.getenv("GIGACHAT_FREE_QUOTA_CONFIRMED", "false").strip().lower() == "true"
+            ),
         )
