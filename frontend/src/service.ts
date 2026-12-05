@@ -1,4 +1,4 @@
-import { newProject, type Fields, type MentorDraft, type Page, type Project, type Workspace, type DocumentSection, type MentorTurn } from './model'
+import { newProject, type Fields, type MentorDraft, type Page, type Project, type Workspace, type MentorTurn } from './model'
 
 export type CoachRequest = { project: Project; page: Page; date: string; question: string; agentTaskId: string; revise?: MentorDraft }
 export type CoachReply = { id: string; text: string; suggestion?: MentorDraft }
@@ -67,7 +67,9 @@ export const workspaceService = {
       projects.push(...await Promise.all(batch.map(loadProject)))
       if (batch.length<100) break
     }
-    return {version:1,projects,selectedId:projects[0]?.id ?? ''}
+    let selected = ''
+    try { selected = localStorage.getItem('sprintmind.selectedProject') ?? '' } catch { /* optional UI preference */ }
+    return {version:1,projects,selectedId:projects.find(p=>p.id===selected)?.id ?? projects[0]?.id ?? ''}
   },
   async save(next: Workspace, previous: Workspace): Promise<Workspace> {
     const projects: Project[] = []
@@ -113,6 +115,7 @@ export const workspaceService = {
       }
       projects.push(updated)
     }
+    try { localStorage.setItem('sprintmind.selectedProject',selectedId) } catch { /* optional UI preference */ }
     return {...next,projects,selectedId}
   },
   async ask(request: CoachRequest): Promise<CoachReply> {

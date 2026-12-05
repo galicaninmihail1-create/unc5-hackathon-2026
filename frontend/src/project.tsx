@@ -39,7 +39,7 @@ export function ProjectDetails({ project, save }: { project: Project; save: Save
       </>}>
         <div className="form-grid">
           <Field label="Имя участника" required value={member.name} onChange={name => setMember({ ...member, name })} />
-          <Field label="Роль" value={member.role} onChange={role => setMember({ ...member, role })} />
+          <Field label="Роль" required value={member.role} onChange={role => setMember({ ...member, role })} />
         </div>
       </Form>}
       {project.members.length ? <ul className="team-list">{project.members.map(item => <li key={item.id}>
