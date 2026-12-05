@@ -68,3 +68,48 @@ def test_provider_errors(status, code):
         asyncio.run(provider.advise(CoachMode.IDEA, "Question", {}))
     assert error.value.status == status
     assert error.value.code == code
+
+
+@pytest.mark.parametrize("wrapper", ["{}", "```json\n{}\n```", "```JSON\n{}\n```", "\ufeff{}"])
+def test_structured_json_wrappers(monkeypatch, wrapper):
+    monkeypatch.setenv("GIGACHAT_CREDENTIALS", "test-placeholder")
+    client = GigaChatClient()
+    raw = json.dumps({"summary": "Test", "draft": None})
+    monkeypatch.setattr(client, "generate_text", AsyncMock(return_value=wrapper.format(raw)))
+    assert asyncio.run(client.generate_structured("system", "user", CoachAdvice)).summary == "Test"
+
+
+@pytest.mark.parametrize("payload", [
+    {"summary": "Test", "recommendations": ["x" * 201]},
+    {"summary": "Test", "unknown": True},
+    {"summary": ""},
+])
+def test_structured_schema_stays_strict(monkeypatch, payload):
+    monkeypatch.setenv("GIGACHAT_CREDENTIALS", "test-placeholder")
+    client = GigaChatClient()
+    monkeypatch.setattr(client, "generate_text", AsyncMock(return_value=json.dumps(payload)))
+    with pytest.raises(AIClientError) as error:
+        asyncio.run(client.generate_structured("system", "user", CoachAdvice))
+    assert error.value.code == "ai_invalid_response"
+
+
+@pytest.mark.parametrize("reason,accepted", [("stop", True), (None, True), ("length", False), ("blacklist", False), ("function_call", False)])
+def test_sdk_finish_reason(monkeypatch, reason, accepted):
+    from enum import Enum
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("GIGACHAT_CREDENTIALS", "test-placeholder")
+    client = GigaChatClient()
+    sdk = AsyncMock()
+    sdk.__aenter__.return_value = sdk
+    normalized = Enum("Reason", {"RESULT": reason}).RESULT if reason is not None else None
+    sdk.achat.return_value = SimpleNamespace(choices=[
+        SimpleNamespace(finish_reason=normalized, message=SimpleNamespace(content='{"summary":"Test"}'))
+    ])
+    monkeypatch.setattr(client, "_get_sdk_client", lambda: sdk)
+    if accepted:
+        assert asyncio.run(client.generate_structured("system", "user", CoachAdvice)).summary == "Test"
+    else:
+        with pytest.raises(AIClientError) as error:
+            asyncio.run(client.generate_structured("system", "user", CoachAdvice))
+        assert error.value.code == "ai_invalid_response"
