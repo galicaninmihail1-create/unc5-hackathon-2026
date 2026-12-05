@@ -1,3 +1,4 @@
+import asyncio
 import json
 import os
 import re
@@ -5,40 +6,46 @@ from typing import Any, Type, TypeVar, get_args, get_origin
 
 from dotenv import load_dotenv
 from gigachat import GigaChat
-from gigachat.exceptions import GigaChatException
+import httpx
 from gigachat.models import Chat, Messages, MessagesRole
 from pydantic import BaseModel, ValidationError
 
-load_dotenv()
+load_dotenv(override=False)
 
 T = TypeVar("T", bound=BaseModel)
 
 
 class AIClientError(Exception):
-    """Базовое исключение для ошибок AI-модуля."""
+    """Безопасное исключение без исходных данных запроса."""
+
+    def __init__(self, message: str, status: int = 503, code: str = "ai_unavailable"):
+        super().__init__(message)
+        self.status = status
+        self.code = code
 
 
 class GigaChatClient:
     """Асинхронный клиент для взаимодействия с GigaChat API."""
 
-    def __init__(self) -> None:
+    def __init__(self, timeout: float = 45) -> None:
+        self.timeout = timeout
+        self.ca_bundle = (os.getenv("GIGACHAT_CA_BUNDLE_FILE") or "").strip()
         self.credentials = (os.getenv("GIGACHAT_CREDENTIALS") or "").strip()
         self.scope = (os.getenv("GIGACHAT_SCOPE") or "GIGACHAT_API_PERS").strip()
         self.model = (os.getenv("GIGACHAT_MODEL") or "GigaChat-2").strip()
 
         if not self.credentials:
-            raise ValueError(
-                "Не задан GIGACHAT_CREDENTIALS в переменных окружения (.env)"
-            )
+            raise AIClientError("GigaChat не настроен.", 503, "ai_not_configured")
 
     def _get_sdk_client(self) -> GigaChat:
-        """Создает экземпляр SDK с отключенной проверкой SSL для хакатона."""
+        """Создает SDK с обязательной проверкой TLS."""
         return GigaChat(
             credentials=self.credentials,
             scope=self.scope,
             model=self.model,
-            verify_ssl_certs=False,
-            timeout=60.0,
+            verify_ssl_certs=True,
+            ca_bundle_file=self.ca_bundle or None,
+            timeout=self.timeout,
         )
 
     @staticmethod
@@ -103,27 +110,34 @@ class GigaChatClient:
                 Messages(role=MessagesRole.USER, content=user_prompt),
             ],
             temperature=temperature,
+            max_tokens=2500,
         )
 
         try:
-            async with self._get_sdk_client() as client:
+            async with asyncio.timeout(self.timeout), self._get_sdk_client() as client:
                 response = await client.achat(payload)
                 if not response.choices:
-                    raise AIClientError("GigaChat вернул пустой список ответов.")
+                    raise AIClientError("Некорректный ответ ИИ.", 502, "ai_invalid_response")
 
-                text = response.choices[0].message.content
-                if not text:
-                    raise AIClientError("GigaChat вернул пустой текст ответа.")
+                choice = response.choices[0]
+                text = choice.message.content
+                if choice.finish_reason not in (None, "stop") or not text or len(text) > 100000:
+                    raise AIClientError("Некорректный ответ ИИ.", 502, "ai_invalid_response")
 
                 return text
-        except GigaChatException as exc:
-            raise AIClientError(f"Ошибка API GigaChat: {exc}") from exc
         except AIClientError:
             raise
+        except (TimeoutError, httpx.TimeoutException):
+            raise AIClientError("ИИ не ответил вовремя.", 504, "ai_timeout") from None
         except Exception as exc:
-            raise AIClientError(
-                f"Непредвиденная ошибка при запросе к ИИ: {exc}"
-            ) from exc
+            status = getattr(exc, "status_code", None)
+            if status is None:
+                status = getattr(getattr(exc, "response", None), "status_code", None)
+            if status == 429:
+                raise AIClientError("Лимит ИИ исчерпан.", 429, "ai_rate_limited") from None
+            if status in (408, 504):
+                raise AIClientError("ИИ не ответил вовремя.", 504, "ai_timeout") from None
+            raise AIClientError("ИИ-сервис временно недоступен.") from None
 
     async def generate_structured(
         self,
@@ -135,7 +149,7 @@ class GigaChatClient:
         """
         Генерирует ответ и валидирует его через Pydantic-схему.
         """
-        schema_hint = self._build_simple_schema_hint(response_schema)
+        schema_hint = json.dumps(response_schema.model_json_schema(), ensure_ascii=False)
         enforced_system_prompt = (
             f"{system_prompt}\n\n"
             "Ответь СТРОГО в формате валидного JSON без лишнего текста до или после. "
@@ -153,8 +167,5 @@ class GigaChatClient:
         try:
             data: dict[str, Any] = json.loads(cleaned_json)
             return response_schema.model_validate(data)
-        except (json.JSONDecodeError, ValidationError) as exc:
-            raise AIClientError(
-                f"Не удалось распарсить ответ нейросети в нужную структуру: {exc}\n"
-                f"Сырой ответ: {raw_response}"
-            ) from exc
+        except (json.JSONDecodeError, ValidationError):
+            raise AIClientError("Некорректный ответ ИИ.", 502, "ai_invalid_response") from None
