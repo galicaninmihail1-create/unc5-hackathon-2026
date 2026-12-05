@@ -52,7 +52,7 @@ def test_disabled_quota():
 def test_invalid_json(monkeypatch):
     monkeypatch.setenv("GIGACHAT_CREDENTIALS", "test-placeholder")
     client = GigaChatClient()
-    monkeypatch.setattr(client, "generate_text", AsyncMock(return_value="private invalid JSON"))
+    monkeypatch.setattr(client, "generate_text", AsyncMock(return_value='{"summary": "private invalid JSON"'))
     with pytest.raises(AIClientError) as error:
         asyncio.run(client.generate_structured("system", "user", CoachAdvice))
     assert error.value.code == "ai_invalid_response"
@@ -84,13 +84,19 @@ def test_structured_json_wrappers(monkeypatch, wrapper):
     {"summary": "Test", "unknown": True},
     {"summary": ""},
 ])
-def test_structured_schema_stays_strict(monkeypatch, payload):
+def test_structured_schema_fallback(monkeypatch, payload):
     monkeypatch.setenv("GIGACHAT_CREDENTIALS", "test-placeholder")
     client = GigaChatClient()
     monkeypatch.setattr(client, "generate_text", AsyncMock(return_value=json.dumps(payload)))
-    with pytest.raises(AIClientError) as error:
-        asyncio.run(client.generate_structured("system", "user", CoachAdvice))
-    assert error.value.code == "ai_invalid_response"
+    if payload["summary"]:
+        result = asyncio.run(client.generate_structured("system", "user", CoachAdvice))
+        assert result.summary.startswith(payload["summary"])
+        assert result.draft is None
+        assert result.recommendations == result.questions == result.warnings == []
+    else:
+        with pytest.raises(AIClientError) as error:
+            asyncio.run(client.generate_structured("system", "user", CoachAdvice))
+        assert error.value.code == "ai_invalid_response"
 
 
 @pytest.mark.parametrize("reason,accepted", [("stop", True), (None, True), ("length", False), ("blacklist", False), ("function_call", False)])
@@ -113,3 +119,30 @@ def test_sdk_finish_reason(monkeypatch, reason, accepted):
         with pytest.raises(AIClientError) as error:
             asyncio.run(client.generate_structured("system", "user", CoachAdvice))
         assert error.value.code == "ai_invalid_response"
+
+
+@pytest.mark.parametrize("raw", [
+    "Уточните целевую аудиторию.",
+    '{"answer":"Уточните целевую аудиторию.","draft":"invalid"}',
+    '{"summary":"Уточните целевую аудиторию.","draft":[]}',
+    '{"recommendations":["Уточните целевую аудиторию."],"draft":{"problem":"not applied"}}',
+])
+def test_text_only_fallback(monkeypatch, raw, caplog):
+    monkeypatch.setenv("GIGACHAT_CREDENTIALS", "test-placeholder")
+    client = GigaChatClient()
+    monkeypatch.setattr(client, "generate_text", AsyncMock(return_value=raw))
+    result = asyncio.run(client.generate_structured("system", "user", CoachAdvice))
+    assert result.summary == "Уточните целевую аудиторию."
+    assert result.draft is None
+    assert result.recommendations == result.questions == result.warnings == []
+    assert raw not in caplog.text
+    assert "test-placeholder" not in caplog.text
+
+
+def test_valid_advice_keeps_draft(monkeypatch):
+    monkeypatch.setenv("GIGACHAT_CREDENTIALS", "test-placeholder")
+    client = GigaChatClient()
+    payload = {"summary": "Test", "draft": {"problem": "Test"}}
+    monkeypatch.setattr(client, "generate_text", AsyncMock(return_value=json.dumps(payload)))
+    result = asyncio.run(client.generate_structured("system", "user", CoachAdvice))
+    assert result.draft == payload["draft"]

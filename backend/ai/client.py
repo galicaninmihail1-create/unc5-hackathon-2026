@@ -11,6 +11,8 @@ import httpx
 from gigachat.models import Chat, Messages, MessagesRole
 from pydantic import BaseModel, ValidationError
 
+from backend.api.models import CoachAdvice
+
 load_dotenv(override=False)
 
 T = TypeVar("T", bound=BaseModel)
@@ -148,6 +150,31 @@ class GigaChatClient:
                 raise AIClientError("ИИ не ответил вовремя.", 504, "ai_timeout") from None
             raise AIClientError("ИИ-сервис временно недоступен.") from None
 
+    @staticmethod
+    def _coach_text_fallback(data: object) -> CoachAdvice | None:
+        """Recover textual advice only; never recover an unvalidated draft."""
+        parts: list[str] = []
+        if isinstance(data, str):
+            parts.append(data)
+        elif isinstance(data, dict):
+            for key in ("summary", "recommendations", "questions", "warnings",
+                        "coach_explanation", "clarifying_questions", "answer", "text", "advice"):
+                value = data.get(key)
+                if isinstance(value, str):
+                    parts.append(value)
+                elif isinstance(value, list):
+                    parts.extend(item for item in value if isinstance(item, str))
+        summary = "\n\n".join(part.strip() for part in parts if part.strip())
+        if not any(char.isalpha() for char in summary[:10000]):
+            return None
+        return CoachAdvice.model_validate({
+            "summary": summary[:10000],
+            "recommendations": [],
+            "questions": [],
+            "warnings": [],
+            "draft": None,
+        })
+
     async def generate_structured(
         self,
         system_prompt: str,
@@ -174,11 +201,31 @@ class GigaChatClient:
         cleaned_json = self._clean_json_string(raw_response)
 
         try:
-            data: dict[str, Any] = json.loads(cleaned_json)
-            return response_schema.model_validate(data)
-        except json.JSONDecodeError:
-            logger.warning("GigaChat response rejected: invalid JSON")
+            data = json.loads(cleaned_json)
+        except json.JSONDecodeError as exc:
+            logger.warning("GigaChat invalid JSON: line=%d column=%d", exc.lineno, exc.colno)
+            # Do not reinterpret broken JSON or incomplete code as advice.
+            if response_schema is CoachAdvice and not cleaned_json.startswith(("{", "[", '"', "\x60")):
+                fallback = self._coach_text_fallback(cleaned_json)
+                if fallback is not None:
+                    logger.info("GigaChat using text-only advice")
+                    return response_schema.model_validate(fallback.model_dump())
             raise AIClientError("ИИ вернул некорректный JSON. Повторите запрос.", 502, "ai_invalid_response") from None
-        except ValidationError:
-            logger.warning("GigaChat response rejected: schema validation failed")
+
+        try:
+            return response_schema.model_validate(data)
+        except ValidationError as exc:
+            # Never log field values, unknown field names, messages or input.
+            known_types = {"missing", "extra_forbidden", "string_type", "string_too_long",
+                           "string_too_short", "list_type", "dict_type", "model_type", "too_long"}
+            counts: dict[str, int] = {}
+            for error in exc.errors(include_input=False, include_context=False, include_url=False):
+                kind = error["type"] if error["type"] in known_types else "other"
+                counts[kind] = counts.get(kind, 0) + 1
+            logger.warning("GigaChat schema validation failed: categories=%s", counts)
+            if response_schema is CoachAdvice:
+                fallback = self._coach_text_fallback(data)
+                if fallback is not None:
+                    logger.info("GigaChat using text-only advice; draft discarded")
+                    return response_schema.model_validate(fallback.model_dump())
             raise AIClientError("Ответ ИИ не соответствует формату рекомендаций. Повторите запрос.", 502, "ai_invalid_response") from None
