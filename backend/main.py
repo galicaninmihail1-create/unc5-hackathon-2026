@@ -14,7 +14,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 from starlette.exceptions import HTTPException
 
-from backend.ai.provider import CoachProvider, OpenRouterProvider
+from backend.ai.provider import CoachProvider, GigaChatProvider
 from backend.api.routes import router
 from backend.config import Settings
 from backend.database.store import Database
@@ -61,7 +61,7 @@ def create_app(settings: Settings | None = None, provider: CoachProvider | None 
         return get_swagger_ui_oauth2_redirect_html()
 
     app.state.projects = projects
-    app.state.coach = CoachService(projects, provider or OpenRouterProvider(settings))
+    app.state.coach = CoachService(projects, provider or GigaChatProvider(settings))
 
     @app.exception_handler(DomainError)
     async def domain_error(request: Request, exc: DomainError) -> JSONResponse:
