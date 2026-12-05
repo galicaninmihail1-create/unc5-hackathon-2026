@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import os
 import re
 from typing import Any, Type, TypeVar, get_args, get_origin
@@ -13,6 +14,7 @@ from pydantic import BaseModel, ValidationError
 load_dotenv(override=False)
 
 T = TypeVar("T", bound=BaseModel)
+logger = logging.getLogger(__name__)
 
 
 class AIClientError(Exception):
@@ -51,9 +53,9 @@ class GigaChatClient:
     @staticmethod
     def _clean_json_string(raw_text: str) -> str:
         """Очищает ответ модели от markdown-оберток ```json ... ```."""
-        cleaned = re.sub(r"^```(?:json)?\s*", "", raw_text.strip())
-        cleaned = re.sub(r"\s*```$", "", cleaned)
-        return cleaned.strip()
+        cleaned = raw_text.lstrip("\ufeff").strip()
+        fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", cleaned, flags=re.IGNORECASE | re.DOTALL)
+        return fenced.group(1).strip() if fenced else cleaned
 
     @classmethod
     def _build_simple_schema_hint(
@@ -120,9 +122,16 @@ class GigaChatClient:
                     raise AIClientError("Некорректный ответ ИИ.", 502, "ai_invalid_response")
 
                 choice = response.choices[0]
-                text = choice.message.content
-                if choice.finish_reason not in (None, "stop") or not text or len(text) > 100000:
-                    raise AIClientError("Некорректный ответ ИИ.", 502, "ai_invalid_response")
+                text = getattr(choice.message, "content", None)
+                reason = getattr(choice.finish_reason, "value", choice.finish_reason)
+                if reason == "length":
+                    raise AIClientError("Ответ ИИ обрезан по лимиту. Уточните или сократите запрос.", 502, "ai_invalid_response")
+                if reason not in (None, "stop"):
+                    logger.warning("GigaChat response rejected: unexpected finish reason")
+                    raise AIClientError("ИИ не завершил текстовый ответ.", 502, "ai_invalid_response")
+                if not isinstance(text, str) or not text.strip() or len(text) > 100000:
+                    logger.warning("GigaChat response rejected: invalid message content")
+                    raise AIClientError("ИИ вернул пустой или недопустимый текст.", 502, "ai_invalid_response")
 
                 return text
         except AIClientError:
@@ -167,5 +176,9 @@ class GigaChatClient:
         try:
             data: dict[str, Any] = json.loads(cleaned_json)
             return response_schema.model_validate(data)
-        except (json.JSONDecodeError, ValidationError):
-            raise AIClientError("Некорректный ответ ИИ.", 502, "ai_invalid_response") from None
+        except json.JSONDecodeError:
+            logger.warning("GigaChat response rejected: invalid JSON")
+            raise AIClientError("ИИ вернул некорректный JSON. Повторите запрос.", 502, "ai_invalid_response") from None
+        except ValidationError:
+            logger.warning("GigaChat response rejected: schema validation failed")
+            raise AIClientError("Ответ ИИ не соответствует формату рекомендаций. Повторите запрос.", 502, "ai_invalid_response") from None
