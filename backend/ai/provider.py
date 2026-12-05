@@ -191,6 +191,13 @@ class GigaChatProvider:
             )
         else:
             system += " Поле draft обязательно null; предложения пиши в recommendations."
+        system += (
+            ' Верни один JSON-объект: {"summary":"краткое объяснение",'
+            '"recommendations":[],"questions":[],"warnings":[],"draft":null}. '
+            "summary — непустая строка; каждый элемент трёх списков — непустая строка до 200 символов. "
+            "Длинные объяснения помещай в summary. Не добавляй других ключей. "
+            "При нехватке данных оставь draft равным null. Не используй Markdown."
+        )
         try:
             client = self.client or GigaChatClient(timeout=self.settings.ai_timeout_seconds)
             advice = CoachAdvice.model_validate(await client.generate_structured(

@@ -1,14 +1,12 @@
 import { ArrowDownRight, ArrowLeft, ArrowUpRight, Check, ChevronRight, Folder, Menu, Plus, X } from 'lucide-react'
 import { useEffect, useRef, useState } from 'react'
 import { createRoot } from 'react-dom/client'
-import { Backlog, TaskMap } from './backlog'
 import { Mentor } from './coach'
-import { demoWorkspace } from './demo'
 import { dateKey, newProject, productName, type Page, type Project, type Workspace } from './model'
 import { materialsUrl, mentorUrl, pages, pageTitle, projectMentor } from './navigation'
-import { Materials, Progress, ProjectCreate, ProjectDetails, type SaveProject } from './project'
-import { workspaceService } from './service'
-import { DocumentPage, RitualPage, Sprints } from './stages'
+import { Materials, ProjectCreate, ProjectDetails, type SaveProject } from './project'
+import { supportedDocument, workspaceService } from './service'
+import { DocumentPage } from './stages'
 import { Brand, Drawer, Landing } from './ui'
 import './styles.css'
 
@@ -51,8 +49,8 @@ function WorkspaceApp({ route }: { route: Route }) {
       const loaded = await workspaceService.load()
       state.current = loaded
       setWorkspace(loaded)
-    } catch {
-      setLoadError('Не удалось открыть сохранённые данные. Проверьте доступ браузера к локальному хранилищу и повторите попытку.')
+    } catch (error) {
+      setLoadError(error instanceof Error ? error.message : 'Не удалось подключиться к серверу.')
     } finally { setLoading(false) }
   }
 
@@ -61,7 +59,7 @@ function WorkspaceApp({ route }: { route: Route }) {
     if (route.view === 'mentor' && route.create) setCreating(true)
   }, [route])
   useEffect(() => {
-    if (notice !== 'Сохранено в браузере') return
+    if (notice !== 'Сохранено') return
     const timer = window.setTimeout(() => setNotice(''), 3500)
     return () => window.clearTimeout(timer)
   }, [notice])
@@ -73,14 +71,14 @@ function WorkspaceApp({ route }: { route: Route }) {
         const next = change(state.current)
         if (next === state.current) return true
         setNotice('Сохранение…'); setSaveError('')
-        await workspaceService.save(next)
-        state.current = next
-        setWorkspace(next)
-        setNotice('Сохранено в браузере')
+        const saved = await workspaceService.save(next, state.current)
+        state.current = saved
+        setWorkspace(saved)
+        setNotice('Сохранено')
         return true
-      } catch {
+      } catch (error) {
         setNotice('')
-        setSaveError('Не удалось сохранить изменения. Проверьте локальное хранилище браузера и попробуйте ещё раз.')
+        setSaveError(error instanceof Error ? error.message : 'Не удалось сохранить изменения на сервере.')
         return false
       }
     })
@@ -120,16 +118,7 @@ function WorkspaceApp({ route }: { route: Route }) {
     })
     return finishCreation(saved)
   }
-  const openDemo = async () => {
-    const saved = await commit(current => {
-      const demo = current.projects.find(item => item.example)
-      if (demo) return { ...current, selectedId: demo.id }
-      const sample = demoWorkspace()
-      return { ...current, projects: [...current.projects, ...sample.projects], selectedId: sample.selectedId }
-    })
-    return finishCreation(saved)
-  }
-  if (!project) return <EmptyDesk {...{ create, openDemo, saveError }} />
+  if (!project) return <EmptyDesk {...{ create, saveError }} />
 
   const save: SaveProject = change => commit(current => ({
     ...current, projects: current.projects.map(item => item.id === project.id ? change(item) : item),
@@ -140,7 +129,7 @@ function WorkspaceApp({ route }: { route: Route }) {
       projects={workspace.projects} beginCreation={() => { setSaveError(''); setCreating(true) }} />
     {creating && <Drawer title="Новый проект" close={closeCreation}>
       {saveError && <p className="alert" role="alert">{saveError}</p>}
-      <ProjectCreate create={create} cancel={closeCreation} openDemo={workspace.projects.some(item => item.example) ? undefined : openDemo} />
+      <ProjectCreate create={create} cancel={closeCreation} />
     </Drawer>}
   </>
 }
@@ -177,8 +166,8 @@ function ProjectSidebar({ project, projects, mentoring, mobileNav, close, open, 
   </>
 }
 
-function EmptyDesk({ create, openDemo, saveError }: {
-  create: (name: string) => Promise<boolean>; openDemo: () => Promise<boolean>; saveError: string
+function EmptyDesk({ create, saveError }: {
+  create: (name: string) => Promise<boolean>; saveError: string
 }) {
   const [mobileNav, setMobileNav] = useState(false)
   const formArea = useRef<HTMLElement>(null)
@@ -198,7 +187,7 @@ function EmptyDesk({ create, openDemo, saveError }: {
         <main className="work-content project-start page-content" ref={formArea}>
           <h1>Создайте первый проект</h1>
           {saveError && <p className="alert" role="alert">{saveError}</p>}
-          <ProjectCreate create={create} openDemo={openDemo} />
+          <ProjectCreate create={create} />
         </main>
       </div>
     </div>
@@ -211,8 +200,8 @@ function Desk({ project, route, save, open, projects, beginCreation, notice, sav
 }) {
   const [mobileNav, setMobileNav] = useState(false)
   const [artifact, setArtifact] = useState<Page | null>(null)
-  const [date, setDate] = useState(dateKey)
-  const [agentTask, setAgentTask] = useState('')
+  const [date] = useState(dateKey)
+  const [agentTask] = useState('')
   const workScroll = useRef<HTMLDivElement>(null)
   const stage = projectMentor(project).stage
   const mentoring = route.view === 'mentor'
@@ -231,17 +220,9 @@ function Desk({ project, route, save, open, projects, beginCreation, notice, sav
   }
 
   function editor(page: Page) {
-    switch (page) {
-      case 'overview': return <ProjectDetails project={project} save={save} />
-      case 'progress': return <Progress project={project} />
-      case 'stories': return <TaskMap project={project} save={save} />
-      case 'backlog': return <Backlog project={project} save={save} />
-      case 'sprints': return <Sprints {...{ project, save, agentTask, setAgentTask }} openCoach={() => void startStage('sprints')} />
-      case 'daily':
-      case 'demo':
-      case 'retro': return <RitualPage {...{ project, page, date, setDate, save }} />
-      default: return <DocumentPage {...{ project, page, save }} />
-    }
+    if (page !== 'overview' && !supportedDocument(page)) return <p role="status">Раздел пока не подключён к серверу. Доступны описание проекта, Идея и ИКР, Project Canvas и наставник.</p>
+    if (page === 'overview') return <ProjectDetails project={project} save={save} />
+    return <DocumentPage project={project} page={page} save={save} />
   }
 
   return <div className="desk" onKeyDown={event => {

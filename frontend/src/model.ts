@@ -10,7 +10,7 @@ export const sections = {
     title: 'Идея и ИКР', description: 'Опишите проблему и идеальный результат. Сравните способы его достичь.',
     fields: {
       problem: 'Проблема', audience: 'Целевая аудитория', ideal: 'Идеальный конечный результат',
-      variants: 'Варианты решения', tradeoffs: 'Преимущества и недостатки', chosen: 'Выбранная идея и ценность',
+      variants: 'Варианты решения', advantages: 'Преимущества', disadvantages: 'Недостатки', chosen: 'Выбранная идея', value: 'Ценность',
     },
   },
   plan: {
@@ -79,6 +79,8 @@ export type MentorDraft = {
   kind: 'fields' | 'story' | 'backlog' | 'agent' | 'profile'
   fields: Fields
   target?: DraftTarget
+  serverVersion?: number
+  serverData?: Record<string, unknown>
 }
 export type MentorTurn = {
   id: string; page: Page; question: string; text: string
