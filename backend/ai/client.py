@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import os
 import re
 from typing import Any, Type, TypeVar, get_args, get_origin
@@ -10,9 +11,12 @@ import httpx
 from gigachat.models import Chat, Messages, MessagesRole
 from pydantic import BaseModel, ValidationError
 
+from backend.api.models import CoachAdvice
+
 load_dotenv(override=False)
 
 T = TypeVar("T", bound=BaseModel)
+logger = logging.getLogger(__name__)
 
 
 class AIClientError(Exception):
@@ -51,9 +55,9 @@ class GigaChatClient:
     @staticmethod
     def _clean_json_string(raw_text: str) -> str:
         """Очищает ответ модели от markdown-оберток ```json ... ```."""
-        cleaned = re.sub(r"^```(?:json)?\s*", "", raw_text.strip())
-        cleaned = re.sub(r"\s*```$", "", cleaned)
-        return cleaned.strip()
+        cleaned = raw_text.lstrip("\ufeff").strip()
+        fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", cleaned, flags=re.IGNORECASE | re.DOTALL)
+        return fenced.group(1).strip() if fenced else cleaned
 
     @classmethod
     def _build_simple_schema_hint(
@@ -120,9 +124,16 @@ class GigaChatClient:
                     raise AIClientError("Некорректный ответ ИИ.", 502, "ai_invalid_response")
 
                 choice = response.choices[0]
-                text = choice.message.content
-                if choice.finish_reason not in (None, "stop") or not text or len(text) > 100000:
-                    raise AIClientError("Некорректный ответ ИИ.", 502, "ai_invalid_response")
+                text = getattr(choice.message, "content", None)
+                reason = getattr(choice.finish_reason, "value", choice.finish_reason)
+                if reason == "length":
+                    raise AIClientError("Ответ ИИ обрезан по лимиту. Уточните или сократите запрос.", 502, "ai_invalid_response")
+                if reason not in (None, "stop"):
+                    logger.warning("GigaChat response rejected: unexpected finish reason")
+                    raise AIClientError("ИИ не завершил текстовый ответ.", 502, "ai_invalid_response")
+                if not isinstance(text, str) or not text.strip() or len(text) > 100000:
+                    logger.warning("GigaChat response rejected: invalid message content")
+                    raise AIClientError("ИИ вернул пустой или недопустимый текст.", 502, "ai_invalid_response")
 
                 return text
         except AIClientError:
@@ -138,6 +149,31 @@ class GigaChatClient:
             if status in (408, 504):
                 raise AIClientError("ИИ не ответил вовремя.", 504, "ai_timeout") from None
             raise AIClientError("ИИ-сервис временно недоступен.") from None
+
+    @staticmethod
+    def _coach_text_fallback(data: object) -> CoachAdvice | None:
+        """Recover textual advice only; never recover an unvalidated draft."""
+        parts: list[str] = []
+        if isinstance(data, str):
+            parts.append(data)
+        elif isinstance(data, dict):
+            for key in ("summary", "recommendations", "questions", "warnings",
+                        "coach_explanation", "clarifying_questions", "answer", "text", "advice"):
+                value = data.get(key)
+                if isinstance(value, str):
+                    parts.append(value)
+                elif isinstance(value, list):
+                    parts.extend(item for item in value if isinstance(item, str))
+        summary = "\n\n".join(part.strip() for part in parts if part.strip())
+        if not any(char.isalpha() for char in summary[:10000]):
+            return None
+        return CoachAdvice.model_validate({
+            "summary": summary[:10000],
+            "recommendations": [],
+            "questions": [],
+            "warnings": [],
+            "draft": None,
+        })
 
     async def generate_structured(
         self,
@@ -165,7 +201,31 @@ class GigaChatClient:
         cleaned_json = self._clean_json_string(raw_response)
 
         try:
-            data: dict[str, Any] = json.loads(cleaned_json)
+            data = json.loads(cleaned_json)
+        except json.JSONDecodeError as exc:
+            logger.warning("GigaChat invalid JSON: line=%d column=%d", exc.lineno, exc.colno)
+            # Do not reinterpret broken JSON or incomplete code as advice.
+            if response_schema is CoachAdvice and not cleaned_json.startswith(("{", "[", '"', "\x60")):
+                fallback = self._coach_text_fallback(cleaned_json)
+                if fallback is not None:
+                    logger.info("GigaChat using text-only advice")
+                    return response_schema.model_validate(fallback.model_dump())
+            raise AIClientError("ИИ вернул некорректный JSON. Повторите запрос.", 502, "ai_invalid_response") from None
+
+        try:
             return response_schema.model_validate(data)
-        except (json.JSONDecodeError, ValidationError):
-            raise AIClientError("Некорректный ответ ИИ.", 502, "ai_invalid_response") from None
+        except ValidationError as exc:
+            # Never log field values, unknown field names, messages or input.
+            known_types = {"missing", "extra_forbidden", "string_type", "string_too_long",
+                           "string_too_short", "list_type", "dict_type", "model_type", "too_long"}
+            counts: dict[str, int] = {}
+            for error in exc.errors(include_input=False, include_context=False, include_url=False):
+                kind = error["type"] if error["type"] in known_types else "other"
+                counts[kind] = counts.get(kind, 0) + 1
+            logger.warning("GigaChat schema validation failed: categories=%s", counts)
+            if response_schema is CoachAdvice:
+                fallback = self._coach_text_fallback(data)
+                if fallback is not None:
+                    logger.info("GigaChat using text-only advice; draft discarded")
+                    return response_schema.model_validate(fallback.model_dump())
+            raise AIClientError("Ответ ИИ не соответствует формату рекомендаций. Повторите запрос.", 502, "ai_invalid_response") from None
