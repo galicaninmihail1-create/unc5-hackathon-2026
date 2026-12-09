@@ -6,13 +6,18 @@ import json
 import sqlite3
 from collections.abc import Iterator
 from contextlib import contextmanager
+from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
 from backend.database.identity import IDENTITY_SCHEMA
+from backend.database.membership import MEMBERSHIP_SCHEMA, active_role
+from backend.services.errors import DomainError, not_found
+
+project_scope: ContextVar[tuple[str, str, str] | None] = ContextVar("project_scope", default=None)
 
 TABLES = frozenset({"projects", "tasks", "sprints", "ceremonies", "coach_replies"})
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 4
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS projects (
@@ -94,8 +99,9 @@ class Repository:
         rows = self.connection.execute(
             """SELECT p.data FROM projects p
                JOIN project_memberships m ON m.project_id = p.id AND m.user_id = ?
-               WHERE EXISTS (SELECT 1 FROM project_memberships lead
-                             WHERE lead.project_id = p.id AND lead.role = 'teamlead')
+               WHERE m.state = 'active' AND EXISTS (SELECT 1 FROM project_memberships lead
+                             WHERE lead.project_id = p.id AND lead.role = 'teamlead'
+                               AND lead.state = 'active')
                ORDER BY p.rowid LIMIT ? OFFSET ?""",
             (user_id, limit, offset),
         )
@@ -273,6 +279,9 @@ class Database:
             if version < 3:
                 for statement in IDENTITY_SCHEMA:
                     connection.execute(statement)
+            if version < 4:
+                for statement in MEMBERSHIP_SCHEMA:
+                    connection.execute(statement)
             if version != SCHEMA_VERSION:
                 connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
@@ -281,6 +290,13 @@ class Database:
         connection = self.connect()
         try:
             connection.execute("BEGIN IMMEDIATE" if write else "BEGIN")
+            if scope := project_scope.get():
+                project_id, user_id, expected_role = scope
+                role = active_role(connection, project_id, user_id)
+                if role is None:
+                    raise not_found("Проект")
+                if role != expected_role:
+                    raise DomainError("forbidden", "Полномочия изменились.", 403)
             yield Repository(connection)
             connection.commit()
         except BaseException:

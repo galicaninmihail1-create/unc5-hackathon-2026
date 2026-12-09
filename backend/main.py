@@ -21,6 +21,7 @@ from backend.database.store import Database
 from backend.services.auth import AuthService
 from backend.services.coach import CoachService
 from backend.services.errors import DomainError
+from backend.services.memberships import MembershipService
 from backend.services.projects import ProjectService
 
 logger = logging.getLogger(__name__)
@@ -67,6 +68,7 @@ def create_app(settings: Settings | None = None, provider: CoachProvider | None 
     app.state.trusted_origins = settings.cors_origins
     app.state.secure_session_cookie = settings.secure_session_cookie
     app.state.projects = projects
+    app.state.memberships = MembershipService(database)
     app.state.coach = CoachService(projects, provider or GigaChatProvider(settings))
 
     @app.exception_handler(DomainError)

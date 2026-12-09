@@ -1,12 +1,15 @@
 """Cookie sessions and project authorization dependencies."""
 
+from collections.abc import AsyncIterator
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Header, Request, Response
 from fastapi.security import APIKeyCookie
 from pydantic import Field, SecretStr, StringConstraints
+from starlette.concurrency import run_in_threadpool
 
 from backend.api.models import ErrorResponse, Model, Title
+from backend.database.store import project_scope
 from backend.services.auth import (
     SESSION_SECONDS,
     AuthService,
@@ -79,11 +82,17 @@ def require_csrf(
         raise DomainError("csrf_rejected", "Запрос не прошёл проверку CSRF.", 403)
 
 
-def project_access(request: Request, project_id: str, user: CurrentUser, auth: Auth) -> ProjectRole:
-    role = auth.project_role(user.id, project_id)
+async def project_access(
+    request: Request, project_id: str, user: CurrentUser, auth: Auth
+) -> AsyncIterator[ProjectRole]:
+    role = await run_in_threadpool(auth.project_role, user.id, project_id)
     if request.method not in {"GET", "HEAD"} and role != ProjectRole.TEAMLEAD:
         raise forbidden()
-    return role
+    scope = project_scope.set((project_id, user.id, role))
+    try:
+        yield role
+    finally:
+        project_scope.reset(scope)
 
 
 def team_chat_access(role: Annotated[ProjectRole, Depends(project_access)]) -> None:

@@ -1,0 +1,238 @@
+"""Transactional team management and invitation redemption."""
+
+import secrets
+from hashlib import sha256
+from sqlite3 import Connection, Cursor, Row
+from time import time
+from uuid import uuid4
+
+from backend.database.membership import active_role
+from backend.database.store import Database, Repository, encode
+from backend.services.auth import TOKEN_FORMAT, forbidden
+from backend.services.errors import DomainError, not_found
+
+INVITATION_FIELDS = (
+    "id, project_id, author_id, role, created_at, expires_at, revoked_at, max_uses, uses"
+)
+MEMBERS = """SELECT m.id, m.project_id, m.user_id, u.display_name, m.role, m.state
+             FROM project_memberships m JOIN users u ON u.id = m.user_id"""
+
+
+def _digest(token: str) -> str:
+    return sha256(token.encode()).hexdigest()
+
+
+def _role(conn: Connection, project: str, actor: str, *, lead: bool = False) -> str:
+    role = active_role(conn, project, actor)
+    if role is None:
+        raise not_found("Проект")
+    if lead and role != "teamlead":
+        raise forbidden()
+    return role
+
+
+def _member(conn: Connection, project: str, member_id: str) -> dict:
+    row = conn.execute(MEMBERS + " WHERE m.project_id = ? AND m.id = ?", (project, member_id))
+    return _required(row, "Участник")
+
+
+def _required(cursor: Cursor, resource: str) -> dict:
+    row = cursor.fetchone()
+    if row is None:
+        raise not_found(resource)
+    return dict(row)
+
+
+def _event(conn: Connection, project: str, actor: str, kind: str, **details: str) -> None:
+    conn.execute(
+        """INSERT INTO membership_events (id, project_id, actor_id, occurred_at, kind, details)
+           VALUES (?, ?, ?, ?, ?, ?)""",
+        (str(uuid4()), project, actor, int(time()), kind, encode(details)),
+    )
+
+
+class MembershipService:
+    def __init__(self, database: Database) -> None:
+        self.database = database
+
+    @staticmethod
+    def _connection(repo: Repository) -> Connection:
+        conn = repo.connection
+        conn.row_factory = Row
+        return conn
+
+    def create_invite(
+        self, project: str, actor: str, role: str, expires_in: int, max_uses: int
+    ) -> dict:
+        with self.database.transaction(write=True) as repo:
+            conn = self._connection(repo)
+            _role(conn, project, actor, lead=True)
+            now = int(time())
+            invite, token = str(uuid4()), secrets.token_urlsafe(32)
+            conn.execute(
+                """INSERT INTO invitations
+                   (id, project_id, author_id, role, token_hash, created_at, expires_at, max_uses)
+                   VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+                (invite, project, actor, role, _digest(token), now, now + expires_in, max_uses),
+            )
+            _event(conn, project, actor, "invitation_created", invitation_id=invite, role=role)
+            row = conn.execute(
+                f"SELECT {INVITATION_FIELDS} FROM invitations WHERE id = ?", (invite,)
+            )
+            return _required(row, "Приглашение") | {"token": token}
+
+    def list_invites(self, project: str, actor: str) -> list[dict]:
+        with self.database.transaction() as repo:
+            conn = self._connection(repo)
+            _role(conn, project, actor, lead=True)
+            return [
+                dict(row)
+                for row in conn.execute(
+                    f"""SELECT {INVITATION_FIELDS} FROM invitations
+                        WHERE project_id = ? ORDER BY created_at DESC, id""",
+                    (project,),
+                )
+            ]
+
+    def revoke(self, project: str, actor: str, invite: str) -> None:
+        with self.database.transaction(write=True) as repo:
+            conn = self._connection(repo)
+            _role(conn, project, actor, lead=True)
+            row = _required(
+                conn.execute(
+                    "SELECT revoked_at FROM invitations WHERE id = ? AND project_id = ?",
+                    (invite, project),
+                ),
+                "Приглашение",
+            )
+            if row["revoked_at"] is None:
+                conn.execute(
+                    "UPDATE invitations SET revoked_at = ? WHERE id = ?", (int(time()), invite)
+                )
+                _event(conn, project, actor, "invitation_revoked", invitation_id=invite)
+
+    def accept(self, actor: str, token: str) -> dict:
+        invalid = DomainError("invitation_unavailable", "Приглашение недоступно.", 404)
+        if not TOKEN_FORMAT.fullmatch(token):
+            raise invalid
+        with self.database.transaction(write=True) as repo:
+            conn = self._connection(repo)
+            invite = conn.execute(
+                """SELECT i.id, i.project_id, i.role, i.uses, i.max_uses FROM invitations i
+                   WHERE i.token_hash = ? AND i.revoked_at IS NULL AND i.expires_at > ?
+                   AND EXISTS (SELECT 1 FROM project_memberships m WHERE m.project_id = i.project_id
+                               AND m.role = 'teamlead' AND m.state = 'active')""",
+                (_digest(token), int(time())),
+            ).fetchone()
+            if invite is None:
+                raise invalid
+            project = invite["project_id"]
+            existing = conn.execute(
+                MEMBERS + " WHERE m.project_id = ? AND m.user_id = ?", (project, actor)
+            ).fetchone()
+            redeemed = conn.execute(
+                "SELECT 1 FROM invitation_redemptions WHERE invitation_id = ? AND user_id = ?",
+                (invite["id"], actor),
+            ).fetchone()
+            if existing and existing["state"] in {"active", "pending"}:
+                if redeemed or invite["uses"] < invite["max_uses"]:
+                    return dict(existing)
+                raise invalid
+            if redeemed or invite["uses"] >= invite["max_uses"]:
+                raise invalid
+            member_id = existing["id"] if existing else str(uuid4())
+            conn.execute(
+                """INSERT INTO project_memberships (id, project_id, user_id, role, state)
+                   VALUES (?, ?, ?, ?, 'pending') ON CONFLICT(project_id, user_id)
+                   DO UPDATE SET role = excluded.role, state = 'pending'""",
+                (member_id, project, actor, invite["role"]),
+            )
+            conn.execute("INSERT INTO invitation_redemptions VALUES (?, ?)", (invite["id"], actor))
+            conn.execute("UPDATE invitations SET uses = uses + 1 WHERE id = ?", (invite["id"],))
+            _event(
+                conn,
+                project,
+                actor,
+                "membership_requested",
+                member_id=member_id,
+                invitation_id=invite["id"],
+                role=invite["role"],
+            )
+            return _member(conn, project, member_id)
+
+    def list_members(self, project: str, actor: str) -> list[dict]:
+        with self.database.transaction() as repo:
+            conn = self._connection(repo)
+            role = _role(conn, project, actor)
+            return [
+                dict(row)
+                for row in conn.execute(
+                    MEMBERS
+                    + """ WHERE m.project_id = ? AND (m.state = 'active' OR ? = 'teamlead')
+                                  ORDER BY u.display_name, m.id""",
+                    (project, role),
+                )
+            ]
+
+    def approve(self, project: str, actor: str, member_id: str) -> dict:
+        with self.database.transaction(write=True) as repo:
+            conn = self._connection(repo)
+            _role(conn, project, actor, lead=True)
+            member = _member(conn, project, member_id)
+            if member["state"] == "active":
+                return member
+            if member["state"] != "pending":
+                raise DomainError("membership_not_pending", "Нет заявки на вступление.")
+            conn.execute(
+                "UPDATE project_memberships SET state = 'active' WHERE id = ?", (member_id,)
+            )
+            _event(conn, project, actor, "membership_approved", member_id=member_id)
+            return member | {"state": "active"}
+
+    def end(self, project: str, actor: str, member_id: str | None = None) -> None:
+        with self.database.transaction(write=True) as repo:
+            conn = self._connection(repo)
+            if member_id is None:
+                member = _required(
+                    conn.execute(
+                        MEMBERS + " WHERE m.project_id = ? AND m.user_id = ?", (project, actor)
+                    ),
+                    "Участник",
+                )
+                state, kind = "left", "membership_left"
+            else:
+                _role(conn, project, actor, lead=True)
+                member = _member(conn, project, member_id)
+                state, kind = "removed", "membership_removed"
+            if member["role"] == "teamlead":
+                raise DomainError("teamlead_required", "Сначала передайте полномочия тимлида.")
+            if member["state"] in {"active", "pending"}:
+                conn.execute(
+                    "UPDATE project_memberships SET state = ? WHERE id = ?", (state, member["id"])
+                )
+                _event(conn, project, actor, kind, member_id=member["id"])
+
+    def transfer(self, project: str, actor: str, member_id: str) -> dict:
+        with self.database.transaction(write=True) as repo:
+            conn = self._connection(repo)
+            _role(conn, project, actor, lead=True)
+            target = _member(conn, project, member_id)
+            if target["role"] != "member" or target["state"] != "active":
+                raise DomainError("invalid_successor", "Выберите активного участника команды.")
+            result = conn.execute(
+                """UPDATE project_memberships SET role = 'member'
+                   WHERE project_id = ? AND user_id = ? RETURNING id""",
+                (project, actor),
+            ).fetchone()
+            conn.execute(
+                "UPDATE project_memberships SET role = 'teamlead' WHERE id = ?", (member_id,)
+            )
+            _event(
+                conn,
+                project,
+                actor,
+                "ownership_transferred",
+                source_id=result[0],
+                target_id=member_id,
+            )
+            return target | {"role": "teamlead"}

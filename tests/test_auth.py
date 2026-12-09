@@ -150,6 +150,8 @@ def test_every_project_route_denies_anonymous_client_and_nonmember(settings):
                 task_id="other",
                 sprint_id="other",
                 ceremony_id="other",
+                invitation_id="other",
+                member_id="other",
                 kind="idea" if "/artifacts/" in path else "daily",
             )
             for method in operations:
@@ -207,7 +209,8 @@ def test_scoped_roles_and_no_self_promotion(settings, role):
         assert visitor.get(path).status_code == 404
         with app.state.auth.database.transaction(write=True) as repo:
             repo.connection.execute(
-                "INSERT INTO project_memberships VALUES (?, ?, ?, ?)",
+                "INSERT INTO project_memberships (id, project_id, user_id, role) "
+                "VALUES (?, ?, ?, ?)",
                 (str(uuid4()), created["id"], user["id"], role),
             )
         assert visitor.get(path).status_code == 200
@@ -299,7 +302,7 @@ def test_v2_migration_preserves_data_and_requires_local_assignment(settings):
         assert client.get(ROOT + "/projects/" + project).json()["name"] == "Legacy"
         assert [p["id"] for p in client.get(ROOT + "/projects").json()] == [project]
         with db.transaction() as repo:
-            assert repo.connection.execute("PRAGMA user_version").fetchone() == (3,)
+            assert repo.connection.execute("PRAGMA user_version").fetchone() == (4,)
     db.initialize()
     assert snapshot(db) == old
 
