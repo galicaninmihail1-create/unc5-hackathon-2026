@@ -8,6 +8,13 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 
+LOCAL_ORIGINS = (
+    "http://localhost:5173",
+    "http://127.0.0.1:5173",
+    "http://localhost:8000",
+    "http://127.0.0.1:8000",
+)
+
 ROOT = Path(__file__).resolve().parent.parent
 logger = logging.getLogger(__name__)
 
@@ -15,7 +22,8 @@ logger = logging.getLogger(__name__)
 @dataclass(frozen=True)
 class Settings:
     database_path: str = str(ROOT / "backend/database/unc5.sqlite3")
-    cors_origins: tuple[str, ...] = ("http://localhost:5173", "http://127.0.0.1:5173")
+    cors_origins: tuple[str, ...] = LOCAL_ORIGINS
+    secure_session_cookie: bool = True
     openrouter_api_key: str = field(default="", repr=False)
     openrouter_model: str = ""
     ai_timeout_seconds: float = 45
@@ -38,10 +46,11 @@ class Settings:
             database_path=os.getenv("DATABASE_PATH") or cls.database_path,
             cors_origins=tuple(
                 origin.strip()
-                for origin in os.getenv(
-                    "CORS_ORIGINS", "http://localhost:5173,http://127.0.0.1:5173"
-                ).split(",")
+                for origin in os.getenv("CORS_ORIGINS", ",".join(LOCAL_ORIGINS)).split(",")
                 if origin.strip()
+            ),
+            secure_session_cookie=(
+                os.getenv("AUTH_SECURE_COOKIE", "true").strip().lower() != "false"
             ),
             openrouter_api_key=os.getenv("OPENROUTER_API_KEY", "").strip(),
             openrouter_model=os.getenv("OPENROUTER_MODEL", "").strip(),

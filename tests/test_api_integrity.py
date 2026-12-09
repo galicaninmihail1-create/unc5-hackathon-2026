@@ -1,7 +1,7 @@
 from pathlib import Path
 
 import pytest
-from fastapi.testclient import TestClient
+from conftest import authenticated_client
 
 from backend.main import create_app
 
@@ -62,7 +62,7 @@ def test_openapi_patch_matches_nullable_fields(client):
 
 def test_swagger_works_under_application_prefix(settings):
     prefix = "/trainer"
-    with TestClient(create_app(settings), root_path=prefix) as client:
+    with authenticated_client(create_app(settings), root_path=prefix) as client:
         page = client.get(prefix + "/docs")
         assert page.status_code == 200
         for path in (

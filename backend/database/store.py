@@ -9,8 +9,10 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
+from backend.database.identity import IDENTITY_SCHEMA
+
 TABLES = frozenset({"projects", "tasks", "sprints", "ceremonies", "coach_replies"})
-SCHEMA_VERSION = 2
+SCHEMA_VERSION = 3
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS projects (
@@ -85,12 +87,17 @@ class Repository:
             ).fetchall()
         return [json.loads(row[0]) for row in rows]
 
-    def project_page(self, offset: int, limit: int) -> list[dict]:
+    def project_page(self, offset: int, limit: int, user_id: str) -> list[dict]:
         # SQLite binds signed 64-bit integers; a larger offset is past every row.
         if offset > 2**63 - 1:
             return []
         rows = self.connection.execute(
-            "SELECT data FROM projects ORDER BY rowid LIMIT ? OFFSET ?", (limit, offset)
+            """SELECT p.data FROM projects p
+               JOIN project_memberships m ON m.project_id = p.id AND m.user_id = ?
+               WHERE EXISTS (SELECT 1 FROM project_memberships lead
+                             WHERE lead.project_id = p.id AND lead.role = 'teamlead')
+               ORDER BY p.rowid LIMIT ? OFFSET ?""",
+            (user_id, limit, offset),
         )
         return [json.loads(data) for (data,) in rows]
 
@@ -263,6 +270,9 @@ class Database:
                     "AND project_id = tasks.project_id AND json_extract(data, '$.status') "
                     "= 'completed')"
                 )
+            if version < 3:
+                for statement in IDENTITY_SCHEMA:
+                    connection.execute(statement)
             if version != SCHEMA_VERSION:
                 connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
