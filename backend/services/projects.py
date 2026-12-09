@@ -13,11 +13,14 @@ from backend.api.models import (
     ProjectCreate,
     ProjectUpdate,
     SprintCreate,
+    TaskAssignmentWrite,
     TaskCreate,
     TaskStatus,
     TaskUpdate,
 )
+from backend.database.lobby import bump_lobby
 from backend.database.store import Database, Repository
+from backend.services.assignments import assign, assignment_for, assignment_view, assignments
 from backend.services.errors import DomainError, not_found
 
 
@@ -106,11 +109,16 @@ class ProjectService:
     def update_project(self, project_id: str, data: ProjectUpdate) -> dict:
         with self.database.transaction(write=True) as repo:
             project = require(repo, "projects", project_id)
+            previous_name = project["name"]
             project.update(data.model_dump(mode="json", exclude_unset=True))
             validate_team(project)
             if "team" in data.model_fields_set:
+                stable = assignments(repo.connection, project_id)
                 for task in repo.list("tasks", project_id):
-                    validate_assignee(project, task["assignee"])
+                    if task["id"] not in stable:
+                        validate_assignee(project, task["assignee"])
+            if project["name"] != previous_name:
+                bump_lobby(repo.connection, project_id)
             project["updated_at"] = now()
             return repo.save("projects", project)
 
@@ -159,7 +167,7 @@ class ProjectService:
                 }
             )
 
-    def create_task(self, project_id: str, data: TaskCreate) -> dict:
+    def create_task(self, project_id: str, data: TaskCreate, actor: str) -> dict:
         with self.database.transaction(write=True) as repo:
             project = require(repo, "projects", project_id)
             validate_assignee(project, data.assignee)
@@ -174,17 +182,32 @@ class ProjectService:
                     raise DomainError("unknown_story", "История не найдена в карте проекта.", 422)
                 if repo.story_has_task(project_id, data.story_id):
                     raise DomainError("duplicate_story", "Задача по этой истории уже существует.")
-            task = new_record(data.model_dump(mode="json"), project_id)
+            if data.assignee is not None and data.assignee_membership_id is not None:
+                raise DomainError("ambiguous_assignee", "Укажите только один вид назначения.", 422)
+            task = new_record(
+                data.model_dump(mode="json", exclude={"assignee_membership_id"}), project_id
+            )
             task["sprint_id"] = None
-            return repo.save("tasks", task)
+            repo.save("tasks", task)
+            row = None
+            if data.assignee_membership_id is not None:
+                row = assign(
+                    repo.connection, project_id, actor, task["id"], data.assignee_membership_id, 0
+                )
+            return assignment_view(task, row)
 
     def list_tasks(self, project_id: str, status: TaskStatus | None = None) -> list[dict]:
         with self.database.transaction() as repo:
             require(repo, "projects", project_id)
             tasks = repo.list("tasks", project_id)
+            links = assignments(repo.connection, project_id)
             priority = {"critical": 0, "high": 1, "medium": 2, "low": 3}
             return sorted(
-                [task for task in tasks if status is None or task["status"] == status],
+                [
+                    assignment_view(task, links.get(task["id"]))
+                    for task in tasks
+                    if status is None or task["status"] == status
+                ],
                 key=lambda task: (priority[task["priority"]], task["created_at"], task["id"]),
             )
 
@@ -192,8 +215,14 @@ class ProjectService:
         with self.database.transaction(write=True) as repo:
             project = require(repo, "projects", project_id)
             task = require(repo, "tasks", task_id, project_id)
+            row = assignment_for(repo.connection, task_id)
+            if row is not None and "assignee" in data.model_fields_set:
+                raise DomainError(
+                    "use_assignment_endpoint", "Измените исполнителя через назначение."
+                )
             task.update(data.model_dump(mode="json", exclude_unset=True))
-            validate_assignee(project, task["assignee"])
+            if row is None:
+                validate_assignee(project, task["assignee"])
             if (
                 data.status is not None
                 and data.status != TaskStatus.DONE
@@ -202,7 +231,23 @@ class ProjectService:
             ):
                 task["sprint_id"] = None
             task["updated_at"] = now()
-            return repo.save("tasks", task)
+            repo.save("tasks", task)
+            return assignment_view(task, row)
+
+    def set_task_assignment(
+        self, project_id: str, task_id: str, actor: str, data: TaskAssignmentWrite
+    ) -> dict:
+        with self.database.transaction(write=True) as repo:
+            task = require(repo, "tasks", task_id, project_id)
+            row = assign(
+                repo.connection,
+                project_id,
+                actor,
+                task_id,
+                data.assignee_membership_id,
+                data.expected_version,
+            )
+            return assignment_view(task, row)
 
     def delete_task(self, project_id: str, task_id: str) -> None:
         with self.database.transaction(write=True) as repo:
@@ -236,10 +281,12 @@ class ProjectService:
                         story_id=story["id"],
                         acceptance_criteria=story["acceptance_criteria"],
                     )
-                    record = new_record(task.model_dump(mode="json"), project_id)
+                    record = new_record(
+                        task.model_dump(mode="json", exclude={"assignee_membership_id"}), project_id
+                    )
                     record["sprint_id"] = None
                     repo.save("tasks", record)
-                    created.append(record)
+                    created.append(assignment_view(record))
             return {"created": created}
 
     def _validate_sprint_tasks(

@@ -1,6 +1,9 @@
 """SQLite v4 migration and project access query."""
 
+import json
 from sqlite3 import Connection
+from time import time
+from uuid import uuid4
 
 MEMBERSHIP_SCHEMA = (
     """ALTER TABLE project_memberships ADD COLUMN state TEXT NOT NULL DEFAULT 'active'
@@ -45,3 +48,18 @@ def active_role(conn: Connection, project_id: str, user_id: str) -> str | None:
         (project_id, user_id, project_id),
     ).fetchone()
     return row[0] if row else None
+
+
+def record_event(conn: Connection, project: str, actor: str, kind: str, **details: object) -> None:
+    conn.execute(
+        """INSERT INTO membership_events (id, project_id, actor_id, occurred_at, kind, details)
+           VALUES (?, ?, ?, ?, ?, ?)""",
+        (
+            str(uuid4()),
+            project,
+            actor,
+            int(time()),
+            kind,
+            json.dumps(details, ensure_ascii=False, allow_nan=False),
+        ),
+    )

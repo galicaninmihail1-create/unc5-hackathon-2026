@@ -13,6 +13,7 @@ from backend.api.auth import (
     team_chat_access,
 )
 from backend.api.auth import router as auth_router
+from backend.api.lobby import router as lobby_router
 from backend.api.memberships import router as membership_router
 from backend.api.models import (
     Artifact,
@@ -33,6 +34,7 @@ from backend.api.models import (
     SprintCreate,
     SprintTransition,
     Task,
+    TaskAssignmentWrite,
     TaskCreate,
     TaskStatus,
     TaskUpdate,
@@ -143,8 +145,8 @@ def save_artifact(
 
 
 @project_router.post("/tasks", response_model=Task, status_code=201, tags=["backlog"])
-def create_task(project_id: str, body: TaskCreate, service: Projects) -> dict:
-    return service.create_task(project_id, body)
+def create_task(project_id: str, body: TaskCreate, service: Projects, user: CurrentUser) -> dict:
+    return service.create_task(project_id, body, user.id)
 
 
 @project_router.get("/tasks", response_model=list[Task], tags=["backlog"])
@@ -159,6 +161,13 @@ def list_tasks(
 @project_router.patch("/tasks/{task_id}", response_model=Task, tags=["backlog"])
 def update_task(project_id: str, task_id: str, body: TaskUpdate, service: Projects) -> dict:
     return service.update_task(project_id, task_id, body)
+
+
+@project_router.put("/tasks/{task_id}/assignment", response_model=Task, tags=["backlog"])
+def set_task_assignment(
+    project_id: str, task_id: str, body: TaskAssignmentWrite, service: Projects, user: CurrentUser
+) -> dict:
+    return service.set_task_assignment(project_id, task_id, user.id, body)
 
 
 @project_router.delete("/tasks/{task_id}", status_code=204, tags=["backlog"])
@@ -281,3 +290,4 @@ projects_router.include_router(project_router)
 router.include_router(projects_router)
 router.include_router(auth_router)
 router.include_router(membership_router)
+router.include_router(lobby_router)

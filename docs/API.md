@@ -141,7 +141,7 @@ await fetch('/api/v1/auth/login', {
 | POST | `/projects` | `ProjectCreate` | `201 Project` |
 | GET | `/projects` | `offset=0`, `limit=100` (1–100) | `200 Project[]` |
 | GET | `/projects/{project_id}` | — | `200 Project` |
-| PATCH | `/projects/{project_id}` | Любая часть `ProjectCreate` | `200 Project` |
+| PATCH | `/projects/{project_id}` | `name`, `description`, `team` | `200 Project` |
 | DELETE | `/projects/{project_id}` | — | `204`, удаляет также все данные проекта |
 
 `ProjectCreate`:
@@ -157,11 +157,82 @@ await fetch('/api/v1/auth/login', {
 }
 ```
 
-Обязательно только `name`; `description` по умолчанию `""`, `team` — `[]`.
+Обязательно только `name` (название продукта). `description` по умолчанию
+`""`, `team` — `[]`. Можно передать `event` при создании проекта.
 До 50 участников, имена уникальны. `Project` дополнительно содержит
-`id`, `created_at`, `updated_at`. В PATCH пропущенные поля сохраняются,
-явный `null` для полей проекта запрещён. Нельзя убрать из команды человека,
-которому назначены задачи: сначала переназначьте их или задайте `assignee: null`.
+`id`, `created_at`, `updated_at`, `event`, `event_version`. В PATCH пропущенные поля сохраняются,
+явный `null` для этих полей запрещён. Удаление человека из старого массива
+`team` проверяет только задачи со старым текстовым назначением, у которых
+ещё нет стабильной связи. Управление доступом производится через `members`.
+
+## Лобби, анкеты навыков и персонаж
+
+Пути относительны к `/api/v1`. Для всех операций нужна сессия, для записи
+дополнительно нужен `X-Hakai-CSRF: 1`.
+
+| Метод | Путь | Кто может вызвать | Результат или тело записи |
+|---|---|---|---|
+| GET | `/projects/{id}/lobby` | Активное членство | Снимок лобби |
+| PUT | `/projects/{id}/event` | Тимлид | `{expected_version,event}` → `Project` |
+| POST | `/projects/{id}/lobby/confirm-team` | Тимлид | `{expected_version,reason?}` → снимок лобби |
+| GET | `/projects/{id}/membership/me` | Пользователь с собственной записью членства | `{id,project_id,role,state}` |
+| GET / PUT | `/projects/{id}/skills/me` | Активный участник или тимлид | `{expected_version,data}` при записи, `{version,complete,data}` в ответе |
+| GET | `/projects/{id}/skills` | Тимлид | Анкеты активных участников и тимлида, с `membership_id` и без `private_constraints` |
+| GET / PUT | `/users/me/avatar` | Текущий пользователь | `{expected_version,data}` при записи, `{version,data}` в ответе |
+
+`event` содержит `team_name`, `event_name`, `expected_participants` (1–50),
+`starts_at`, `submission_deadline`, `defense_at`, `timezone` и `constraints`.
+Время передаётся в ISO 8601 со смещением и возвращается в UTC. `timezone`
+принимает IANA-идентификатор (например, `Asia/Yekaterinburg`). Он используется
+для отображения, а порядок дат проверяется по абсолютному времени. Сдача и
+защита не могут быть раньше начала. Из двух независимых сроков защита может
+быть раньше или позже сдачи. Старые проекты возвращают `null` для
+неизвестных значений и `event_version: 0`. `PUT /event` заменяет объект целиком
+и сравнивает `expected_version` с `event_version`.
+
+Снимок возвращает `project`, `lobby_version`, `expected_participants`,
+`active_participants` (включает тимлида, исключает менторов),
+`pending_count` (число только для тимлида, иначе `null`), `members`
+с аватаром и `skills_complete`, `mentor_connected`, `confirmation_status`,
+`confirmation`, `missing_event_fields`, `composition_conditions` и
+`missing_conditions`. Для ментора `skills_complete` равен `null`.
+Состояния подтверждения — `unconfirmed`, `confirmed`, `needs_review`.
+Для подтверждения пришлите текущий `lobby_version`. Если ожидаемое количество
+не задано, участников меньше ожидаемого или есть незаполненная анкета, нужна
+причина. Тимлид видит причину, остальные получают `null`. Активные изменения
+состава, передача прав, правка имени продукта, параметров мероприятия или
+планировочных данных анкеты требуют пересмотра. Заявка сама по себе и
+косметические изменения аватара не меняют версию подтверждения. Ментор
+необязателен. Поля `case_status`, `case_analysis_status`, `requirements_status`
+в BE-003 равны `unavailable`. `ready_for_planning` равен `false`.
+
+Анкета — самооценка, без баллов. `hackathon_experience`, `technical_level`
+и `ai_experience` принимают `none`, `beginner`, `intermediate` или `advanced`.
+Для заполненности нужны все три ответа, хотя бы одно `preferred_directions`
+и явно указанная `availability` (список `{start,end}`; `[]` означает отсутствие
+доступного времени). Интервалы в ISO 8601 со смещением не пересекаются и
+укладываются между известными началом и сдачей. Если окно мероприятия
+позже изменено, старые интервалы остаются в анкете, а её готовность
+пересчитывается. Дополнительные списки: `programming_languages`,
+`development_tools`, `design_tools`, `analytical_skills`, `research_skills`,
+`presentation_skills`, `organizational_skills`, `learning_goals`. Черновик
+сохраняется через тот же PUT. `planning_constraints` видит тимлид.
+`private_constraints` возвращается только автору. Лобби показывает
+только статус заполнения.
+
+Аватар хранится отдельно от проекта. Поля `body`, `eyes`, `expression`,
+`accessory` содержат короткие идентификаторы вида `base`, `neutral`.
+`color` использует формат `#RRGGBB`. По умолчанию доступны
+`base`, `#A3B5A2`, `base`, `neutral` и `null` соответственно.
+Названия визуальных вариантов предварительные, UI может отображать
+базовый вариант для неизвестных значений.
+
+У анкет и аватаров первоначальная версия `0`. При `409 version_conflict`
+перечитайте ресурс и предложите пользователю перенести правки. PUT принимает
+весь объект. После перезагрузки пользователь с заявкой может прочитать
+`membership/me` по ID проекта из ответа принятия приглашения. Этот маршрут
+не возвращает данные проекта. Фронтенд может периодически перечитывать
+снимок через GET.
 
 ## Материалы этапов
 
@@ -300,6 +371,7 @@ Story Map:
 | POST | `/projects/{id}/tasks` | `TaskCreate` | `201 Task` |
 | GET | `/projects/{id}/tasks` | Необязательный фильтр `status` | `200 Task[]` |
 | PATCH | `/projects/{id}/tasks/{task_id}` | Изменяемые поля задачи | `200 Task` |
+| PUT | `/projects/{id}/tasks/{task_id}/assignment` | `{expected_version,assignee_membership_id}` | `200 Task` |
 | DELETE | `/projects/{id}/tasks/{task_id}` | — | `204` |
 | POST | `/projects/{id}/backlog/from-story-map` | Без тела | `200 {created: Task[]}` |
 
@@ -325,9 +397,26 @@ Story Map:
 
 Приоритет: `critical`, `high`, `medium`, `low` (в этом порядке выдаёт список).
 Статус: `todo`, `in_progress`, `review`, `done`.
-PATCH меняет `title`, `description`, `priority`, `status`, `assignee`,
-`acceptance_criteria`; `assignee: null` снимает назначение. Ответственный —
-участник команды. Членство в спринте изменяется через план спринта.
+PATCH меняет `title`, `description`, `priority`, `status`, `assignee` и
+`acceptance_criteria`. `assignee` поддерживается для старых задач со
+старым массивом `team`. Новое стабильное назначение создаётся через
+`TaskCreate.assignee_membership_id` или PUT назначения. Одновременная
+передача обоих полей при создании запрещена.
+
+Только тимлид может назначить активного `teamlead` или `member` своего проекта
+по `Membership.id`. Ответ задачи содержит `assignee_membership_id`,
+`assignment_version` (0 до первого стабильного назначения) и
+`needs_assignment`. Для снятия назначения через PUT передайте
+`assignee_membership_id: null`. PATCH старого `assignee` после первого
+стабильного назначения возвращает `409 use_assignment_endpoint`.
+Историческое имя сохраняется, даже когда задача получила стабильное назначение.
+UI показывает стабильное членство и `needs_assignment` отдельно от старого имени.
+
+При выходе исполнителя незавершённые задачи отображаются без активного
+назначения, завершённые сохраняют ID исполнителя. Переоткрытая задача
+с завершившимся назначением требует нового исполнителя. Повторное вступление
+сохраняет ID членства и не возобновляет старые назначения. Членство в
+спринте изменяется через план спринта.
 
 Удаление задачи, когда она есть в плане спринта, даёт 409. Из планируемого
 спринта её можно исключить через PUT плана. История завершённого спринта сохраняется.

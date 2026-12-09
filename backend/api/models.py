@@ -8,6 +8,8 @@ from typing import Annotated, Literal
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 from pydantic.json_schema import SkipJsonSchema
 
+from backend.api.lobby_models import EventDetails, Version
+
 Title = Annotated[str, Field(min_length=1, max_length=200)]
 Text = Annotated[str, Field(max_length=10000)]
 Identifier = Annotated[str, Field(min_length=1, max_length=100)]
@@ -40,6 +42,7 @@ Team = Annotated[list[TeamMember], Field(max_length=50)]
 
 
 class ProjectCreate(Model):
+    event: EventDetails = Field(default_factory=EventDetails)
     name: Title
     description: Text = ""
     team: Team = Field(default_factory=list)
@@ -58,6 +61,7 @@ class ProjectUpdate(Model):
 
 
 class Project(ProjectCreate):
+    event_version: Version = 0
     id: str
     created_at: datetime
     updated_at: datetime
@@ -210,6 +214,7 @@ class TaskStatus(StrEnum):
 
 
 class TaskCreate(Model):
+    assignee_membership_id: Identifier | None = None
     title: Title
     description: Text = ""
     priority: Literal["low", "medium", "high", "critical"] = "medium"
@@ -235,7 +240,14 @@ class TaskUpdate(Model):
         return self
 
 
+class TaskAssignmentWrite(Model):
+    expected_version: Version
+    assignee_membership_id: Identifier | None
+
+
 class Task(TaskCreate):
+    assignment_version: Version = 0
+    needs_assignment: bool = True
     id: str
     project_id: str
     sprint_id: str | None = None
