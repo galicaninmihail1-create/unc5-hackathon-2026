@@ -114,10 +114,11 @@ def context_versions(conn: Connection, project: str) -> dict | None:
     }
 
 
-def stale_jobs(conn: Connection, project: str, now: float) -> None:
+def stale_jobs(conn: Connection, project: str, now: float, *, case_only: bool = False) -> None:
     conn.execute(
         """UPDATE ai_jobs SET state='stale', error_code='context_changed', finished_at=?,
            lease_until=NULL, attempt_token=NULL
-           WHERE project_id=? AND state IN ('queued','running')""",
-        (now, project),
+           WHERE project_id=? AND state IN ('queued','running')
+           AND (?=0 OR operation='case_analysis')""",
+        (now, project, case_only),
     )

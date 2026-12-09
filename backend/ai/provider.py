@@ -166,15 +166,28 @@ class GigaChatProvider:
         self.client = client
 
     async def analyze_case(self, context: str, repair_code: str | None) -> AnalysisReply:
-        from backend.ai.client import AIClientError, GigaChatClient
-
-        if not self.settings.case_ai_available():
-            raise DomainError("ai_not_configured", "Анализ кейса отключён.", 503)
         system = SYSTEM
         if repair_code:
             system += f" Исправь предыдущую ошибку проверки {repair_code}; верни весь JSON."
+        return await self._structured_reply(system, context)
+
+    async def analyze_launch(
+        self,
+        operation: str,
+        context: str,
+        repair_code: str | None,
+    ) -> AnalysisReply:
+        from backend.ai.launch_analysis import prompt
+
+        return await self._structured_reply(prompt(operation, repair_code), context)
+
+    async def _structured_reply(self, system: str, context: str) -> AnalysisReply:
+        from backend.ai.client import AIClientError, GigaChatClient
+
+        if not self.settings.case_ai_available():
+            raise DomainError("ai_not_configured", "Анализ отключён.", 503)
         if len(system) + len(context) > MAX_CONTEXT:
-            raise DomainError("ai_context_too_large", "Кейс превышает бюджет анализа.", 413)
+            raise DomainError("ai_context_too_large", "Данные превышают бюджет анализа.", 413)
         try:
             client = self.client or GigaChatClient(
                 timeout=self.settings.ai_timeout_seconds,

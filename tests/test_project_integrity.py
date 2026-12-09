@@ -90,7 +90,7 @@ def test_failed_schema_creation_rolls_back_without_touching_existing_data(tmp_pa
 
     db.initialize()
     with db.transaction() as repo:
-        assert repo.connection.execute("PRAGMA user_version").fetchone() == (7,)
+        assert repo.connection.execute("PRAGMA user_version").fetchone() == (8,)
         assert repo.project_page(0, 1, "unused") == []
 
 
@@ -121,6 +121,8 @@ def test_v1_reopened_tasks_migrate_on_restart_without_altering_sprint_results(
         connection.execute("DROP TABLE ai_proposals")
         connection.execute("DROP TABLE ai_job_requests")
         connection.execute("DROP TABLE ai_jobs")
+        connection.execute("DROP TABLE launch_requests")
+        connection.execute("DROP TABLE launch_versions")
         connection.execute("DROP TABLE requirement_revisions")
         connection.execute("DROP TABLE requirement_ids")
         connection.execute("DROP TABLE case_versions")
@@ -145,7 +147,7 @@ def test_v1_reopened_tasks_migrate_on_restart_without_altering_sprint_results(
             assert tasks == old_tasks | {reopened: old_tasks[reopened] | {"sprint_id": None}}
             assert restarted.get(root + "/sprints").json()[0] == closed
             with restarted.app.state.projects.database.transaction() as repo:
-                assert repo.connection.execute("PRAGMA user_version").fetchone() == (7,)
+                assert repo.connection.execute("PRAGMA user_version").fetchone() == (8,)
                 row = repo.connection.execute(
                     "SELECT sprint_id, json_type(data, '$.sprint_id') FROM tasks WHERE id = ?",
                     (reopened,),
@@ -166,8 +168,8 @@ def test_migration_rejects_ambiguous_sprint_links_and_newer_databases(client, pr
     with db.transaction(write=True) as repo:
         assert repo.connection.execute("PRAGMA user_version").fetchone() == (1,)
         assert repo.get("tasks", task["id"])["sprint_id"] == sprint["id"]
-        repo.connection.execute("PRAGMA user_version = 8")
+        repo.connection.execute("PRAGMA user_version = 9")
     with pytest.raises(RuntimeError, match="newer"):
         db.initialize()
     with db.transaction() as repo:
-        assert repo.connection.execute("PRAGMA user_version").fetchone() == (8,)
+        assert repo.connection.execute("PRAGMA user_version").fetchone() == (9,)

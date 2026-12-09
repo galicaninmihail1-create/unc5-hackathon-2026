@@ -40,6 +40,7 @@ class Settings:
     ai_timeout_seconds: float = 45
     gigachat_free_quota_confirmed: bool = False
     ai_disabled: bool = False
+    legacy_coach_disabled: bool = False
     hako_enabled: bool = False
     hako_model: str = "GigaChat-2"
     hako_daily_requests: int = 20
@@ -77,6 +78,8 @@ class Settings:
             openrouter_model=os.getenv("OPENROUTER_MODEL", "").strip(),
             ai_timeout_seconds=timeout,
             ai_disabled=os.getenv("AI_DISABLED", "false").strip().lower() == "true",
+            legacy_coach_disabled=os.getenv("LEGACY_COACH_DISABLED", "false").strip().lower()
+            == "true",
             hako_enabled=os.getenv("HAKO_ENABLED", "false").strip().lower() == "true",
             hako_model=(os.getenv("GIGACHAT_MODEL") or cls.hako_model).strip() or cls.hako_model,
             hako_daily_requests=_integer("HAKO_DAILY_REQUESTS", 20, 0, 100000),

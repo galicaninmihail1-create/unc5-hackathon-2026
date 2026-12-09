@@ -91,7 +91,8 @@ class LobbySnapshot(LobbyModel):
     requirements_needs_review: bool
     draft_needs_review: bool
     ready_for_roles: bool
-    ready_for_planning: Literal[False]
+    launch: dict
+    ready_for_planning: bool
 
 
 router = APIRouter(dependencies=[Depends(require_csrf)], tags=["lobby"])
