@@ -27,7 +27,7 @@ from backend.main import create_app
 from backend.services.hako_worker import Worker
 
 
-def initialize(lead, name="Launch project", *, member=None):
+def initialize(lead, name="Launch project", *, member=None, mentor=None, member_availability=None):
     path = create(lead, name)
     assert save_event(lead, path, expected_participants=2 if member else 1).status_code == 200
     assert (
@@ -38,7 +38,9 @@ def initialize(lead, name="Launch project", *, member=None):
     )
     if member:
         joined(lead, member, path)
-        assert save_skills(member, path, availability=[]).status_code == 200
+        assert save_skills(member, path, availability=member_availability or []).status_code == 200
+    if mentor:
+        joined(lead, mentor, path, "mentor")
     case = manual(lead, path)
     assert draft(lead, path, case, [item(case)]).status_code == 200
     approved = publish(lead, path, case)
@@ -572,7 +574,7 @@ def test_v8_migrates_nonempty_queue_and_rolls_back(settings, monkeypatch):
     db.initialize()
     with db.transaction() as repo:
         conn = repo.connection
-        assert conn.execute("PRAGMA user_version").fetchone() == (8,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (9,)
         assert conn.execute("SELECT id,operation FROM ai_jobs").fetchone() == ("j", "case_analysis")
         assert conn.execute("SELECT job_id,total_tokens FROM ai_usage").fetchone() == ("j", 42)
         assert conn.execute("SELECT job_id,applied_launch_id FROM ai_proposals").fetchone() == (

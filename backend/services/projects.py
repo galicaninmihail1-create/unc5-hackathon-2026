@@ -67,6 +67,11 @@ def require_tasks(repo: Repository, project_id: str, task_ids: list[str]) -> lis
     return [records[task_id] for task_id in task_ids]
 
 
+def require_legacy_task(repo: Repository, task_id: str) -> None:
+    if repo.connection.execute("SELECT 1 FROM plan_tasks WHERE task_id=?", (task_id,)).fetchone():
+        raise DomainError("plan_task_protected", "Задача относится к утверждённому плану.")
+
+
 def task_statistics(tasks: list[dict]) -> dict:
     counts = {status.value: 0 for status in TaskStatus}
     for task in tasks:
@@ -114,7 +119,7 @@ class ProjectService:
             validate_team(project)
             if "team" in data.model_fields_set:
                 stable = assignments(repo.connection, project_id)
-                for task in repo.list("tasks", project_id):
+                for task in repo.legacy_tasks(project_id):
                     if task["id"] not in stable:
                         validate_assignee(project, task["assignee"])
             if project["name"] != previous_name:
@@ -199,7 +204,7 @@ class ProjectService:
     def list_tasks(self, project_id: str, status: TaskStatus | None = None) -> list[dict]:
         with self.database.transaction() as repo:
             require(repo, "projects", project_id)
-            tasks = repo.list("tasks", project_id)
+            tasks = repo.legacy_tasks(project_id)
             links = assignments(repo.connection, project_id)
             priority = {"critical": 0, "high": 1, "medium": 2, "low": 3}
             return sorted(
@@ -215,6 +220,7 @@ class ProjectService:
         with self.database.transaction(write=True) as repo:
             project = require(repo, "projects", project_id)
             task = require(repo, "tasks", task_id, project_id)
+            require_legacy_task(repo, task_id)
             row = assignment_for(repo.connection, task_id)
             if row is not None and "assignee" in data.model_fields_set:
                 raise DomainError(
@@ -239,6 +245,7 @@ class ProjectService:
     ) -> dict:
         with self.database.transaction(write=True) as repo:
             task = require(repo, "tasks", task_id, project_id)
+            require_legacy_task(repo, task_id)
             row = assign(
                 repo.connection,
                 project_id,
@@ -252,6 +259,7 @@ class ProjectService:
     def delete_task(self, project_id: str, task_id: str) -> None:
         with self.database.transaction(write=True) as repo:
             require(repo, "tasks", task_id, project_id)
+            require_legacy_task(repo, task_id)
             plans = [s for s in repo.list("sprints", project_id) if task_id in s["task_ids"]]
             if any(s["status"] != "planned" for s in plans):
                 raise DomainError("task_in_sprint", "Задача входит в историю начатого спринта.")
@@ -294,6 +302,7 @@ class ProjectService:
     ) -> list[dict]:
         tasks = require_tasks(repo, project_id, data.task_ids)
         for task in tasks:
+            require_legacy_task(repo, task["id"])
             if (
                 task["sprint_id"]
                 and task["sprint_id"] != sprint_id
@@ -458,7 +467,7 @@ class ProjectService:
         with self.database.transaction() as repo:
             project = require(repo, "projects", project_id)
             artifacts = repo.artifacts(project_id)
-            tasks = repo.list("tasks", project_id)
+            tasks = repo.legacy_tasks(project_id)
             sprints = repo.list("sprints", project_id)
             ceremonies = repo.list("ceremonies", project_id)
             active_id = next((s["id"] for s in sprints if s["status"] == "active"), None)

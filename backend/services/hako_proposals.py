@@ -7,11 +7,13 @@ from sqlite3 import Connection, Row
 
 from backend.ai.case_analysis import evidence_key
 from backend.api.case_models import RequirementInput
+from backend.api.plan_models import DraftWrite
 from backend.database.store import encode
 from backend.services.cases import CaseService, _latest, _version
 from backend.services.errors import DomainError, not_found
 from backend.services.hako_jobs import JobService, fresh, iso
 from backend.services.launch import apply_launch
+from backend.services.planning import write_draft
 
 
 class ProposalService:
@@ -42,6 +44,7 @@ class ProposalService:
             ),
             "applied_revision_id": proposal["applied_revision_id"],
             "applied_launch_id": proposal["applied_launch_id"],
+            "applied_plan_id": proposal["applied_plan_id"],
         }
 
     @staticmethod
@@ -99,7 +102,7 @@ class ProposalService:
                 return self._view(conn, replay)
             if row["review_status"] != "pending":
                 raise DomainError("proposal_reviewed", "Предложение уже рассмотрено.")
-            applied, launch_id = None, None
+            applied, launch_id, plan_id = None, None, None
             if action == "accepted":
                 job = self.jobs._get(conn, row["job_id"])
                 if job["operation"] == "case_analysis":
@@ -111,20 +114,50 @@ class ProposalService:
                         raise DomainError(
                             "proposal_stale", "Исходные данные или полномочия изменились."
                         )
-                    launch_id = apply_launch(
-                        conn,
-                        project,
-                        actor,
-                        job["operation"],
-                        json.loads(row["result"]),
-                        body["expected_version"],
-                        body.get("replace_draft", False),
-                    )
+                    result = json.loads(row["result"])
+                    if job["operation"] == "plan_generation":
+                        draft = write_draft(
+                            conn,
+                            project,
+                            actor,
+                            DraftWrite.model_validate(
+                                {
+                                    "expected_version": body["expected_version"],
+                                    "passport_id": json.loads(job["input"])["passport_id"],
+                                    "reason": f"Перенос предложения Hako {proposal}.",
+                                    "plan": result["plan"],
+                                }
+                            ),
+                            source="hako",
+                            replace_draft=body.get("replace_draft", False),
+                        )
+                        plan_id = draft["id"]
+                    else:
+                        launch_id = apply_launch(
+                            conn,
+                            project,
+                            actor,
+                            job["operation"],
+                            result,
+                            body["expected_version"],
+                            body.get("replace_draft", False),
+                        )
             conn.execute(
                 """UPDATE ai_proposals SET review_status=?, review_key=?, review_input=?,
-                   reviewer_id=?, reviewed_at=?, applied_revision_id=?, applied_launch_id=?
+                   reviewer_id=?, reviewed_at=?, applied_revision_id=?,
+                   applied_launch_id=?, applied_plan_id=?
                    WHERE id=?""",
-                (action, key, payload, actor, self.jobs.clock(), applied, launch_id, proposal),
+                (
+                    action,
+                    key,
+                    payload,
+                    actor,
+                    self.jobs.clock(),
+                    applied,
+                    launch_id,
+                    plan_id,
+                    proposal,
+                ),
             )
             return self._view(conn, self._row(conn, project, proposal))
 

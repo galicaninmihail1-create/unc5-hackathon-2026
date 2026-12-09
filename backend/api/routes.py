@@ -42,6 +42,7 @@ from backend.api.models import (
     TaskStatus,
     TaskUpdate,
 )
+from backend.api.planning import router as planning_router
 from backend.services.coach import CoachService
 from backend.services.errors import DomainError
 from backend.services.projects import ProjectService
@@ -304,3 +305,4 @@ router.include_router(lobby_router)
 router.include_router(cases_router)
 router.include_router(hako_router)
 router.include_router(launch_router)
+router.include_router(planning_router)
