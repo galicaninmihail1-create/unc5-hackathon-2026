@@ -3,7 +3,7 @@ import json
 
 import httpx
 import pytest
-from fastapi.testclient import TestClient
+from conftest import authenticated_client
 
 from backend.ai.provider import OpenRouterProvider
 from backend.api.models import CoachAdvice, CoachMode
@@ -30,7 +30,7 @@ def test_ai_context_and_advice_do_not_modify_materials(settings):
             draft={"problem": "Предложение ИИ", "solution": "Тренер"},
         )
     )
-    with TestClient(create_app(settings, provider)) as client:
+    with authenticated_client(create_app(settings, provider)) as client:
         project = client.post("/api/v1/projects", json={"name": "Тренер"}).json()
         url = f"/api/v1/projects/{project['id']}"
         before = client.put(
@@ -96,7 +96,7 @@ def test_unconfigured_ai_preserves_project(client, project):
 )
 def test_invalid_or_fabricated_draft_is_rejected(settings, mode, draft):
     provider = RecordingProvider(CoachAdvice(summary="Совет", draft=draft))
-    with TestClient(create_app(settings, provider)) as client:
+    with authenticated_client(create_app(settings, provider)) as client:
         project = client.post("/api/v1/projects", json={"name": "Test"}).json()
         url = f"/api/v1/projects/{project['id']}"
         response = client.post(url + "/coach", json={"mode": mode, "message": "Проверь"})
@@ -119,7 +119,7 @@ def test_provider_never_creates_confirmed_research(settings):
             },
         )
     )
-    with TestClient(create_app(settings, provider)) as client:
+    with authenticated_client(create_app(settings, provider)) as client:
         project = client.post("/api/v1/projects", json={"name": "Test"}).json()
         url = f"/api/v1/projects/{project['id']}"
         response = client.post(url + "/coach", json={"mode": "research_plan", "message": "План"})

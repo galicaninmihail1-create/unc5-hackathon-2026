@@ -83,15 +83,21 @@ class ProjectService:
     def __init__(self, database: Database) -> None:
         self.database = database
 
-    def create_project(self, data: ProjectCreate) -> dict:
+    def create_project(self, data: ProjectCreate, user_id: str) -> dict:
         project = new_record(data.model_dump(mode="json"))
         validate_team(project)
         with self.database.transaction(write=True) as repo:
-            return repo.save("projects", project)
+            repo.save("projects", project)
+            repo.connection.execute(
+                """INSERT INTO project_memberships (id, project_id, user_id, role)
+                   VALUES (?, ?, ?, 'teamlead')""",
+                (str(uuid4()), project["id"], user_id),
+            )
+            return project
 
-    def list_projects(self, offset: int = 0, limit: int = 100) -> list[dict]:
+    def list_projects(self, user_id: str, offset: int = 0, limit: int = 100) -> list[dict]:
         with self.database.transaction() as repo:
-            return repo.project_page(offset, limit)
+            return repo.project_page(offset, limit, user_id)
 
     def get_project(self, project_id: str) -> dict:
         with self.database.transaction() as repo:

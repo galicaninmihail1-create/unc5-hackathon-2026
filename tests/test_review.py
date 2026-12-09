@@ -1,4 +1,4 @@
-from fastapi.testclient import TestClient
+from conftest import authenticated_client
 
 from backend.api.models import Canvas, CoachAdvice
 from backend.main import create_app
@@ -18,7 +18,7 @@ def test_partial_coach_draft_keeps_fields_and_detects_concurrent_edit(settings):
             return CoachAdvice(summary="Предложение", draft={"solution": "Новая идея"})
 
     app = create_app(settings, Provider())
-    with TestClient(app) as client:
+    with authenticated_client(app) as client:
         project = client.post("/api/v1/projects", json={"name": "Проект"}).json()
         root = f"/api/v1/projects/{project['id']}"
         url = root + "/artifacts/canvas"

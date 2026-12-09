@@ -3,7 +3,7 @@ from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 
 import pytest
-from fastapi.testclient import TestClient
+from conftest import authenticated_client
 
 from backend.database.store import Database
 from backend.main import create_app
@@ -90,8 +90,8 @@ def test_failed_schema_creation_rolls_back_without_touching_existing_data(tmp_pa
 
     db.initialize()
     with db.transaction() as repo:
-        assert repo.connection.execute("PRAGMA user_version").fetchone() == (2,)
-        assert repo.project_page(0, 1) == []
+        assert repo.connection.execute("PRAGMA user_version").fetchone() == (3,)
+        assert repo.project_page(0, 1, "unused") == []
 
 
 def test_v1_reopened_tasks_migrate_on_restart_without_altering_sprint_results(
@@ -122,12 +122,12 @@ def test_v1_reopened_tasks_migrate_on_restart_without_altering_sprint_results(
     old_tasks = {t["id"]: t for t in client.get(root + "/tasks").json()}
 
     for _ in range(2):
-        with TestClient(create_app(settings)) as restarted:
+        with authenticated_client(create_app(settings)) as restarted:
             tasks = {t["id"]: t for t in restarted.get(root + "/tasks").json()}
             assert tasks == old_tasks | {reopened: old_tasks[reopened] | {"sprint_id": None}}
             assert restarted.get(root + "/sprints").json()[0] == closed
             with restarted.app.state.projects.database.transaction() as repo:
-                assert repo.connection.execute("PRAGMA user_version").fetchone() == (2,)
+                assert repo.connection.execute("PRAGMA user_version").fetchone() == (3,)
                 row = repo.connection.execute(
                     "SELECT sprint_id, json_type(data, '$.sprint_id') FROM tasks WHERE id = ?",
                     (reopened,),
@@ -148,8 +148,8 @@ def test_migration_rejects_ambiguous_sprint_links_and_newer_databases(client, pr
     with db.transaction(write=True) as repo:
         assert repo.connection.execute("PRAGMA user_version").fetchone() == (1,)
         assert repo.get("tasks", task["id"])["sprint_id"] == sprint["id"]
-        repo.connection.execute("PRAGMA user_version = 3")
+        repo.connection.execute("PRAGMA user_version = 4")
     with pytest.raises(RuntimeError, match="newer"):
         db.initialize()
     with db.transaction() as repo:
-        assert repo.connection.execute("PRAGMA user_version").fetchone() == (3,)
+        assert repo.connection.execute("PRAGMA user_version").fetchone() == (4,)

@@ -5,6 +5,14 @@ from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Request, Response
 
+from backend.api.auth import (
+    CurrentUser,
+    current_user,
+    project_access,
+    require_csrf,
+    team_chat_access,
+)
+from backend.api.auth import router as auth_router
 from backend.api.models import (
     Artifact,
     ArtifactKind,
@@ -46,6 +54,16 @@ router = APIRouter(
 )
 
 
+projects_router = APIRouter(
+    dependencies=[Depends(current_user), Depends(require_csrf)],
+    responses={
+        401: {"model": ErrorResponse, "description": "Необходим вход"},
+        403: {"model": ErrorResponse, "description": "Недостаточно прав или ошибка CSRF"},
+    },
+)
+project_router = APIRouter(prefix="/projects/{project_id}", dependencies=[Depends(project_access)])
+
+
 def project_service(request: Request) -> ProjectService:
     return request.app.state.projects
 
@@ -77,42 +95,43 @@ def schemas() -> dict:
     }
 
 
-@router.post("/projects", response_model=Project, status_code=201, tags=["projects"])
-def create_project(body: ProjectCreate, service: Projects) -> dict:
-    return service.create_project(body)
+@projects_router.post("/projects", response_model=Project, status_code=201, tags=["projects"])
+def create_project(body: ProjectCreate, service: Projects, user: CurrentUser) -> dict:
+    return service.create_project(body, user.id)
 
 
-@router.get("/projects", response_model=list[Project], tags=["projects"])
+@projects_router.get("/projects", response_model=list[Project], tags=["projects"])
 def list_projects(
     service: Projects,
+    user: CurrentUser,
     offset: Annotated[int, Query(ge=0)] = 0,
     limit: Annotated[int, Query(ge=1, le=100)] = 100,
 ) -> list[dict]:
-    return service.list_projects(offset, limit)
+    return service.list_projects(user.id, offset, limit)
 
 
-@router.get("/projects/{project_id}", response_model=Project, tags=["projects"])
+@project_router.get("", response_model=Project, tags=["projects"])
 def get_project(project_id: str, service: Projects) -> dict:
     return service.get_project(project_id)
 
 
-@router.patch("/projects/{project_id}", response_model=Project, tags=["projects"])
+@project_router.patch("", response_model=Project, tags=["projects"])
 def update_project(project_id: str, body: ProjectUpdate, service: Projects) -> dict:
     return service.update_project(project_id, body)
 
 
-@router.delete("/projects/{project_id}", status_code=204, tags=["projects"])
+@project_router.delete("", status_code=204, tags=["projects"])
 def delete_project(project_id: str, service: Projects) -> Response:
     service.delete_project(project_id)
     return Response(status_code=204)
 
 
-@router.get("/projects/{project_id}/artifacts/{kind}", response_model=Artifact, tags=["artifacts"])
+@project_router.get("/artifacts/{kind}", response_model=Artifact, tags=["artifacts"])
 def get_artifact(project_id: str, kind: ArtifactKind, service: Projects) -> dict:
     return service.get_artifact(project_id, kind)
 
 
-@router.put("/projects/{project_id}/artifacts/{kind}", response_model=Artifact, tags=["artifacts"])
+@project_router.put("/artifacts/{kind}", response_model=Artifact, tags=["artifacts"])
 def save_artifact(
     project_id: str,
     kind: ArtifactKind,
@@ -122,12 +141,12 @@ def save_artifact(
     return service.save_artifact(project_id, kind, body)
 
 
-@router.post("/projects/{project_id}/tasks", response_model=Task, status_code=201, tags=["backlog"])
+@project_router.post("/tasks", response_model=Task, status_code=201, tags=["backlog"])
 def create_task(project_id: str, body: TaskCreate, service: Projects) -> dict:
     return service.create_task(project_id, body)
 
 
-@router.get("/projects/{project_id}/tasks", response_model=list[Task], tags=["backlog"])
+@project_router.get("/tasks", response_model=list[Task], tags=["backlog"])
 def list_tasks(
     project_id: str,
     service: Projects,
@@ -136,19 +155,19 @@ def list_tasks(
     return service.list_tasks(project_id, status)
 
 
-@router.patch("/projects/{project_id}/tasks/{task_id}", response_model=Task, tags=["backlog"])
+@project_router.patch("/tasks/{task_id}", response_model=Task, tags=["backlog"])
 def update_task(project_id: str, task_id: str, body: TaskUpdate, service: Projects) -> dict:
     return service.update_task(project_id, task_id, body)
 
 
-@router.delete("/projects/{project_id}/tasks/{task_id}", status_code=204, tags=["backlog"])
+@project_router.delete("/tasks/{task_id}", status_code=204, tags=["backlog"])
 def delete_task(project_id: str, task_id: str, service: Projects) -> Response:
     service.delete_task(project_id, task_id)
     return Response(status_code=204)
 
 
-@router.post(
-    "/projects/{project_id}/backlog/from-story-map",
+@project_router.post(
+    "/backlog/from-story-map",
     response_model=BacklogGeneration,
     tags=["backlog"],
 )
@@ -156,25 +175,23 @@ def generate_backlog(project_id: str, service: Projects) -> dict:
     return service.generate_backlog(project_id)
 
 
-@router.post(
-    "/projects/{project_id}/sprints", response_model=Sprint, status_code=201, tags=["sprints"]
-)
+@project_router.post("/sprints", response_model=Sprint, status_code=201, tags=["sprints"])
 def create_sprint(project_id: str, body: SprintCreate, service: Projects) -> dict:
     return service.create_sprint(project_id, body)
 
 
-@router.get("/projects/{project_id}/sprints", response_model=list[Sprint], tags=["sprints"])
+@project_router.get("/sprints", response_model=list[Sprint], tags=["sprints"])
 def list_sprints(project_id: str, service: Projects) -> list[dict]:
     return service.list_sprints(project_id)
 
 
-@router.put("/projects/{project_id}/sprints/{sprint_id}", response_model=Sprint, tags=["sprints"])
+@project_router.put("/sprints/{sprint_id}", response_model=Sprint, tags=["sprints"])
 def update_sprint(project_id: str, sprint_id: str, body: SprintCreate, service: Projects) -> dict:
     return service.update_sprint(project_id, sprint_id, body)
 
 
-@router.patch(
-    "/projects/{project_id}/sprints/{sprint_id}/status",
+@project_router.patch(
+    "/sprints/{sprint_id}/status",
     response_model=Sprint,
     tags=["sprints"],
 )
@@ -187,8 +204,8 @@ def transition_sprint(
     return service.transition_sprint(project_id, sprint_id, body.status)
 
 
-@router.post(
-    "/projects/{project_id}/ceremonies/{kind}",
+@project_router.post(
+    "/ceremonies/{kind}",
     response_model=Ceremony,
     status_code=201,
     tags=["ceremonies"],
@@ -202,8 +219,8 @@ def create_ceremony(
     return service.save_ceremony(project_id, kind, body)
 
 
-@router.get(
-    "/projects/{project_id}/ceremonies/{kind}",
+@project_router.get(
+    "/ceremonies/{kind}",
     response_model=list[Ceremony],
     tags=["ceremonies"],
 )
@@ -211,8 +228,8 @@ def list_ceremonies(project_id: str, kind: CeremonyKind, service: Projects) -> l
     return service.list_ceremonies(project_id, kind)
 
 
-@router.put(
-    "/projects/{project_id}/ceremonies/{kind}/{ceremony_id}",
+@project_router.put(
+    "/ceremonies/{kind}/{ceremony_id}",
     response_model=Ceremony,
     tags=["ceremonies"],
 )
@@ -226,13 +243,13 @@ def update_ceremony(
     return service.save_ceremony(project_id, kind, body, ceremony_id)
 
 
-@router.get("/projects/{project_id}/progress", response_model=Progress, tags=["progress"])
+@project_router.get("/progress", response_model=Progress, tags=["progress"])
 def progress(project_id: str, service: Projects) -> dict:
     return service.progress(project_id)
 
 
-@router.post(
-    "/projects/{project_id}/coach",
+@project_router.post(
+    "/coach",
     response_model=CoachReply,
     tags=["coach"],
     responses={
@@ -249,6 +266,16 @@ async def coach(project_id: str, body: CoachRequest, service: Coach) -> dict:
     return await service.advise(project_id, body)
 
 
-@router.get("/projects/{project_id}/coach", response_model=list[CoachReply], tags=["coach"])
+@project_router.get(
+    "/coach",
+    response_model=list[CoachReply],
+    tags=["coach"],
+    dependencies=[Depends(team_chat_access)],
+)
 def coach_history(project_id: str, service: Coach) -> list[dict]:
     return service.history(project_id)
+
+
+projects_router.include_router(project_router)
+router.include_router(projects_router)
+router.include_router(auth_router)

@@ -1,7 +1,7 @@
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
-from fastapi.testclient import TestClient
+from conftest import authenticated_client
 
 from backend.main import create_app
 
@@ -124,7 +124,7 @@ def test_full_manual_workflow_and_restart(client, project, settings):
     assert progress["blockers"] == ["Нет ключа ИИ"]
     assert set(progress["saved_artifacts"]) == set(artifacts)
     # A new app instance uses the same disk database, not process-local state.
-    with TestClient(create_app(settings)) as restarted:
+    with authenticated_client(create_app(settings)) as restarted:
         assert restarted.get(url + "/progress").json() == progress
         assert len(restarted.get(url + "/tasks").json()) == 2
         assert restarted.get(url + "/artifacts/canvas").json()["data"]["solution"] == "ИИ-тренер"
@@ -336,7 +336,7 @@ def test_cors(client, origin, allowed):
         headers={
             "Origin": origin,
             "Access-Control-Request-Method": "POST",
-            "Access-Control-Request-Headers": "Content-Type",
+            "Access-Control-Request-Headers": "Content-Type, X-Hakai-CSRF",
         },
     )
     assert (response.headers.get("access-control-allow-origin") == origin) is allowed

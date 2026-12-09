@@ -18,6 +18,7 @@ from backend.ai.provider import CoachProvider, GigaChatProvider
 from backend.api.routes import router
 from backend.config import Settings
 from backend.database.store import Database
+from backend.services.auth import AuthService
 from backend.services.coach import CoachService
 from backend.services.errors import DomainError
 from backend.services.projects import ProjectService
@@ -27,6 +28,8 @@ logger = logging.getLogger(__name__)
 
 def create_app(settings: Settings | None = None, provider: CoachProvider | None = None) -> FastAPI:
     settings = settings or Settings.from_env()
+    if "*" in settings.cors_origins:
+        raise ValueError("CORS_ORIGINS must contain explicit origins for cookie authentication")
     database = Database(settings.database_path)
     projects = ProjectService(database)
 
@@ -60,15 +63,21 @@ def create_app(settings: Settings | None = None, provider: CoachProvider | None 
     def oauth_redirect() -> HTMLResponse:
         return get_swagger_ui_oauth2_redirect_html()
 
+    app.state.auth = AuthService(database)
+    app.state.trusted_origins = settings.cors_origins
+    app.state.secure_session_cookie = settings.secure_session_cookie
     app.state.projects = projects
     app.state.coach = CoachService(projects, provider or GigaChatProvider(settings))
 
     @app.exception_handler(DomainError)
     async def domain_error(request: Request, exc: DomainError) -> JSONResponse:
+        headers = {"Cache-Control": "no-store"}
+        if exc.status == 429:
+            headers["Retry-After"] = str(exc.retry_after)
         return JSONResponse(
             status_code=exc.status,
             content={"error": {"code": exc.code, "message": exc.message}},
-            headers={"Retry-After": "60"} if exc.status == 429 else None,
+            headers=headers,
         )
 
     @app.exception_handler(HTTPException)
@@ -136,12 +145,13 @@ def create_app(settings: Settings | None = None, provider: CoachProvider | None 
             },
         )
 
-    # Explicit Vite origins; no credential sharing is needed for this local MVP.
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(settings.cors_origins),
+        allow_credentials=True,
+        expose_headers=["Retry-After"],
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
-        allow_headers=["Content-Type"],
+        allow_headers=["Content-Type", "X-Hakai-CSRF"],
     )
     app.include_router(router)
     return app
