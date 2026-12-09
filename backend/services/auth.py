@@ -13,6 +13,7 @@ from uuid import uuid4
 from argon2 import PasswordHasher
 from argon2.exceptions import VerificationError
 
+from backend.database.membership import active_role
 from backend.database.store import Database
 from backend.services.errors import DomainError
 
@@ -152,12 +153,7 @@ class AuthService:
 
     def project_role(self, user_id: str, project_id: str) -> ProjectRole:
         with self.database.transaction() as repo:
-            row = repo.connection.execute(
-                """SELECT role FROM project_memberships WHERE project_id = ? AND user_id = ?
-                   AND EXISTS (SELECT 1 FROM project_memberships
-                               WHERE project_id = ? AND role = 'teamlead')""",
-                (project_id, user_id, project_id),
-            ).fetchone()
-        if row is None:
+            role = active_role(repo.connection, project_id, user_id)
+        if role is None:
             raise DomainError("not_found", "Не удалось найти ресурс «Проект».", 404)
-        return ProjectRole(row[0])
+        return ProjectRole(role)

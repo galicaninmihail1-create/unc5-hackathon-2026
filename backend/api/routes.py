@@ -13,6 +13,7 @@ from backend.api.auth import (
     team_chat_access,
 )
 from backend.api.auth import router as auth_router
+from backend.api.memberships import router as membership_router
 from backend.api.models import (
     Artifact,
     ArtifactKind,
@@ -279,3 +280,4 @@ def coach_history(project_id: str, service: Coach) -> list[dict]:
 projects_router.include_router(project_router)
 router.include_router(projects_router)
 router.include_router(auth_router)
+router.include_router(membership_router)
