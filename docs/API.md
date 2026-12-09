@@ -346,8 +346,73 @@ Unicode-нормализации. При извлечении CRLF и CR зам�
 `missing|draft|approved|needs_review` и `effective_case_version_id`
 действующего утверждения. `ready_for_roles` требует подтверждения состава
 и утверждения требований на текущий читаемый кейс. Это состояние
-доступности следующего шага. `case_analysis_status` остаётся `unavailable`,
-а `ready_for_planning` остаётся `false`.
+доступности следующего шага. `ready_for_planning` остаётся `false`.
+Поле `case_analysis_status` описано ниже.
+
+## Hako. Фоновые задания и предложения по кейсу
+
+Пути относительны к `/api/v1/projects/{project_id}`. Нужны сессия и активное
+членство. Запись разрешена тимлиду и требует `X-Hakai-CSRF: 1`. Ментор может
+читать состояния заданий, участники команды могут просматривать предложения.
+
+| Метод | Путь | Вход | Успех |
+|---|---|---|---|
+| POST | `/case/analysis` | `{case_version_id,force?}` и `Idempotency-Key` | `202 Job` |
+| GET | `/jobs` | `limit`, `offset` | `200 Job[]` |
+| GET | `/jobs/{job_id}` | UUID | `200 Job` |
+| POST | `/jobs/{job_id}/cancel` | Без тела | `200 Job` |
+| GET | `/proposals` | `limit`, `offset` | `200 Proposal[]` |
+| GET | `/proposals/{proposal_id}` | UUID | `200 Proposal` |
+| POST | `/proposals/{proposal_id}/accept` | `{expected_version}` и `Idempotency-Key` | `200 Proposal` |
+| POST | `/proposals/{proposal_id}/reject` | `{reason}` и `Idempotency-Key` | `200 Proposal` |
+
+При сохранении читаемой редакции кейса сервер сам записывает намерение
+анализа. Ручной POST используют для повтора или для кейса, созданного до
+BE-005. Он возвращает существующее активное задание с тем же контекстом.
+Для явного повторного анализа уже обработанного контекста передайте
+`force: true` и новый ключ. При выключенном ИИ намерение сохраняется со
+статусом `failed` и кодом `ai_disabled`; ручной сценарий доступен.
+Полная очередь даёт ручному POST `429 ai_queue_full`. Автоматическое
+намерение сохраняется с этим же кодом в состоянии `failed`.
+
+`Job` содержит `id`, `project_id`, `actor_id`, `case_version_id`,
+`operation`, `state`, `attempts`, `max_attempts`, `input` (версии кейса,
+черновика, утверждения, полномочий, инструкций, схемы и настройка модели),
+`created_at`, `started_at`, `finished_at`, `next_attempt_at`, `error_code`,
+`proposal_id`. Время возвращается в ISO 8601 UTC. Состояния: `queued`,
+`running`, `succeeded`, `failed`, `canceled`, `stale`. Протухший контекст,
+смена прав или исходных данных лишают незавершённое задание возможности
+сохранить результат. Завершившийся позже ответ отменённого задания
+игнорируется. Для обработки подходит polling GET. У списков `limit=30`
+по умолчанию, максимум 50, `offset=0`.
+
+Лобби выдаёт `case_analysis_status`, `case_analysis_job_id` и
+`has_case_proposals`. Кроме состояний очереди, статус может принимать
+`missing`, `not_requested` и `unavailable`. Отсутствие ИИ не препятствует
+ручному подтверждению требований и не меняет правила `ready_for_roles`.
+
+`Proposal` содержит `id`, `project_id`, `job_id`, `type`,
+`validation_status` (`valid|invalid`), `review_status`
+(`pending|accepted|rejected`), `stale`, `result`, `notices`,
+`provenance`, `created_at`, `reviewer_id`, `reviewed_at`,
+`review_reason` и `applied_revision_id`. В `result` есть выделенные из
+кейса цель, аудитория, компетенции, риски, рекомендации и пункты
+для черновика требований. Невалидный ответ даёт `result: null` и коды в
+`notices`. Произвольный ответ и системные инструкции не выдаются.
+
+При принятии передайте текущий `draft_version` как `expected_version`.
+Принимаются только свежие валидные предложения. Сервер повторно сверяет
+цитаты и дополняет черновик новыми пунктами с `review_status: pending`,
+сохраняя существующие пункты и их ID. Если открыт черновик от предыдущего
+кейса, сначала перенесите его вручную. После применения отдельная операция
+`/requirements/approve` по-прежнему требует проверки тимлидом.
+`409 proposal_stale` и `409 version_conflict` означают, что нужно перечитать
+контекст и, если требуется, запустить новый анализ.
+
+Ключ идемпотентности содержит 1–100 ASCII-символов, допустимы буквы,
+цифры и `._:-`. Для запуска повтор возвращает тот же ID задания с текущим
+статусом. Для применения повтор возвращает прежнее решение и ID редакции.
+Другое содержимое с тем же ключом возвращает `409 idempotency_conflict`.
 
 ## Материалы этапов
 

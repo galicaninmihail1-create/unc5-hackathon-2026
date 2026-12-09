@@ -6,6 +6,7 @@ from sqlite3 import Connection, Cursor, Row
 from time import time
 from uuid import uuid4
 
+from backend.database.hako import stale_jobs
 from backend.database.lobby import bump_lobby
 from backend.database.membership import active_role, record_event
 from backend.database.store import Database, Repository
@@ -236,4 +237,5 @@ class MembershipService:
                 source_id=result[0],
                 target_id=member_id,
             )
+            stale_jobs(conn, project, time())
             return target | {"role": "teamlead"}

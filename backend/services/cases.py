@@ -4,16 +4,22 @@ import hashlib
 import json
 from dataclasses import asdict
 from sqlite3 import Connection, Row
+from time import time
+from typing import TYPE_CHECKING
 from unicodedata import category
 from uuid import uuid4
 
 from backend.api.case_models import ApproveRequirements, DraftWrite, ManualCase, RequirementInput
+from backend.database.hako import stale_jobs
 from backend.database.store import Database, encode
 from backend.services import case_documents
 from backend.services.auth import ProjectRole, unauthenticated, user_for_session
 from backend.services.case_sources import validated_evidence
 from backend.services.errors import DomainError, not_found
 from backend.services.projects import now
+
+if TYPE_CHECKING:
+    from backend.services.hako_jobs import JobService
 
 CASE_COLUMNS = "id, project_id, version, author_id, created_at, source_type, filename, sha256"
 REVISION_COLUMNS = (
@@ -108,7 +114,6 @@ def case_lobby_state(conn: Connection, project: str) -> dict:
         "case_version": case[1] if case else None,
         "case_version_id": source,
         "effective_case_version_id": approved[0] if approved else None,
-        "case_analysis_status": "unavailable",
         "has_requirements_draft": bool(draft and (not approved or draft[1] > approved[1])),
         "draft_needs_review": bool(
             draft and not current_draft and (not approved or draft[1] > approved[1])
@@ -170,8 +175,8 @@ def _preserve_mandatory(previous: list[dict], current: list[dict]) -> None:
 
 
 class CaseService:
-    def __init__(self, database: Database) -> None:
-        self.database = database
+    def __init__(self, database: Database, jobs: "JobService") -> None:
+        self.database, self.jobs = database, jobs
 
     def get_case(self, project: str, version_id: str | None = None) -> dict:
         with self.database.transaction() as repo:
@@ -230,6 +235,9 @@ class CaseService:
                     encode(asdict(result)),
                 ),
             )
+            stale_jobs(conn, project, self.jobs.clock())
+            if result.status == "ready":
+                self.jobs.enqueue(conn, project, actor, id_)
             conn.row_factory = Row
             return _case(_current_case(conn, project, id_), details=True)
 
@@ -356,6 +364,7 @@ class CaseService:
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (id_, project, case_id, version, kind, actor, ts, reason, encode(items), key),
         )
+        stale_jobs(conn, project, time())
         return dict(
             id=id_,
             project_id=project,

@@ -1,0 +1,158 @@
+"""Review case-analysis proposals without granting the model write permissions."""
+
+from __future__ import annotations
+
+import json
+from sqlite3 import Connection, Row
+
+from backend.ai.case_analysis import evidence_key
+from backend.api.case_models import RequirementInput
+from backend.database.store import encode
+from backend.services.cases import CaseService, _latest, _version
+from backend.services.errors import DomainError, not_found
+from backend.services.hako_jobs import JobService, fresh, iso
+
+
+class ProposalService:
+    def __init__(self, jobs: JobService) -> None:
+        self.jobs = jobs
+
+    def _view(self, conn: Connection, proposal: Row) -> dict:
+        job = self.jobs._get(conn, proposal["job_id"])
+        return {
+            "id": proposal["id"],
+            "project_id": proposal["project_id"],
+            "job_id": proposal["job_id"],
+            "type": "case_analysis",
+            "validation_status": proposal["validation_status"],
+            "review_status": proposal["review_status"],
+            "stale": proposal["review_status"] == "pending"
+            and not fresh(conn, job, self.jobs.settings),
+            "result": json.loads(proposal["result"]) if proposal["result"] else None,
+            "notices": json.loads(proposal["notices"]),
+            "provenance": json.loads(proposal["provenance"]),
+            "created_at": iso(proposal["created_at"]),
+            "reviewer_id": proposal["reviewer_id"],
+            "reviewed_at": iso(proposal["reviewed_at"]),
+            "review_reason": (
+                json.loads(proposal["review_input"]).get("reason")
+                if proposal["review_input"]
+                else None
+            ),
+            "applied_revision_id": proposal["applied_revision_id"],
+        }
+
+    @staticmethod
+    def _row(conn: Connection, project: str, proposal: str) -> Row:
+        row = conn.execute(
+            "SELECT * FROM ai_proposals WHERE project_id=? AND id=?",
+            (project, proposal),
+        ).fetchone()
+        if row is None:
+            raise not_found("Предложение")
+        return row
+
+    def list(self, project: str, limit: int, offset: int) -> list[dict]:
+        with self.jobs.database.transaction() as repo:
+            conn = repo.connection
+            conn.row_factory = Row
+            return [
+                self._view(conn, row)
+                for row in conn.execute(
+                    "SELECT * FROM ai_proposals WHERE project_id=? "
+                    "ORDER BY rowid DESC LIMIT ? OFFSET ?",
+                    (project, limit, offset),
+                )
+            ]
+
+    def get(self, project: str, proposal: str) -> dict:
+        with self.jobs.database.transaction() as repo:
+            conn = repo.connection
+            conn.row_factory = Row
+            return self._view(conn, self._row(conn, project, proposal))
+
+    def review(
+        self,
+        project: str,
+        proposal: str,
+        actor: str,
+        key: str,
+        action: str,
+        body: dict,
+    ) -> dict:
+        with self.jobs.database.transaction(write=True) as repo:
+            conn = repo.connection
+            conn.row_factory = Row
+            row = self._row(conn, project, proposal)
+            payload = encode({"action": action} | body)
+            replay = conn.execute(
+                "SELECT * FROM ai_proposals WHERE project_id=? AND review_key=?",
+                (project, key),
+            ).fetchone()
+            if replay:
+                if replay["id"] != proposal or replay["review_input"] != payload:
+                    raise DomainError(
+                        "idempotency_conflict", "Ключ уже использован для другого запроса."
+                    )
+                return self._view(conn, replay)
+            if row["review_status"] != "pending":
+                raise DomainError("proposal_reviewed", "Предложение уже рассмотрено.")
+            applied = None
+            if action == "accepted":
+                applied = self._apply(conn, project, actor, row, body["expected_version"])
+            conn.execute(
+                """UPDATE ai_proposals SET review_status=?, review_key=?, review_input=?,
+                   reviewer_id=?, reviewed_at=?, applied_revision_id=? WHERE id=?""",
+                (action, key, payload, actor, self.jobs.clock(), applied, proposal),
+            )
+            return self._view(conn, self._row(conn, project, proposal))
+
+    def _apply(
+        self,
+        conn: Connection,
+        project: str,
+        actor: str,
+        row: Row,
+        expected: int,
+    ) -> str:
+        if row["validation_status"] != "valid":
+            raise DomainError("proposal_invalid", "Предложение не прошло проверку.")
+        job = self.jobs._get(conn, row["job_id"])
+        if not fresh(conn, job, self.jobs.settings):
+            raise DomainError("proposal_stale", "Исходные данные или полномочия изменились.")
+        case_id = job["case_version_id"]
+        case = CaseService._source_case(conn, project, case_id)
+        current = _latest(conn, project, "draft")
+        published = _latest(conn, project, "approved")
+        latest = current["draft_version"] if current else 0
+        _version(expected, latest)
+        if (
+            current
+            and current["case_version_id"] != case_id
+            and (not published or latest > published["draft_version"])
+        ):
+            raise DomainError(
+                "draft_requires_rebase", "Сначала перенесите ручной черновик на текущий кейс."
+            )
+        retained = current["items"] if current and current["case_version_id"] == case_id else []
+        keys = {evidence_key(item) for item in retained}
+        incoming = [
+            RequirementInput.model_validate(item)
+            for item in json.loads(row["result"])["items"]
+            if evidence_key(item) not in keys
+        ]
+        if not incoming:
+            raise DomainError("proposal_empty", "В предложении нет новых пунктов для черновика.")
+        if len(retained) + len(incoming) > 100:
+            raise DomainError("draft_limit", "Превышен лимит пунктов черновика.", 422)
+        merged = retained + CaseService._draft_items(conn, project, actor, case, incoming)
+        return CaseService._insert_revision(
+            conn,
+            project,
+            actor,
+            case_id,
+            latest + 1,
+            "draft",
+            f"Перенос предложения Hako {row['id']}. Пункты требуют проверки.",
+            merged,
+        )["id"]

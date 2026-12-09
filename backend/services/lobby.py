@@ -13,12 +13,14 @@ from backend.api.lobby_models import (
     SkillProfile,
     SkillWrite,
 )
+from backend.config import Settings
 from backend.database.lobby import bump_lobby, lobby_revision
 from backend.database.membership import active_role, record_event
 from backend.database.store import Database, encode
 from backend.services.auth import forbidden
 from backend.services.cases import case_lobby_state
 from backend.services.errors import DomainError, not_found
+from backend.services.hako_jobs import lobby_analysis
 from backend.services.projects import now, require
 
 
@@ -98,7 +100,7 @@ def _composition_conditions(event: EventDetails, roster: list[dict]) -> list[str
     return conditions
 
 
-def _snapshot(conn: Connection, project: dict, role: str) -> dict:
+def _snapshot(conn: Connection, project: dict, role: str, settings: Settings) -> dict:
     project_id = project["id"]
     event = _event(project)
     roster = [
@@ -163,19 +165,22 @@ def _snapshot(conn: Connection, project: dict, role: str) -> dict:
         "composition_conditions": composition,
         "missing_conditions": conditions,
         **case_state,
+        **lobby_analysis(conn, project_id, case_state["case_version_id"], settings),
         "ready_for_roles": ready_for_roles,
         "ready_for_planning": False,
     }
 
 
 class LobbyService:
-    def __init__(self, database: Database) -> None:
-        self.database = database
+    def __init__(self, database: Database, settings: Settings) -> None:
+        self.database, self.settings = database, settings
 
     def snapshot(self, project: str, user: str) -> dict:
         with self.database.transaction() as repo:
             role = _role(repo.connection, project, user)
-            return _snapshot(repo.connection, require(repo, "projects", project), role)
+            return _snapshot(
+                repo.connection, require(repo, "projects", project), role, self.settings
+            )
 
     def update_event(self, project: str, user: str, body: EventWrite) -> dict:
         with self.database.transaction(write=True) as repo:
@@ -199,7 +204,7 @@ class LobbyService:
             conn = repo.connection
             _role(conn, project, user, lead=True)
             data = require(repo, "projects", project)
-            snapshot = _snapshot(conn, data, "teamlead")
+            snapshot = _snapshot(conn, data, "teamlead", self.settings)
             _check_version(body.expected_version, snapshot["lobby_version"])
             if snapshot["confirmation_status"] == "confirmed":
                 if snapshot["confirmation"]["reason"] == body.reason:
@@ -219,7 +224,7 @@ class LobbyService:
                 reason=body.reason,
                 incomplete=bool(snapshot["composition_conditions"]),
             )
-            return _snapshot(conn, data, "teamlead")
+            return _snapshot(conn, data, "teamlead", self.settings)
 
     def my_membership(self, project: str, user: str) -> dict:
         with self.database.transaction() as repo:

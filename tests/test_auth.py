@@ -152,6 +152,8 @@ def test_every_project_route_denies_anonymous_client_and_nonmember(settings):
                 ceremony_id="other",
                 invitation_id="other",
                 version_id="other",
+                job_id="other",
+                proposal_id="other",
                 member_id="other",
                 kind="idea" if "/artifacts/" in path else "daily",
             )
@@ -312,7 +314,7 @@ def test_v2_migration_preserves_data_and_requires_local_assignment(settings):
         assert client.get(ROOT + "/projects/" + project).json()["name"] == "Legacy"
         assert [p["id"] for p in client.get(ROOT + "/projects").json()] == [project]
         with db.transaction() as repo:
-            assert repo.connection.execute("PRAGMA user_version").fetchone() == (6,)
+            assert repo.connection.execute("PRAGMA user_version").fetchone() == (7,)
     db.initialize()
     assert snapshot(db) == old
 

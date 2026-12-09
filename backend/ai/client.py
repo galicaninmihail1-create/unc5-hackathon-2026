@@ -3,14 +3,15 @@ import json
 import logging
 import os
 import re
-from typing import Any, Type, TypeVar, get_args, get_origin
+from typing import Any, TypeVar, get_args, get_origin
 
+import httpx
 from dotenv import load_dotenv
 from gigachat import GigaChat
-import httpx
 from gigachat.models import Chat, Messages, MessagesRole
 from pydantic import BaseModel, ValidationError
 
+from backend.ai.case_analysis import AnalysisReply
 from backend.api.models import CoachAdvice
 
 load_dotenv(override=False)
@@ -31,12 +32,12 @@ class AIClientError(Exception):
 class GigaChatClient:
     """Асинхронный клиент для взаимодействия с GigaChat API."""
 
-    def __init__(self, timeout: float = 45) -> None:
+    def __init__(self, timeout: float = 45, model: str | None = None) -> None:
         self.timeout = timeout
         self.ca_bundle = (os.getenv("GIGACHAT_CA_BUNDLE_FILE") or "").strip()
         self.credentials = (os.getenv("GIGACHAT_CREDENTIALS") or "").strip()
         self.scope = (os.getenv("GIGACHAT_SCOPE") or "GIGACHAT_API_PERS").strip()
-        self.model = (os.getenv("GIGACHAT_MODEL") or "GigaChat-2").strip()
+        self.model = model or (os.getenv("GIGACHAT_MODEL") or "GigaChat-2").strip()
 
         if not self.credentials:
             raise AIClientError("GigaChat не настроен.", 503, "ai_not_configured")
@@ -50,19 +51,20 @@ class GigaChatClient:
             verify_ssl_certs=True,
             ca_bundle_file=self.ca_bundle or None,
             timeout=self.timeout,
+            max_retries=0,
         )
 
     @staticmethod
     def _clean_json_string(raw_text: str) -> str:
         """Очищает ответ модели от markdown-оберток ```json ... ```."""
         cleaned = raw_text.lstrip("\ufeff").strip()
-        fenced = re.fullmatch(r"```(?:json)?\s*(.*?)\s*```", cleaned, flags=re.IGNORECASE | re.DOTALL)
+        fenced = re.fullmatch(
+            r"```(?:json)?\s*(.*?)\s*```", cleaned, flags=re.IGNORECASE | re.DOTALL
+        )
         return fenced.group(1).strip() if fenced else cleaned
 
     @classmethod
-    def _build_simple_schema_hint(
-        cls, schema_cls: Type[BaseModel], indent: int = 0
-    ) -> str:
+    def _build_simple_schema_hint(cls, schema_cls: type[BaseModel], indent: int = 0) -> str:
         """Формирует компактный, но полный пример JSON со всеми вложенными полями."""
         pad = "  " * indent
         inner_pad = "  " * (indent + 1)
@@ -81,13 +83,9 @@ class GigaChatClient:
                 item_type = args[0] if args else Any
                 if isinstance(item_type, type) and issubclass(item_type, BaseModel):
                     nested = cls._build_simple_schema_hint(item_type, indent + 2)
-                    lines.append(
-                        f'{inner_pad}"{name}": [\n{inner_pad}  {nested}\n{inner_pad}],'
-                    )
+                    lines.append(f'{inner_pad}"{name}": [\n{inner_pad}  {nested}\n{inner_pad}],')
                 else:
-                    lines.append(
-                        f'{inner_pad}"{name}": ["строка 1 ({desc})", "строка 2"],'
-                    )
+                    lines.append(f'{inner_pad}"{name}": ["строка 1 ({desc})", "строка 2"],')
             elif annotation is bool:
                 lines.append(f'{inner_pad}"{name}": true,')
             elif annotation is int:
@@ -106,7 +104,27 @@ class GigaChatClient:
         user_prompt: str,
         temperature: float = 0.7,
     ) -> str:
-        """Генерирует обычный текстовый ответ."""
+        try:
+            reply = await self.generate_reply(system_prompt, user_prompt, temperature)
+        except AIClientError as exc:
+            if exc.code == "ai_preflight_timeout":
+                raise AIClientError("ИИ не ответил вовремя.", 504, "ai_timeout") from None
+            if exc.code == "ai_connect_failed":
+                raise AIClientError("ИИ-сервис временно недоступен.") from None
+            raise
+        if reply.invalid:
+            raise AIClientError("Некорректный ответ ИИ.", 502, "ai_invalid_response")
+        return reply.text
+
+    async def generate_reply(
+        self,
+        system_prompt: str,
+        user_prompt: str,
+        temperature: float = 0.3,
+        *,
+        max_chars: int = 100_000,
+    ) -> AnalysisReply:
+        """Return response text and actual SDK usage when present."""
         payload = Chat(
             model=self.model,
             messages=[
@@ -120,24 +138,29 @@ class GigaChatClient:
         try:
             async with asyncio.timeout(self.timeout), self._get_sdk_client() as client:
                 response = await client.achat(payload)
+                usage = getattr(response, "usage", None)
+                counts = []
+                for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
+                    value = getattr(usage, key, None)
+                    counts.append(value if type(value) is int and 0 <= value <= 2**31 - 1 else None)
                 if not response.choices:
-                    raise AIClientError("Некорректный ответ ИИ.", 502, "ai_invalid_response")
-
+                    return AnalysisReply("", *counts, invalid=True)
                 choice = response.choices[0]
                 text = getattr(choice.message, "content", None)
                 reason = getattr(choice.finish_reason, "value", choice.finish_reason)
-                if reason == "length":
-                    raise AIClientError("Ответ ИИ обрезан по лимиту. Уточните или сократите запрос.", 502, "ai_invalid_response")
-                if reason not in (None, "stop"):
-                    logger.warning("GigaChat response rejected: unexpected finish reason")
-                    raise AIClientError("ИИ не завершил текстовый ответ.", 502, "ai_invalid_response")
-                if not isinstance(text, str) or not text.strip() or len(text) > 100000:
-                    logger.warning("GigaChat response rejected: invalid message content")
-                    raise AIClientError("ИИ вернул пустой или недопустимый текст.", 502, "ai_invalid_response")
-
-                return text
+                if reason not in (None, "stop") or (
+                    not isinstance(text, str) or not text.strip() or len(text) > max_chars
+                ):
+                    return AnalysisReply("", *counts, invalid=True)
+                return AnalysisReply(text, *counts)
         except AIClientError:
             raise
+        except (httpx.ConnectTimeout, httpx.PoolTimeout):
+            raise AIClientError("ИИ не ответил вовремя.", 504, "ai_preflight_timeout") from None
+        except httpx.ConnectError:
+            raise AIClientError(
+                "Соединение с ИИ не установлено.", 503, "ai_connect_failed"
+            ) from None
         except (TimeoutError, httpx.TimeoutException):
             raise AIClientError("ИИ не ответил вовремя.", 504, "ai_timeout") from None
         except Exception as exc:
@@ -157,8 +180,17 @@ class GigaChatClient:
         if isinstance(data, str):
             parts.append(data)
         elif isinstance(data, dict):
-            for key in ("summary", "recommendations", "questions", "warnings",
-                        "coach_explanation", "clarifying_questions", "answer", "text", "advice"):
+            for key in (
+                "summary",
+                "recommendations",
+                "questions",
+                "warnings",
+                "coach_explanation",
+                "clarifying_questions",
+                "answer",
+                "text",
+                "advice",
+            ):
                 value = data.get(key)
                 if isinstance(value, str):
                     parts.append(value)
@@ -167,19 +199,21 @@ class GigaChatClient:
         summary = "\n\n".join(part.strip() for part in parts if part.strip())
         if not any(char.isalpha() for char in summary[:10000]):
             return None
-        return CoachAdvice.model_validate({
-            "summary": summary[:10000],
-            "recommendations": [],
-            "questions": [],
-            "warnings": [],
-            "draft": None,
-        })
+        return CoachAdvice.model_validate(
+            {
+                "summary": summary[:10000],
+                "recommendations": [],
+                "questions": [],
+                "warnings": [],
+                "draft": None,
+            }
+        )
 
     async def generate_structured(
         self,
         system_prompt: str,
         user_prompt: str,
-        response_schema: Type[T],
+        response_schema: type[T],
         temperature: float = 0.3,
     ) -> T:
         """
@@ -205,19 +239,32 @@ class GigaChatClient:
         except json.JSONDecodeError as exc:
             logger.warning("GigaChat invalid JSON: line=%d column=%d", exc.lineno, exc.colno)
             # Do not reinterpret broken JSON or incomplete code as advice.
-            if response_schema is CoachAdvice and not cleaned_json.startswith(("{", "[", '"', "\x60")):
+            if response_schema is CoachAdvice and not cleaned_json.startswith(
+                ("{", "[", '"', "\x60")
+            ):
                 fallback = self._coach_text_fallback(cleaned_json)
                 if fallback is not None:
                     logger.info("GigaChat using text-only advice")
                     return response_schema.model_validate(fallback.model_dump())
-            raise AIClientError("ИИ вернул некорректный JSON. Повторите запрос.", 502, "ai_invalid_response") from None
+            raise AIClientError(
+                "ИИ вернул некорректный JSON. Повторите запрос.", 502, "ai_invalid_response"
+            ) from None
 
         try:
             return response_schema.model_validate(data)
         except ValidationError as exc:
             # Never log field values, unknown field names, messages or input.
-            known_types = {"missing", "extra_forbidden", "string_type", "string_too_long",
-                           "string_too_short", "list_type", "dict_type", "model_type", "too_long"}
+            known_types = {
+                "missing",
+                "extra_forbidden",
+                "string_type",
+                "string_too_long",
+                "string_too_short",
+                "list_type",
+                "dict_type",
+                "model_type",
+                "too_long",
+            }
             counts: dict[str, int] = {}
             for error in exc.errors(include_input=False, include_context=False, include_url=False):
                 kind = error["type"] if error["type"] in known_types else "other"
@@ -228,4 +275,8 @@ class GigaChatClient:
                 if fallback is not None:
                     logger.info("GigaChat using text-only advice; draft discarded")
                     return response_schema.model_validate(fallback.model_dump())
-            raise AIClientError("Ответ ИИ не соответствует формату рекомендаций. Повторите запрос.", 502, "ai_invalid_response") from None
+            raise AIClientError(
+                "Ответ ИИ не соответствует формату рекомендаций. Повторите запрос.",
+                502,
+                "ai_invalid_response",
+            ) from None

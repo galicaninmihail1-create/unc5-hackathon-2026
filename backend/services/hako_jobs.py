@@ -1,0 +1,463 @@
+"""Transactional SQLite queue and request accounting for Hako."""
+
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Callable
+from datetime import UTC, datetime
+from sqlite3 import Connection, Row
+from time import time
+from uuid import uuid4
+
+from backend.ai.case_analysis import AnalysisReply, make_context
+from backend.config import Settings
+from backend.database.hako import context_versions
+from backend.database.membership import active_role
+from backend.database.store import Database, encode
+from backend.services.cases import _case, _current_case
+from backend.services.errors import DomainError, not_found
+
+ACTIVE = ("queued", "running")
+RETRYABLE = {"ai_rate_limited", "ai_connect_failed", "ai_preflight_timeout"}
+SAFE_ERRORS = RETRYABLE | {
+    "ai_timeout",
+    "ai_unavailable",
+    "ai_not_configured",
+    "ai_context_too_large",
+    "ai_response_invalid",
+    "ai_budget_exhausted",
+    "ai_disabled",
+}
+
+
+def iso(value: float | None) -> str | None:
+    return datetime.fromtimestamp(value, tz=UTC).isoformat() if value is not None else None
+
+
+def fresh(conn: Connection, job: Row, settings: Settings) -> bool:
+    current = context_versions(conn, job["project_id"])
+    return (
+        current is not None
+        and current | {"model": settings.hako_model} == json.loads(job["input"])
+        and active_role(conn, job["project_id"], job["actor_id"]) == "teamlead"
+    )
+
+
+def job_view(conn: Connection, row: Row, settings: Settings) -> dict:
+    public = {
+        key: row[key]
+        for key in (
+            "id",
+            "project_id",
+            "actor_id",
+            "case_version_id",
+            "operation",
+            "state",
+            "attempts",
+            "max_attempts",
+            "error_code",
+        )
+    }
+    for key in ("created_at", "started_at", "finished_at", "next_attempt_at"):
+        public[key] = (
+            iso(row[key]) if key != "next_attempt_at" or row["state"] == "queued" else None
+        )
+    public["input"] = json.loads(row["input"])
+    proposal = conn.execute(
+        "SELECT id, review_status FROM ai_proposals WHERE job_id=?", (row["id"],)
+    ).fetchone()
+    public["proposal_id"] = proposal[0] if proposal else None
+    if (
+        row["state"] in (*ACTIVE, "succeeded")
+        and (proposal is None or proposal[1] == "pending")
+        and not fresh(conn, row, settings)
+    ):
+        public.update(state="stale", error_code="context_changed", next_attempt_at=None)
+    return public
+
+
+def lobby_analysis(conn: Connection, project: str, case_id: str | None, settings: Settings) -> dict:
+    conn.row_factory = Row
+    job = conn.execute(
+        """SELECT * FROM ai_jobs WHERE project_id=? AND case_version_id=?
+           ORDER BY rowid DESC LIMIT 1""",
+        (project, case_id),
+    ).fetchone()
+    if not case_id:
+        status = "missing"
+    elif job:
+        status = job_view(conn, job, settings)["state"]
+        if status in ACTIVE and not settings.case_ai_available():
+            status = "unavailable"
+        elif status == "failed" and job["error_code"] in {
+            "ai_disabled",
+            "ai_not_configured",
+            "ai_unavailable",
+        }:
+            status = "unavailable"
+    else:
+        status = "not_requested" if settings.case_ai_available() else "unavailable"
+    versions = context_versions(conn, project)
+    payload = encode(versions | {"model": settings.hako_model}) if versions else None
+    proposal = conn.execute(
+        """SELECT 1 FROM ai_proposals p JOIN ai_jobs j ON j.id=p.job_id
+           JOIN project_memberships m ON m.project_id=j.project_id AND m.user_id=j.actor_id
+           WHERE p.project_id=? AND j.input=? AND p.validation_status='valid'
+           AND p.review_status='pending' AND m.state='active' AND m.role='teamlead' LIMIT 1""",
+        (project, payload),
+    ).fetchone()
+    return {
+        "case_analysis_status": status,
+        "case_analysis_job_id": job["id"] if job else None,
+        "has_case_proposals": proposal is not None,
+    }
+
+
+class JobService:
+    def __init__(
+        self,
+        database: Database,
+        settings: Settings,
+        clock: Callable[[], float] = time,
+    ) -> None:
+        self.database, self.settings, self.clock = database, settings, clock
+        self.timeout = min(settings.ai_timeout_seconds, 120)
+        self.lease_seconds = 2 * self.timeout + 30
+
+    def enqueue(
+        self,
+        conn: Connection,
+        project: str,
+        actor: str,
+        case_id: str,
+        *,
+        key: str | None = None,
+        force: bool = False,
+    ) -> dict:
+        conn.row_factory = Row
+        if key:
+            replay = conn.execute(
+                """SELECT j.*, r.request_force FROM ai_job_requests r
+                   JOIN ai_jobs j ON j.id=r.job_id
+                   WHERE r.project_id=? AND r.key=?""",
+                (project, key),
+            ).fetchone()
+            if replay:
+                same = (
+                    replay["case_version_id"] == case_id and bool(replay["request_force"]) == force
+                )
+                if not same:
+                    raise DomainError(
+                        "idempotency_conflict", "Ключ уже использован для другого запроса."
+                    )
+                return job_view(conn, replay, self.settings)
+        versions = context_versions(conn, project)
+        if not versions or versions["case_version_id"] != case_id:
+            raise DomainError("stale_case_version", "Выберите текущую редакцию кейса.")
+        if versions["extraction_status"] != "ready":
+            raise DomainError("case_text_unavailable", "Добавьте читаемый текст кейса.")
+        payload = encode(versions | {"model": self.settings.hako_model})
+        fingerprint = hashlib.sha256(payload.encode()).hexdigest()
+        now = self.clock()
+        conn.execute(
+            """UPDATE ai_jobs SET state='stale', error_code='authority_changed', finished_at=?,
+               attempt_token=NULL, lease_until=NULL
+               WHERE project_id=? AND actor_id<>? AND state IN ('queued','running')""",
+            (now, project, actor),
+        )
+        existing = conn.execute(
+            """SELECT * FROM ai_jobs WHERE project_id=? AND fingerprint=? AND
+               (state IN ('queued','running') OR (state='succeeded' AND actor_id=? AND ?=0))
+               ORDER BY rowid DESC LIMIT 1""",
+            (project, fingerprint, actor, force),
+        ).fetchone()
+        if existing:
+            if key:
+                self._bind_key(conn, project, key, case_id, force, existing["id"])
+            return job_view(conn, existing, self.settings)
+        state, error = "queued", None
+        if not self.settings.case_ai_available():
+            state, error = "failed", "ai_disabled"
+        elif (
+            conn.execute(
+                "SELECT count(*) FROM ai_jobs WHERE state IN ('queued','running')"
+            ).fetchone()[0]
+            >= self.settings.hako_queue_limit
+        ):
+            if key:
+                raise DomainError("ai_queue_full", "Очередь анализа заполнена.", 429)
+            state, error = "failed", "ai_queue_full"
+        id_ = str(uuid4())
+        conn.execute(
+            """INSERT INTO ai_jobs(id, project_id, actor_id, case_version_id, operation, state,
+                   input, fingerprint, max_attempts, created_at, next_attempt_at,
+                   finished_at, error_code)
+               VALUES (?, ?, ?, ?, 'case_analysis', ?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                id_,
+                project,
+                actor,
+                case_id,
+                state,
+                payload,
+                fingerprint,
+                self.settings.hako_max_attempts,
+                now,
+                now,
+                now if error else None,
+                error,
+            ),
+        )
+        if key:
+            self._bind_key(conn, project, key, case_id, force, id_)
+        return job_view(conn, self._get(conn, id_), self.settings)
+
+    @staticmethod
+    def _bind_key(
+        conn: Connection,
+        project: str,
+        key: str,
+        case_id: str,
+        force: bool,
+        job: str,
+    ) -> None:
+        conn.execute(
+            "INSERT INTO ai_job_requests VALUES (?, ?, ?, ?, ?)",
+            (project, key, case_id, force, job),
+        )
+
+    @staticmethod
+    def _get(conn: Connection, job: str, project: str | None = None) -> Row | None:
+        return conn.execute(
+            "SELECT * FROM ai_jobs WHERE id=? AND (? IS NULL OR project_id=?)",
+            (job, project, project),
+        ).fetchone()
+
+    def request(self, project: str, actor: str, case_id: str, key: str, force: bool) -> dict:
+        with self.database.transaction(write=True) as repo:
+            return self.enqueue(repo.connection, project, actor, case_id, key=key, force=force)
+
+    def list(self, project: str, limit: int, offset: int) -> list[dict]:
+        with self.database.transaction() as repo:
+            conn = repo.connection
+            conn.row_factory = Row
+            return [
+                job_view(conn, row, self.settings)
+                for row in conn.execute(
+                    "SELECT * FROM ai_jobs WHERE project_id=? ORDER BY rowid DESC LIMIT ? OFFSET ?",
+                    (project, limit, offset),
+                )
+            ]
+
+    def get(self, project: str, job: str) -> dict:
+        with self.database.transaction() as repo:
+            conn = repo.connection
+            conn.row_factory = Row
+            row = self._get(conn, job, project)
+            if row is None:
+                raise not_found("Задание")
+            return job_view(conn, row, self.settings)
+
+    def cancel(self, project: str, job: str) -> dict:
+        with self.database.transaction(write=True) as repo:
+            conn = repo.connection
+            conn.row_factory = Row
+            row = self._get(conn, job, project)
+            if row is None:
+                raise not_found("Задание")
+            if row["state"] in ACTIVE:
+                self._end(conn, job, "canceled", None, self.clock())
+            elif row["state"] != "canceled":
+                raise DomainError("job_not_active", "Задание уже завершено.")
+            return job_view(conn, self._get(conn, job), self.settings)
+
+    @staticmethod
+    def _end(conn: Connection, job: str, state: str, error: str | None, now: float) -> None:
+        conn.execute(
+            """UPDATE ai_jobs SET state=?, error_code=?, finished_at=?,
+               lease_until=NULL, attempt_token=NULL WHERE id=?""",
+            (state, error, now, job),
+        )
+
+    def _recover(self, conn: Connection, now: float) -> None:
+        for j in conn.execute(
+            "SELECT * FROM ai_jobs WHERE state='running' AND lease_until<=?",
+            (now,),
+        ).fetchall():
+            attempted = conn.execute(
+                "SELECT 1 FROM ai_usage WHERE job_id=? AND attempt_token=? LIMIT 1",
+                (j["id"], j["attempt_token"]),
+            ).fetchone()
+            if not fresh(conn, j, self.settings):
+                self._end(conn, j["id"], "stale", "context_changed", now)
+            elif attempted or j["attempts"] >= j["max_attempts"]:
+                code = "lease_interrupted_unknown" if attempted else "attempts_exhausted"
+                self._end(conn, j["id"], "failed", code, now)
+            else:
+                self._retry(conn, j, "lease_expired", now)
+
+    @staticmethod
+    def _retry(conn: Connection, job: Row, error: str, now: float) -> None:
+        delay = 2 ** job["attempts"]
+        conn.execute(
+            """UPDATE ai_jobs SET state='queued', next_attempt_at=?, error_code=?,
+               lease_until=NULL, attempt_token=NULL WHERE id=?""",
+            (now + delay, error, job["id"]),
+        )
+
+    def claim(self) -> tuple[str, str] | None:
+        with self.database.transaction(write=True) as repo:
+            conn = repo.connection
+            conn.row_factory = Row
+            now = self.clock()
+            self._recover(conn, now)
+            if not self.settings.case_ai_available():
+                return None
+            busy = conn.execute(
+                """SELECT (SELECT count(*) FROM ai_jobs WHERE state='running') +
+                   (SELECT count(*) FROM ai_usage u LEFT JOIN ai_jobs j
+                    ON j.id=u.job_id AND j.state='running' AND j.attempt_token=u.attempt_token
+                    WHERE j.id IS NULL AND u.completed_at IS NULL AND u.reserved_at>?)""",
+                (now - self.timeout - 5,),
+            ).fetchone()[0]
+            if busy >= self.settings.hako_concurrency:
+                return None
+            candidates = conn.execute(
+                """SELECT * FROM ai_jobs WHERE state='queued' AND next_attempt_at<=?
+                   ORDER BY next_attempt_at, rowid LIMIT 20""",
+                (now,),
+            ).fetchall()
+            for row in candidates:
+                if not fresh(conn, row, self.settings):
+                    self._end(conn, row["id"], "stale", "context_changed", now)
+                    continue
+                token = str(uuid4())
+                conn.execute(
+                    """UPDATE ai_jobs SET state='running', attempts=attempts+1,
+                       started_at=coalesce(started_at,?), lease_until=?, attempt_token=?,
+                       error_code=NULL
+                       WHERE id=?""",
+                    (now, now + self.lease_seconds, token, row["id"]),
+                )
+                return row["id"], token
+            return None
+
+    def _live(self, conn: Connection, job: str, token: str, now: float) -> Row | None:
+        row = self._get(conn, job)
+        if (
+            row is None
+            or row["state"] != "running"
+            or row["attempt_token"] != token
+            or (row["lease_until"] <= now)
+        ):
+            return None
+        if not fresh(conn, row, self.settings):
+            self._end(conn, job, "stale", "context_changed", now)
+            return None
+        return row
+
+    def context(self, job: str, token: str) -> tuple[str, dict] | None:
+        with self.database.transaction() as repo:
+            conn = repo.connection
+            conn.row_factory = Row
+            row = self._get(conn, job)
+            if not row or row["attempt_token"] != token:
+                return None
+            source = _current_case(conn, row["project_id"], row["case_version_id"])
+            if source is None:
+                return None
+            case = _case(source, details=True)
+            return make_context(row["project_id"], json.loads(row["input"]), case), case
+
+    def reserve(self, job: str, token: str, repair: bool) -> str | None:
+        with self.database.transaction(write=True) as repo:
+            conn = repo.connection
+            conn.row_factory = Row
+            now = self.clock()
+            row = self._live(conn, job, token, now)
+            if row is None:
+                return None
+            if not self.settings.case_ai_available():
+                self._end(conn, job, "failed", "ai_disabled", now)
+                return None
+            if repair and row["repair_used"]:
+                return None
+            used = conn.execute(
+                "SELECT count(*) FROM ai_usage WHERE reserved_at>=?",
+                (int(now) // 86400 * 86400,),
+            ).fetchone()[0]
+            if used >= self.settings.hako_daily_requests:
+                self._end(conn, job, "failed", "ai_budget_exhausted", now)
+                if repair:
+                    self._proposal(conn, row, None, ["ai_budget_exhausted"], now)
+                return None
+            call_id = str(uuid4())
+            conn.execute(
+                """INSERT INTO ai_usage (id, job_id, attempt_token, purpose, reserved_at)
+                   VALUES (?, ?, ?, ?, ?)""",
+                (call_id, job, token, "repair" if repair else "generate", now),
+            )
+            if repair:
+                conn.execute("UPDATE ai_jobs SET repair_used=1 WHERE id=?", (job,))
+            return call_id
+
+    def usage(self, call_id: str, reply: AnalysisReply | None, outcome: str) -> None:
+        counts = (
+            (reply.prompt_tokens, reply.completion_tokens, reply.total_tokens)
+            if reply
+            else (None, None, None)
+        )
+        with self.database.transaction(write=True) as repo:
+            repo.connection.execute(
+                """UPDATE ai_usage SET completed_at=?, outcome=?, prompt_tokens=?,
+                   completion_tokens=?, total_tokens=? WHERE id=? AND completed_at IS NULL""",
+                (self.clock(), outcome, *counts, call_id),
+            )
+
+    @staticmethod
+    def _proposal(
+        conn: Connection, row: Row, result: dict | None, notes: list[str], now: float
+    ) -> None:
+        conn.execute(
+            """INSERT INTO ai_proposals (id, project_id, job_id, validation_status, result,
+                   notices, provenance, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                str(uuid4()),
+                row["project_id"],
+                row["id"],
+                "valid" if result is not None else "invalid",
+                encode(result) if result is not None else None,
+                encode(notes),
+                encode({"provider": "gigachat", "versions": json.loads(row["input"])}),
+                now,
+            ),
+        )
+
+    def complete(
+        self,
+        job: str,
+        token: str,
+        *,
+        error: str | None = None,
+        result: dict | None = None,
+        notes: list[str] | None = None,
+        retry: bool = False,
+    ) -> bool:
+        with self.database.transaction(write=True) as repo:
+            conn = repo.connection
+            conn.row_factory = Row
+            now = self.clock()
+            row = self._live(conn, job, token, now)
+            if row is None:
+                return False
+            if retry and error in RETRYABLE and row["attempts"] < row["max_attempts"]:
+                self._retry(conn, row, error, now)
+            elif error:
+                if notes:
+                    self._proposal(conn, row, None, notes, now)
+                self._end(conn, job, "failed", error, now)
+            else:
+                self._proposal(conn, row, result, notes or [], now)
+                self._end(conn, job, "succeeded", None, now)
+            return True

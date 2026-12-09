@@ -19,6 +19,17 @@ ROOT = Path(__file__).resolve().parent.parent
 logger = logging.getLogger(__name__)
 
 
+def _integer(name: str, default: int, lower: int, upper: int) -> int:
+    try:
+        value = int(os.getenv(name, str(default)))
+        if lower <= value <= upper:
+            return value
+    except ValueError:
+        pass
+    logger.warning("Invalid %s, using %s", name, default)
+    return default
+
+
 @dataclass(frozen=True)
 class Settings:
     database_path: str = str(ROOT / "backend/database/unc5.sqlite3")
@@ -28,6 +39,16 @@ class Settings:
     openrouter_model: str = ""
     ai_timeout_seconds: float = 45
     gigachat_free_quota_confirmed: bool = False
+    ai_disabled: bool = False
+    hako_enabled: bool = False
+    hako_model: str = "GigaChat-2"
+    hako_daily_requests: int = 20
+    hako_queue_limit: int = 50
+    hako_concurrency: int = 1
+    hako_max_attempts: int = 3
+
+    def case_ai_available(self) -> bool:
+        return self.hako_enabled and not self.ai_disabled and self.gigachat_free_quota_confirmed
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -55,6 +76,13 @@ class Settings:
             openrouter_api_key=os.getenv("OPENROUTER_API_KEY", "").strip(),
             openrouter_model=os.getenv("OPENROUTER_MODEL", "").strip(),
             ai_timeout_seconds=timeout,
+            ai_disabled=os.getenv("AI_DISABLED", "false").strip().lower() == "true",
+            hako_enabled=os.getenv("HAKO_ENABLED", "false").strip().lower() == "true",
+            hako_model=(os.getenv("GIGACHAT_MODEL") or cls.hako_model).strip() or cls.hako_model,
+            hako_daily_requests=_integer("HAKO_DAILY_REQUESTS", 20, 0, 100000),
+            hako_queue_limit=_integer("HAKO_QUEUE_LIMIT", 50, 1, 1000),
+            hako_concurrency=_integer("HAKO_CONCURRENCY", 1, 1, 8),
+            hako_max_attempts=_integer("HAKO_MAX_ATTEMPTS", 3, 1, 3),
             gigachat_free_quota_confirmed=(
                 os.getenv("GIGACHAT_FREE_QUOTA_CONFIRMED", "false").strip().lower() == "true"
             ),
