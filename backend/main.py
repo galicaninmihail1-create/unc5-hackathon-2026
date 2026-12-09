@@ -22,6 +22,8 @@ from backend.services.auth import AuthService
 from backend.services.cases import CaseService
 from backend.services.coach import CoachService
 from backend.services.errors import DomainError
+from backend.services.hako_jobs import JobService
+from backend.services.hako_proposals import ProposalService
 from backend.services.lobby import LobbyService
 from backend.services.memberships import MembershipService
 from backend.services.projects import ProjectService
@@ -71,9 +73,13 @@ def create_app(settings: Settings | None = None, provider: CoachProvider | None 
     app.state.secure_session_cookie = settings.secure_session_cookie
     app.state.projects = projects
     app.state.memberships = MembershipService(database)
-    app.state.lobby = LobbyService(database)
-    app.state.cases = CaseService(database)
-    app.state.coach = CoachService(projects, provider or GigaChatProvider(settings))
+    app.state.hako_jobs = JobService(database, settings)
+    app.state.hako_proposals = ProposalService(app.state.hako_jobs)
+    app.state.lobby = LobbyService(database, settings)
+    app.state.cases = CaseService(database, app.state.hako_jobs)
+    app.state.coach = CoachService(
+        projects, provider if provider and not settings.ai_disabled else GigaChatProvider(settings)
+    )
 
     @app.exception_handler(DomainError)
     async def domain_error(request: Request, exc: DomainError) -> JSONResponse:

@@ -72,7 +72,19 @@ class LobbySnapshot(LobbyModel):
     case_version: int | None
     case_version_id: str | None
     effective_case_version_id: str | None
-    case_analysis_status: Literal["unavailable"]
+    case_analysis_status: Literal[
+        "missing",
+        "unavailable",
+        "not_requested",
+        "queued",
+        "running",
+        "succeeded",
+        "failed",
+        "canceled",
+        "stale",
+    ]
+    case_analysis_job_id: str | None
+    has_case_proposals: bool
     requirements_status: Literal["missing", "draft", "approved", "needs_review"]
     has_requirements_draft: bool
     has_approved_requirements: bool
