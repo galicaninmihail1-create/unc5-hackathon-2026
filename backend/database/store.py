@@ -10,6 +10,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
+from backend.database.cases import CASE_SCHEMA
 from backend.database.identity import IDENTITY_SCHEMA
 from backend.database.lobby import LOBBY_SCHEMA
 from backend.database.membership import MEMBERSHIP_SCHEMA, active_role
@@ -18,7 +19,7 @@ from backend.services.errors import DomainError, not_found
 project_scope: ContextVar[tuple[str, str, str] | None] = ContextVar("project_scope", default=None)
 
 TABLES = frozenset({"projects", "tasks", "sprints", "ceremonies", "coach_replies"})
-SCHEMA_VERSION = 5
+SCHEMA_VERSION = 6
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS projects (
@@ -285,6 +286,9 @@ class Database:
                     connection.execute(statement)
             if version < 5:
                 for statement in LOBBY_SCHEMA:
+                    connection.execute(statement)
+            if version < 6:
+                for statement in CASE_SCHEMA:
                     connection.execute(statement)
             if version != SCHEMA_VERSION:
                 connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")

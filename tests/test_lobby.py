@@ -198,8 +198,9 @@ def test_confirmation_and_pending_isolation(settings):
         assert done["confirmation_status"] == "confirmed"
         assert done["confirmation"]["author_id"] == owner["id"]
         assert done["confirmation"]["incomplete"] is False
-        assert done["case_status"] == done["case_analysis_status"] == "unavailable"
-        assert done["requirements_status"] == "unavailable"
+        assert done["case_status"] == "missing"
+        assert done["case_analysis_status"] == "unavailable"
+        assert done["requirements_status"] == "missing"
         assert done["ready_for_planning"] is False
         request = accept(member, invite(lead, path)).json()
         own = member.get(path + "/membership/me").json()
@@ -335,6 +336,6 @@ def test_v5_migration_preserves_legacy_json_and_rolls_back(settings, monkeypatch
     db.initialize()
     with db.transaction() as repo:
         conn = repo.connection
-        assert conn.execute("PRAGMA user_version").fetchone() == (5,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (6,)
         assert conn.execute("SELECT data FROM projects").fetchone() == (old,)
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []

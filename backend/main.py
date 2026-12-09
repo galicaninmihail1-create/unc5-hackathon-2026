@@ -19,6 +19,7 @@ from backend.api.routes import router
 from backend.config import Settings
 from backend.database.store import Database
 from backend.services.auth import AuthService
+from backend.services.cases import CaseService
 from backend.services.coach import CoachService
 from backend.services.errors import DomainError
 from backend.services.lobby import LobbyService
@@ -71,6 +72,7 @@ def create_app(settings: Settings | None = None, provider: CoachProvider | None 
     app.state.projects = projects
     app.state.memberships = MembershipService(database)
     app.state.lobby = LobbyService(database)
+    app.state.cases = CaseService(database)
     app.state.coach = CoachService(projects, provider or GigaChatProvider(settings))
 
     @app.exception_handler(DomainError)
@@ -155,7 +157,7 @@ def create_app(settings: Settings | None = None, provider: CoachProvider | None 
         allow_credentials=True,
         expose_headers=["Retry-After"],
         allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
-        allow_headers=["Content-Type", "X-Hakai-CSRF"],
+        allow_headers=["Content-Type", "X-Hakai-CSRF", "Idempotency-Key"],
     )
     app.include_router(router)
     return app

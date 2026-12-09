@@ -68,9 +68,17 @@ class LobbySnapshot(LobbyModel):
     missing_event_fields: list[str]
     composition_conditions: list[str]
     missing_conditions: list[str]
-    case_status: Literal["unavailable"]
+    case_status: Literal["missing", "ready", "failed"]
+    case_version: int | None
+    case_version_id: str | None
+    effective_case_version_id: str | None
     case_analysis_status: Literal["unavailable"]
-    requirements_status: Literal["unavailable"]
+    requirements_status: Literal["missing", "draft", "approved", "needs_review"]
+    has_requirements_draft: bool
+    has_approved_requirements: bool
+    requirements_needs_review: bool
+    draft_needs_review: bool
+    ready_for_roles: bool
     ready_for_planning: Literal[False]
 
 

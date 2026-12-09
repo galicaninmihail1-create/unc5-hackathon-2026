@@ -53,6 +53,20 @@ def forbidden() -> DomainError:
     return DomainError("forbidden", "Недостаточно прав для этой операции.", 403)
 
 
+def user_for_session(conn: Connection, token: str | None) -> User:
+    if not token or not TOKEN_FORMAT.fullmatch(token):
+        raise unauthenticated()
+    row = conn.execute(
+        """SELECT u.id, u.username, u.display_name
+           FROM sessions s JOIN users u ON u.id = s.user_id
+           WHERE s.token_hash = ? AND s.expires_at > ?""",
+        (_digest(token), int(time())),
+    ).fetchone()
+    if row is None:
+        raise unauthenticated()
+    return User(*row)
+
+
 class AuthService:
     def __init__(self, database: Database) -> None:
         self.database = database
@@ -131,18 +145,8 @@ class AuthService:
             return self._new_session(repo.connection, User(*row[:3]), previous)
 
     def current_user(self, token: str | None) -> User:
-        if not token or not TOKEN_FORMAT.fullmatch(token):
-            raise unauthenticated()
         with self.database.transaction() as repo:
-            row = repo.connection.execute(
-                """SELECT u.id, u.username, u.display_name
-                   FROM sessions s JOIN users u ON u.id = s.user_id
-                   WHERE s.token_hash = ? AND s.expires_at > ?""",
-                (_digest(token), int(time())),
-            ).fetchone()
-        if row is None:
-            raise unauthenticated()
-        return User(*row)
+            return user_for_session(repo.connection, token)
 
     def logout(self, token: str | None) -> None:
         if token and TOKEN_FORMAT.fullmatch(token):

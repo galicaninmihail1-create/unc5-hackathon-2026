@@ -17,6 +17,7 @@ from backend.database.lobby import bump_lobby, lobby_revision
 from backend.database.membership import active_role, record_event
 from backend.database.store import Database, encode
 from backend.services.auth import forbidden
+from backend.services.cases import case_lobby_state
 from backend.services.errors import DomainError, not_found
 from backend.services.projects import now, require
 
@@ -134,8 +135,19 @@ def _snapshot(conn: Connection, project: dict, role: str) -> dict:
     if status != "confirmed":
         conditions.extend(composition)
         conditions.append("team_confirmation_required")
-    conditions.extend(
-        ("case_not_available", "case_analysis_not_available", "requirements_not_available")
+    case_state = case_lobby_state(conn, project_id)
+    if case_state["case_status"] == "missing":
+        conditions.append("case_missing")
+    elif case_state["case_status"] == "failed":
+        conditions.append("case_extraction_failed")
+    if case_state["requirements_needs_review"]:
+        conditions.append("requirements_need_review")
+    elif not case_state["has_approved_requirements"]:
+        conditions.append("requirements_approval_required")
+    ready_for_roles = (
+        status == "confirmed"
+        and case_state["case_status"] == "ready"
+        and case_state["requirements_status"] == "approved"
     )
     return {
         "project": project,
@@ -150,9 +162,8 @@ def _snapshot(conn: Connection, project: dict, role: str) -> dict:
         "missing_event_fields": missing,
         "composition_conditions": composition,
         "missing_conditions": conditions,
-        "case_status": "unavailable",
-        "case_analysis_status": "unavailable",
-        "requirements_status": "unavailable",
+        **case_state,
+        "ready_for_roles": ready_for_roles,
         "ready_for_planning": False,
     }
 

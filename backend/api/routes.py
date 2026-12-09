@@ -13,6 +13,7 @@ from backend.api.auth import (
     team_chat_access,
 )
 from backend.api.auth import router as auth_router
+from backend.api.cases import router as cases_router
 from backend.api.lobby import router as lobby_router
 from backend.api.memberships import router as membership_router
 from backend.api.models import (
@@ -291,3 +292,4 @@ router.include_router(projects_router)
 router.include_router(auth_router)
 router.include_router(membership_router)
 router.include_router(lobby_router)
+router.include_router(cases_router)
