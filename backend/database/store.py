@@ -13,15 +13,16 @@ from typing import Any
 from backend.database.cases import CASE_SCHEMA
 from backend.database.hako import HAKO_SCHEMA
 from backend.database.identity import IDENTITY_SCHEMA
-from backend.database.launch import LAUNCH_SCHEMA, migrate_hako
+from backend.database.launch import LAUNCH_SCHEMA, migrate_hako, migrate_planning_jobs
 from backend.database.lobby import LOBBY_SCHEMA
 from backend.database.membership import MEMBERSHIP_SCHEMA, active_role
+from backend.database.planning import PLANNING_SCHEMA
 from backend.services.errors import DomainError, not_found
 
 project_scope: ContextVar[tuple[str, str, str] | None] = ContextVar("project_scope", default=None)
 
 TABLES = frozenset({"projects", "tasks", "sprints", "ceremonies", "coach_replies"})
-SCHEMA_VERSION = 8
+SCHEMA_VERSION = 9
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS projects (
@@ -149,9 +150,22 @@ class Repository:
         ).fetchone()
         return row[0] if row else None
 
+    def legacy_tasks(self, project_id: str) -> list[dict]:
+        return [
+            json.loads(data)
+            for (data,) in self.connection.execute(
+                """SELECT t.data FROM tasks t WHERE t.project_id=?
+                   AND NOT EXISTS (SELECT 1 FROM plan_tasks p WHERE p.task_id=t.id)
+                   ORDER BY t.rowid""",
+                (project_id,),
+            )
+        ]
+
     def task_states(self, project_id: str) -> list[dict]:
         rows = self.connection.execute(
-            "SELECT sprint_id, json_extract(data, '$.status') FROM tasks WHERE project_id = ?",
+            """SELECT t.sprint_id, json_extract(t.data, '$.status') FROM tasks t
+               WHERE t.project_id=?
+               AND NOT EXISTS (SELECT 1 FROM plan_tasks p WHERE p.task_id=t.id)""",
             (project_id,),
         )
         return [{"sprint_id": sprint_id, "status": status} for sprint_id, status in rows]
@@ -299,6 +313,12 @@ class Database:
                 for statement in LAUNCH_SCHEMA:
                     connection.execute(statement)
                 migrate_hako(connection)
+            if version < 9:
+                for statement in PLANNING_SCHEMA:
+                    connection.execute(statement)
+                migrate_planning_jobs(connection)
+                if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                    raise RuntimeError("Planning migration left broken foreign keys")
             if version != SCHEMA_VERSION:
                 connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 

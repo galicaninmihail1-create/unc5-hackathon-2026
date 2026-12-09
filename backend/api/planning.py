@@ -1,0 +1,115 @@
+"""Authenticated planning routes and safe starting of working tasks."""
+
+from typing import Annotated
+from uuid import UUID
+
+from fastapi import APIRouter, Depends, Request
+
+from backend.api.auth import Auth, CurrentUser, project_access, require_csrf
+from backend.api.hako import Jobs, Key, Limit, Offset, Start
+from backend.api.plan_models import ApprovePlan, DraftWrite, ExpectedVersion, PlannedTask
+from backend.services.planning import PlanningService
+
+router = APIRouter(
+    prefix="/projects/{project_id}", dependencies=[Depends(require_csrf)], tags=["planning"]
+)
+plan = APIRouter(prefix="/plan", dependencies=[Depends(project_access)])
+
+
+def planning_service(request: Request) -> PlanningService:
+    return request.app.state.planning
+
+
+Planning = Annotated[PlanningService, Depends(planning_service)]
+
+
+@plan.get("")
+def get_plan(project_id: str, service: Planning, jobs: Jobs) -> dict:
+    return service.state(project_id, jobs.settings)
+
+
+@plan.put("/draft")
+def save_plan(project_id: str, service: Planning, user: CurrentUser, body: DraftWrite) -> dict:
+    return service.save(project_id, user.id, body)
+
+
+@plan.post("/generate", status_code=202)
+def generate_plan(project_id: str, service: Jobs, user: CurrentUser, body: Start, key: Key) -> dict:
+    return service.request(
+        project_id, user.id, str(body.case_version_id), key, body.force, "plan_generation"
+    )
+
+
+@plan.post("/validate")
+def validate_plan(
+    project_id: str, service: Planning, user: CurrentUser, body: ExpectedVersion
+) -> dict:
+    return service.validate(project_id, user.id, body.expected_version)
+
+
+@plan.post("/approve")
+def approve_plan(
+    project_id: str, service: Planning, user: CurrentUser, body: ApprovePlan, key: Key
+) -> dict:
+    return service.approve(project_id, user.id, key, body)
+
+
+@plan.get("/versions")
+def list_versions(
+    project_id: str, service: Planning, limit: Limit = 30, offset: Offset = 0
+) -> list[dict]:
+    return service.versions(project_id, limit, offset)
+
+
+@plan.get("/versions/{version_id}")
+def get_version(
+    project_id: str, version_id: UUID, service: Planning, compare_to: UUID | None = None
+) -> dict:
+    return service.version(project_id, str(version_id), str(compare_to) if compare_to else None)
+
+
+@plan.get("/graph")
+def graph(project_id: str, service: Planning, jobs: Jobs) -> dict:
+    return get_diagnostic(project_id, service, jobs, "graph")
+
+
+@plan.get("/workload")
+def workload(project_id: str, service: Planning, jobs: Jobs) -> dict:
+    return get_diagnostic(project_id, service, jobs, "workload")
+
+
+def get_diagnostic(project: str, service: Planning, jobs: Jobs, field: str) -> dict:
+    state = service.state(project, jobs.settings)
+    version = state["approved"] or state["draft"]
+    report = state["validation"]
+    return {
+        "version_id": version["id"] if version else None,
+        "needs_review": state["needs_review"],
+        field: report[field] if report else None,
+        "schedule_feasible": report["schedule_feasible"] if report else None,
+    }
+
+
+def require_project_member(project_id: str, user: CurrentUser, auth: Auth) -> None:
+    auth.project_role(user.id, project_id)
+
+
+@router.get(
+    "/tasks/me", response_model=list[PlannedTask], dependencies=[Depends(require_project_member)]
+)
+def my_tasks(project_id: str, service: Planning, user: CurrentUser) -> list[dict]:
+    return service.my_tasks(project_id, user.id)
+
+
+@router.post(
+    "/plan/tasks/{task_id}/start",
+    response_model=PlannedTask,
+    dependencies=[Depends(require_project_member)],
+)
+def start_task(
+    project_id: str, task_id: UUID, service: Planning, user: CurrentUser, body: ExpectedVersion
+) -> dict:
+    return service.start_task(project_id, user.id, str(task_id), body.expected_version)
+
+
+router.include_router(plan)

@@ -16,6 +16,7 @@ from backend.config import Settings
 from backend.database.hako import context_versions
 from backend.database.launch import operation_versions
 from backend.database.membership import active_role
+from backend.database.planning import basis as planning_basis
 from backend.database.store import Database, encode
 from backend.services.cases import _case, _current_case
 from backend.services.errors import DomainError, not_found
@@ -38,6 +39,21 @@ def iso(value: float | None) -> str | None:
 
 
 def _operation_input(conn: Connection, project: str, operation: str) -> dict | None:
+    if operation == "plan_generation":
+        current = planning_basis(conn, project)
+        head = conn.execute(
+            "SELECT version,state FROM plan_versions WHERE project_id=? "
+            "ORDER BY version DESC LIMIT 1",
+            (project,),
+        ).fetchone()
+        if current is None or head and head[1] == "approved":
+            return None
+        return current | {
+            "operation": operation,
+            "target_version": head[0] if head else 0,
+            "instruction_version": "plan-1",
+            "schema_version": "plan-1",
+        }
     versions = operation_versions(conn, project, operation)
     if versions is not None and operation != "case_analysis":
         versions["operation"] = operation
@@ -125,26 +141,29 @@ def lobby_analysis(conn: Connection, project: str, case_id: str | None, settings
     }
 
 
-def launch_ai_state(conn: Connection, project: str, settings: Settings) -> dict:
+def operation_state(conn: Connection, project: str, operation: str, settings: Settings) -> dict:
     conn.row_factory = Row
-    statuses = {}
-    for operation in ("role_suggestion", "concept_generation", "role_refinement"):
-        row = conn.execute(
-            """SELECT * FROM ai_jobs WHERE project_id=? AND operation=?
-               ORDER BY rowid DESC LIMIT 1""",
-            (project, operation),
-        ).fetchone()
-        if row is None:
-            statuses[operation] = {"state": "not_requested", "job_id": None}
-        else:
-            public = job_view(conn, row, settings)
-            statuses[operation] = {
-                "state": public["state"],
-                "job_id": public["id"],
-                "proposal_id": public["proposal_id"],
-                "error_code": public["error_code"],
-            }
-    return statuses
+    row = conn.execute(
+        """SELECT * FROM ai_jobs WHERE project_id=? AND operation=?
+           ORDER BY rowid DESC LIMIT 1""",
+        (project, operation),
+    ).fetchone()
+    if row is None:
+        return {"state": "not_requested", "job_id": None}
+    public = job_view(conn, row, settings)
+    return {
+        "state": public["state"],
+        "job_id": public["id"],
+        "proposal_id": public["proposal_id"],
+        "error_code": public["error_code"],
+    }
+
+
+def launch_ai_state(conn: Connection, project: str, settings: Settings) -> dict:
+    return {
+        operation: operation_state(conn, project, operation, settings)
+        for operation in ("role_suggestion", "concept_generation", "role_refinement")
+    }
 
 
 class JobService:

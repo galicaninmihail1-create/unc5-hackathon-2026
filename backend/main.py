@@ -27,6 +27,7 @@ from backend.services.hako_proposals import ProposalService
 from backend.services.launch import LaunchService
 from backend.services.lobby import LobbyService
 from backend.services.memberships import MembershipService
+from backend.services.planning import PlanningService
 from backend.services.projects import ProjectService
 
 logger = logging.getLogger(__name__)
@@ -78,6 +79,7 @@ def create_app(settings: Settings | None = None, provider: CoachProvider | None 
     app.state.hako_proposals = ProposalService(app.state.hako_jobs)
     app.state.lobby = LobbyService(database, settings)
     app.state.launch = LaunchService(database)
+    app.state.planning = PlanningService(database)
     app.state.cases = CaseService(database, app.state.hako_jobs)
     app.state.coach = CoachService(
         projects, provider if provider and not settings.ai_disabled else GigaChatProvider(settings)

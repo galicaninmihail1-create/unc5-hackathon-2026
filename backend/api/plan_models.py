@@ -1,0 +1,118 @@
+"""Contracts shared by the planning API and Hako response validator."""
+
+from datetime import datetime
+from typing import Annotated, Literal
+from uuid import UUID
+
+from pydantic import Field, StringConstraints
+
+from backend.api.lobby_models import Availability, Instant, LobbyModel, Version
+
+Text = Annotated[str, StringConstraints(min_length=1, max_length=2000)]
+Title = Annotated[str, StringConstraints(min_length=1, max_length=200)]
+Texts = Annotated[list[Text], Field(min_length=1, max_length=12)]
+LocalID = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_-]{0,63}$")]
+Phase = Literal[
+    "team_assembly",
+    "research",
+    "concept",
+    "planning",
+    "development",
+    "testing",
+    "defense",
+    "closure",
+]
+Priority = Literal["critical", "high", "medium", "low"]
+PlanTaskStatus = Literal["todo", "in_progress", "blocked", "review", "done", "deferred", "canceled"]
+ReservationKind = Literal["integration", "testing", "submission"]
+Intervals = Annotated[list[Availability], Field(max_length=20)]
+RequirementIDs = Annotated[list[UUID], Field(max_length=100)]
+
+
+class PlanTask(LobbyModel):
+    local_id: LocalID
+    title: Title
+    description: Text
+    goal: Text
+    direction: Title
+    phase: Phase
+    stage: Title | None = None
+    priority: Priority = "medium"
+    required: Annotated[bool, Field(strict=True)] = True
+    assignee_membership_id: UUID
+    estimate_minutes: Annotated[int, Field(strict=True, gt=0, le=525600)] | None = None
+    work_intervals: Intervals = Field(default_factory=list)
+    deadline: Instant | None = None
+    depends_on: Annotated[list[LocalID], Field(max_length=100)] = Field(default_factory=list)
+    expected_result: Text
+    acceptance_criteria: Texts
+    requirement_ids: RequirementIDs = Field(default_factory=list)
+    optional_reason: Text | None = None
+    verification_method: Text
+    confirmation_policy: Literal["self", "evidence", "criteria", "reviewer", "milestone"]
+    reviewer_membership_id: UUID | None = None
+    review_limitation: Text | None = None
+    checklist: Annotated[list[Text], Field(max_length=20)] = Field(default_factory=list)
+    milestone_id: LocalID | None = None
+
+
+class Milestone(LobbyModel):
+    local_id: LocalID
+    title: Title
+    phase: Phase
+    goal: Text
+    requirement_ids: RequirementIDs = Field(default_factory=list)
+    readiness_criteria: Texts
+    expected_artifacts: Texts
+    verification_rules: Text
+    due_at: Instant
+
+
+class Reservation(LobbyModel):
+    kind: ReservationKind
+    membership_id: UUID
+    window: Availability
+    reason: Text
+
+
+class PlanContent(LobbyModel):
+    tasks: Annotated[list[PlanTask], Field(max_length=100)]
+    milestones: Annotated[list[Milestone], Field(max_length=30)] = Field(default_factory=list)
+    reservations: Annotated[list[Reservation], Field(max_length=60)] = Field(default_factory=list)
+
+
+class DraftWrite(LobbyModel):
+    expected_version: Version
+    passport_id: UUID
+    reason: Text
+    plan: PlanContent
+
+
+class ExpectedVersion(LobbyModel):
+    expected_version: Version
+
+
+class ApprovePlan(ExpectedVersion):
+    reason: Text
+    accepted_risk_reason: Text | None = None
+
+
+class PlannedTask(PlanTask):
+    id: UUID
+    project_id: UUID
+    plan_id: UUID
+    status: PlanTaskStatus
+    assignee_membership_id: UUID | None
+    assignment_version: Version
+    needs_assignment: bool
+    estimate_minutes: int
+    planned_start: datetime
+    planned_end: datetime
+    deadline: datetime
+    depends_on: list[UUID]
+    unmet_dependency_ids: list[UUID]
+    milestone_id: UUID | None
+    version: Version
+    created_at: datetime
+    updated_at: datetime
+    history: list[dict]

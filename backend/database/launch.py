@@ -76,21 +76,40 @@ LAUNCH_SCHEMA = (
 HAKO_TABLES = ("ai_jobs", "ai_job_requests", "ai_proposals", "ai_usage")
 
 
-def migrate_hako(conn: Connection) -> None:
+def _rebuild_hako(
+    conn: Connection, previous: int, operations: tuple[str, ...], applied_plan: bool = False
+) -> None:
+    suffix = f"_v{previous}"
     for table in HAKO_TABLES:
-        conn.execute(f"ALTER TABLE {table} RENAME TO {table}_v7")
+        conn.execute(f"ALTER TABLE {table} RENAME TO {table}{suffix}")
     for ddl in HAKO_SCHEMA:
         if ddl.startswith(("CREATE INDEX", "CREATE UNIQUE INDEX")):
             conn.execute(f"DROP INDEX {ddl.split('INDEX ', 1)[1].split()[0]}")
-        conn.execute(ddl.replace("operation = 'case_analysis'", f"operation IN {OPERATIONS!r}"))
-    for table in HAKO_TABLES:
-        conn.execute(f"INSERT INTO {table} SELECT * FROM {table}_v7")
-    for table in reversed(HAKO_TABLES):
-        conn.execute(f"DROP TABLE {table}_v7")
+        conn.execute(ddl.replace("operation = 'case_analysis'", f"operation IN {operations!r}"))
     conn.execute(
         "ALTER TABLE ai_proposals ADD COLUMN applied_launch_id TEXT "
         "REFERENCES launch_versions(id) ON DELETE SET NULL"
     )
+    for table in HAKO_TABLES:
+        columns = ", ".join(
+            column[1] for column in conn.execute(f"PRAGMA table_info({table}{suffix})")
+        )
+        conn.execute(f"INSERT INTO {table} ({columns}) SELECT {columns} FROM {table}{suffix}")
+    for table in reversed(HAKO_TABLES):
+        conn.execute(f"DROP TABLE {table}{suffix}")
+    if applied_plan:
+        conn.execute(
+            "ALTER TABLE ai_proposals ADD COLUMN applied_plan_id TEXT "
+            "REFERENCES plan_versions(id) ON DELETE SET NULL"
+        )
+
+
+def migrate_hako(conn: Connection) -> None:
+    _rebuild_hako(conn, 7, OPERATIONS)
+
+
+def migrate_planning_jobs(conn: Connection) -> None:
+    _rebuild_hako(conn, 8, (*OPERATIONS, "plan_generation"), applied_plan=True)
 
 
 def latest(
