@@ -15,6 +15,7 @@ from backend.api.auth import (
 from backend.api.auth import router as auth_router
 from backend.api.cases import router as cases_router
 from backend.api.hako import router as hako_router
+from backend.api.launch import router as launch_router
 from backend.api.lobby import router as lobby_router
 from backend.api.memberships import router as membership_router
 from backend.api.models import (
@@ -42,6 +43,7 @@ from backend.api.models import (
     TaskUpdate,
 )
 from backend.services.coach import CoachService
+from backend.services.errors import DomainError
 from backend.services.projects import ProjectService
 
 router = APIRouter(
@@ -260,10 +262,16 @@ def progress(project_id: str, service: Projects) -> dict:
     return service.progress(project_id)
 
 
+def require_legacy_coach(request: Request) -> None:
+    if request.app.state.legacy_coach_disabled:
+        raise DomainError("ai_not_configured", "Синхронный наставник отключён.", 503)
+
+
 @project_router.post(
     "/coach",
     response_model=CoachReply,
     tags=["coach"],
+    dependencies=[Depends(require_legacy_coach)],
     responses={
         code: {"model": ErrorResponse, "description": description}
         for code, description in {
@@ -295,3 +303,4 @@ router.include_router(membership_router)
 router.include_router(lobby_router)
 router.include_router(cases_router)
 router.include_router(hako_router)
+router.include_router(launch_router)

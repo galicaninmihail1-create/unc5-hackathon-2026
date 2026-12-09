@@ -43,6 +43,13 @@ class AnalysisReply:
 class AnalysisProvider(Protocol):
     async def analyze_case(self, context: str, repair_code: str | None) -> AnalysisReply: ...
 
+    async def analyze_launch(
+        self,
+        operation: str,
+        context: str,
+        repair_code: str | None,
+    ) -> AnalysisReply: ...
+
 
 class StrictModel(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)

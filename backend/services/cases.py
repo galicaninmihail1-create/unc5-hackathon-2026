@@ -364,7 +364,7 @@ class CaseService:
                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (id_, project, case_id, version, kind, actor, ts, reason, encode(items), key),
         )
-        stale_jobs(conn, project, time())
+        stale_jobs(conn, project, time(), case_only=kind == "draft")
         return dict(
             id=id_,
             project_id=project,

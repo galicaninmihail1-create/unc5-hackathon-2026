@@ -28,6 +28,7 @@ class Start(CaseModel):
 
 class Accept(CaseModel):
     expected_version: Version
+    replace_draft: bool = False
 
 
 class Reject(CaseModel):
@@ -92,7 +93,9 @@ def accept_proposal(
     key: Key,
     service: Proposals,
 ) -> dict:
-    return service.review(project_id, proposal_id, user.id, key, "accepted", body.model_dump())
+    return service.review(
+        project_id, proposal_id, user.id, key, "accepted", body.model_dump(exclude_defaults=True)
+    )
 
 
 @router.post("/proposals/{proposal_id}/reject")

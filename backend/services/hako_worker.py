@@ -6,6 +6,7 @@ import signal
 import sqlite3
 
 from backend.ai.case_analysis import AnalysisProvider, InvalidAnalysis, validate_analysis
+from backend.ai.launch_analysis import validate_launch
 from backend.ai.provider import GigaChatProvider
 from backend.config import Settings
 from backend.database.store import Database
@@ -42,7 +43,10 @@ class Worker:
                 return
             try:
                 async with asyncio.timeout(self.jobs.timeout):
-                    reply = await self.provider.analyze_case(context, repair_code)
+                    if operation := case.get("operation"):
+                        reply = await self.provider.analyze_launch(operation, context, repair_code)
+                    else:
+                        reply = await self.provider.analyze_case(context, repair_code)
             except TimeoutError:
                 await self._failure(job, token, reserved, "ai_timeout", repair)
                 return
@@ -54,7 +58,11 @@ class Worker:
                 await self._failure(job, token, reserved, "ai_unavailable", repair)
                 return
             try:
-                result, notes = validate_analysis(reply, case, case["project_id"])
+                result, notes = (
+                    validate_launch(reply, case)
+                    if operation
+                    else validate_analysis(reply, case, case["project_id"])
+                )
             except InvalidAnalysis as error:
                 repair_code = str(error)
                 await asyncio.to_thread(self.jobs.usage, reserved, reply, repair_code)

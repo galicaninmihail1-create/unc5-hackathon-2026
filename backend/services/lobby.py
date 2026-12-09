@@ -20,7 +20,8 @@ from backend.database.store import Database, encode
 from backend.services.auth import forbidden
 from backend.services.cases import case_lobby_state
 from backend.services.errors import DomainError, not_found
-from backend.services.hako_jobs import lobby_analysis
+from backend.services.hako_jobs import launch_ai_state, lobby_analysis
+from backend.services.launch import launch_status
 from backend.services.projects import now, require
 
 
@@ -151,6 +152,9 @@ def _snapshot(conn: Connection, project: dict, role: str, settings: Settings) ->
         and case_state["case_status"] == "ready"
         and case_state["requirements_status"] == "approved"
     )
+    launch = launch_status(conn, project_id)
+    launch["ai_operations"] = launch_ai_state(conn, project_id, settings)
+    conditions.extend(launch["missing_conditions"])
     return {
         "project": project,
         "lobby_version": revision,
@@ -167,7 +171,8 @@ def _snapshot(conn: Connection, project: dict, role: str, settings: Settings) ->
         **case_state,
         **lobby_analysis(conn, project_id, case_state["case_version_id"], settings),
         "ready_for_roles": ready_for_roles,
-        "ready_for_planning": False,
+        "launch": launch,
+        "ready_for_planning": launch["ready_for_planning"] and not missing,
     }
 
 

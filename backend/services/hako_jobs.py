@@ -11,8 +11,10 @@ from time import time
 from uuid import uuid4
 
 from backend.ai.case_analysis import AnalysisReply, make_context
+from backend.ai.launch_analysis import build_launch_context
 from backend.config import Settings
 from backend.database.hako import context_versions
+from backend.database.launch import operation_versions
 from backend.database.membership import active_role
 from backend.database.store import Database, encode
 from backend.services.cases import _case, _current_case
@@ -35,8 +37,15 @@ def iso(value: float | None) -> str | None:
     return datetime.fromtimestamp(value, tz=UTC).isoformat() if value is not None else None
 
 
+def _operation_input(conn: Connection, project: str, operation: str) -> dict | None:
+    versions = operation_versions(conn, project, operation)
+    if versions is not None and operation != "case_analysis":
+        versions["operation"] = operation
+    return versions
+
+
 def fresh(conn: Connection, job: Row, settings: Settings) -> bool:
-    current = context_versions(conn, job["project_id"])
+    current = _operation_input(conn, job["project_id"], job["operation"])
     return (
         current is not None
         and current | {"model": settings.hako_model} == json.loads(job["input"])
@@ -81,6 +90,7 @@ def lobby_analysis(conn: Connection, project: str, case_id: str | None, settings
     conn.row_factory = Row
     job = conn.execute(
         """SELECT * FROM ai_jobs WHERE project_id=? AND case_version_id=?
+           AND operation='case_analysis'
            ORDER BY rowid DESC LIMIT 1""",
         (project, case_id),
     ).fetchone()
@@ -103,7 +113,8 @@ def lobby_analysis(conn: Connection, project: str, case_id: str | None, settings
     proposal = conn.execute(
         """SELECT 1 FROM ai_proposals p JOIN ai_jobs j ON j.id=p.job_id
            JOIN project_memberships m ON m.project_id=j.project_id AND m.user_id=j.actor_id
-           WHERE p.project_id=? AND j.input=? AND p.validation_status='valid'
+           WHERE p.project_id=? AND j.input=? AND j.operation='case_analysis'
+           AND p.validation_status='valid'
            AND p.review_status='pending' AND m.state='active' AND m.role='teamlead' LIMIT 1""",
         (project, payload),
     ).fetchone()
@@ -112,6 +123,28 @@ def lobby_analysis(conn: Connection, project: str, case_id: str | None, settings
         "case_analysis_job_id": job["id"] if job else None,
         "has_case_proposals": proposal is not None,
     }
+
+
+def launch_ai_state(conn: Connection, project: str, settings: Settings) -> dict:
+    conn.row_factory = Row
+    statuses = {}
+    for operation in ("role_suggestion", "concept_generation", "role_refinement"):
+        row = conn.execute(
+            """SELECT * FROM ai_jobs WHERE project_id=? AND operation=?
+               ORDER BY rowid DESC LIMIT 1""",
+            (project, operation),
+        ).fetchone()
+        if row is None:
+            statuses[operation] = {"state": "not_requested", "job_id": None}
+        else:
+            public = job_view(conn, row, settings)
+            statuses[operation] = {
+                "state": public["state"],
+                "job_id": public["id"],
+                "proposal_id": public["proposal_id"],
+                "error_code": public["error_code"],
+            }
+    return statuses
 
 
 class JobService:
@@ -134,6 +167,7 @@ class JobService:
         *,
         key: str | None = None,
         force: bool = False,
+        operation: str = "case_analysis",
     ) -> dict:
         conn.row_factory = Row
         if key:
@@ -145,17 +179,21 @@ class JobService:
             ).fetchone()
             if replay:
                 same = (
-                    replay["case_version_id"] == case_id and bool(replay["request_force"]) == force
+                    replay["case_version_id"] == case_id
+                    and replay["operation"] == operation
+                    and bool(replay["request_force"]) == force
                 )
                 if not same:
                     raise DomainError(
                         "idempotency_conflict", "Ключ уже использован для другого запроса."
                     )
                 return job_view(conn, replay, self.settings)
-        versions = context_versions(conn, project)
+        versions = _operation_input(conn, project, operation)
+        if not versions and operation != "case_analysis":
+            raise DomainError("launch_prerequisites", "Подтвердите актуальные данные запуска.")
         if not versions or versions["case_version_id"] != case_id:
             raise DomainError("stale_case_version", "Выберите текущую редакцию кейса.")
-        if versions["extraction_status"] != "ready":
+        if operation == "case_analysis" and versions["extraction_status"] != "ready":
             raise DomainError("case_text_unavailable", "Добавьте читаемый текст кейса.")
         payload = encode(versions | {"model": self.settings.hako_model})
         fingerprint = hashlib.sha256(payload.encode()).hexdigest()
@@ -167,10 +205,10 @@ class JobService:
             (now, project, actor),
         )
         existing = conn.execute(
-            """SELECT * FROM ai_jobs WHERE project_id=? AND fingerprint=? AND
+            """SELECT * FROM ai_jobs WHERE project_id=? AND fingerprint=? AND operation=? AND
                (state IN ('queued','running') OR (state='succeeded' AND actor_id=? AND ?=0))
                ORDER BY rowid DESC LIMIT 1""",
-            (project, fingerprint, actor, force),
+            (project, fingerprint, operation, actor, force),
         ).fetchone()
         if existing:
             if key:
@@ -193,12 +231,13 @@ class JobService:
             """INSERT INTO ai_jobs(id, project_id, actor_id, case_version_id, operation, state,
                    input, fingerprint, max_attempts, created_at, next_attempt_at,
                    finished_at, error_code)
-               VALUES (?, ?, ?, ?, 'case_analysis', ?, ?, ?, ?, ?, ?, ?, ?)""",
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 id_,
                 project,
                 actor,
                 case_id,
+                operation,
                 state,
                 payload,
                 fingerprint,
@@ -234,9 +273,25 @@ class JobService:
             (job, project, project),
         ).fetchone()
 
-    def request(self, project: str, actor: str, case_id: str, key: str, force: bool) -> dict:
+    def request(
+        self,
+        project: str,
+        actor: str,
+        case_id: str,
+        key: str,
+        force: bool,
+        operation: str = "case_analysis",
+    ) -> dict:
         with self.database.transaction(write=True) as repo:
-            return self.enqueue(repo.connection, project, actor, case_id, key=key, force=force)
+            return self.enqueue(
+                repo.connection,
+                project,
+                actor,
+                case_id,
+                key=key,
+                force=force,
+                operation=operation,
+            )
 
     def list(self, project: str, limit: int, offset: int) -> list[dict]:
         with self.database.transaction() as repo:
@@ -364,6 +419,15 @@ class JobService:
             row = self._get(conn, job)
             if not row or row["attempt_token"] != token:
                 return None
+            if row["operation"] != "case_analysis":
+                if not fresh(conn, row, self.settings):
+                    raise DomainError("context_changed", "Данные запуска изменились.")
+                return build_launch_context(
+                    conn,
+                    row["project_id"],
+                    row["operation"],
+                    json.loads(row["input"]),
+                )
             source = _current_case(conn, row["project_id"], row["case_version_id"])
             if source is None:
                 return None

@@ -11,6 +11,7 @@ from backend.database.store import encode
 from backend.services.cases import CaseService, _latest, _version
 from backend.services.errors import DomainError, not_found
 from backend.services.hako_jobs import JobService, fresh, iso
+from backend.services.launch import apply_launch
 
 
 class ProposalService:
@@ -23,7 +24,7 @@ class ProposalService:
             "id": proposal["id"],
             "project_id": proposal["project_id"],
             "job_id": proposal["job_id"],
-            "type": "case_analysis",
+            "type": job["operation"],
             "validation_status": proposal["validation_status"],
             "review_status": proposal["review_status"],
             "stale": proposal["review_status"] == "pending"
@@ -40,6 +41,7 @@ class ProposalService:
                 else None
             ),
             "applied_revision_id": proposal["applied_revision_id"],
+            "applied_launch_id": proposal["applied_launch_id"],
         }
 
     @staticmethod
@@ -97,13 +99,32 @@ class ProposalService:
                 return self._view(conn, replay)
             if row["review_status"] != "pending":
                 raise DomainError("proposal_reviewed", "Предложение уже рассмотрено.")
-            applied = None
+            applied, launch_id = None, None
             if action == "accepted":
-                applied = self._apply(conn, project, actor, row, body["expected_version"])
+                job = self.jobs._get(conn, row["job_id"])
+                if job["operation"] == "case_analysis":
+                    applied = self._apply(conn, project, actor, row, body["expected_version"])
+                else:
+                    if row["validation_status"] != "valid":
+                        raise DomainError("proposal_invalid", "Предложение не прошло проверку.")
+                    if not fresh(conn, job, self.jobs.settings):
+                        raise DomainError(
+                            "proposal_stale", "Исходные данные или полномочия изменились."
+                        )
+                    launch_id = apply_launch(
+                        conn,
+                        project,
+                        actor,
+                        job["operation"],
+                        json.loads(row["result"]),
+                        body["expected_version"],
+                        body.get("replace_draft", False),
+                    )
             conn.execute(
                 """UPDATE ai_proposals SET review_status=?, review_key=?, review_input=?,
-                   reviewer_id=?, reviewed_at=?, applied_revision_id=? WHERE id=?""",
-                (action, key, payload, actor, self.jobs.clock(), applied, proposal),
+                   reviewer_id=?, reviewed_at=?, applied_revision_id=?, applied_launch_id=?
+                   WHERE id=?""",
+                (action, key, payload, actor, self.jobs.clock(), applied, launch_id, proposal),
             )
             return self._view(conn, self._row(conn, project, proposal))
 
