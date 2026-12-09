@@ -155,9 +155,18 @@ def test_every_project_route_denies_anonymous_client_and_nonmember(settings):
                 kind="idea" if "/artifacts/" in path else "daily",
             )
             for method in operations:
-                assert anonymous.request(method, url, json={}).status_code == 401, (method, url)
+                body = (
+                    {"expected_version": 0, "data": {}}
+                    if path.endswith("/skills/me")
+                    else {"expected_version": 0, "event": {}}
+                    if path.endswith("/event")
+                    else {"expected_version": 0}
+                    if path.endswith("/confirm-team")
+                    else {}
+                )
+                assert anonymous.request(method, url, json=body).status_code == 401, (method, url)
                 if "{project_id}" in path:
-                    assert other.request(method, url, json={}).status_code == 404, (method, url)
+                    assert other.request(method, url, json=body).status_code == 404, (method, url)
                 checked += 1
         assert checked >= 22
         assert owner.get(ROOT + "/projects/" + project["id"]).json() == project
@@ -302,7 +311,7 @@ def test_v2_migration_preserves_data_and_requires_local_assignment(settings):
         assert client.get(ROOT + "/projects/" + project).json()["name"] == "Legacy"
         assert [p["id"] for p in client.get(ROOT + "/projects").json()] == [project]
         with db.transaction() as repo:
-            assert repo.connection.execute("PRAGMA user_version").fetchone() == (4,)
+            assert repo.connection.execute("PRAGMA user_version").fetchone() == (5,)
     db.initialize()
     assert snapshot(db) == old
 

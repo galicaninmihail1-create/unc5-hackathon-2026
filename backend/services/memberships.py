@@ -6,8 +6,10 @@ from sqlite3 import Connection, Cursor, Row
 from time import time
 from uuid import uuid4
 
-from backend.database.membership import active_role
-from backend.database.store import Database, Repository, encode
+from backend.database.lobby import bump_lobby
+from backend.database.membership import active_role, record_event
+from backend.database.store import Database, Repository
+from backend.services.assignments import end_assignments
 from backend.services.auth import TOKEN_FORMAT, forbidden
 from backend.services.errors import DomainError, not_found
 
@@ -43,14 +45,6 @@ def _required(cursor: Cursor, resource: str) -> dict:
     return dict(row)
 
 
-def _event(conn: Connection, project: str, actor: str, kind: str, **details: str) -> None:
-    conn.execute(
-        """INSERT INTO membership_events (id, project_id, actor_id, occurred_at, kind, details)
-           VALUES (?, ?, ?, ?, ?, ?)""",
-        (str(uuid4()), project, actor, int(time()), kind, encode(details)),
-    )
-
-
 class MembershipService:
     def __init__(self, database: Database) -> None:
         self.database = database
@@ -75,7 +69,9 @@ class MembershipService:
                    VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
                 (invite, project, actor, role, _digest(token), now, now + expires_in, max_uses),
             )
-            _event(conn, project, actor, "invitation_created", invitation_id=invite, role=role)
+            record_event(
+                conn, project, actor, "invitation_created", invitation_id=invite, role=role
+            )
             row = conn.execute(
                 f"SELECT {INVITATION_FIELDS} FROM invitations WHERE id = ?", (invite,)
             )
@@ -109,7 +105,7 @@ class MembershipService:
                 conn.execute(
                     "UPDATE invitations SET revoked_at = ? WHERE id = ?", (int(time()), invite)
                 )
-                _event(conn, project, actor, "invitation_revoked", invitation_id=invite)
+                record_event(conn, project, actor, "invitation_revoked", invitation_id=invite)
 
     def accept(self, actor: str, token: str) -> dict:
         invalid = DomainError("invitation_unavailable", "Приглашение недоступно.", 404)
@@ -149,7 +145,7 @@ class MembershipService:
             )
             conn.execute("INSERT INTO invitation_redemptions VALUES (?, ?)", (invite["id"], actor))
             conn.execute("UPDATE invitations SET uses = uses + 1 WHERE id = ?", (invite["id"],))
-            _event(
+            record_event(
                 conn,
                 project,
                 actor,
@@ -186,7 +182,8 @@ class MembershipService:
             conn.execute(
                 "UPDATE project_memberships SET state = 'active' WHERE id = ?", (member_id,)
             )
-            _event(conn, project, actor, "membership_approved", member_id=member_id)
+            bump_lobby(conn, project)
+            record_event(conn, project, actor, "membership_approved", member_id=member_id)
             return member | {"state": "active"}
 
     def end(self, project: str, actor: str, member_id: str | None = None) -> None:
@@ -210,7 +207,10 @@ class MembershipService:
                 conn.execute(
                     "UPDATE project_memberships SET state = ? WHERE id = ?", (state, member["id"])
                 )
-                _event(conn, project, actor, kind, member_id=member["id"])
+                if member["state"] == "active":
+                    bump_lobby(conn, project)
+                    end_assignments(conn, project, actor, member["id"])
+                record_event(conn, project, actor, kind, member_id=member["id"])
 
     def transfer(self, project: str, actor: str, member_id: str) -> dict:
         with self.database.transaction(write=True) as repo:
@@ -227,7 +227,8 @@ class MembershipService:
             conn.execute(
                 "UPDATE project_memberships SET role = 'teamlead' WHERE id = ?", (member_id,)
             )
-            _event(
+            bump_lobby(conn, project)
+            record_event(
                 conn,
                 project,
                 actor,
