@@ -6,3 +6,7 @@ python-dotenv==1.1.0
 gigachat==0.2.0
 
 argon2-cffi==25.1.0
+
+pypdf==7.1.0
+python-multipart==0.0.34
+defusedxml==0.7.1
