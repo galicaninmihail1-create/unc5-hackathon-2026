@@ -7,14 +7,16 @@ from datetime import datetime
 from sqlite3 import Connection
 from uuid import uuid4
 
+from backend.api.execution_models import BlockerWrite, ResolveBlocker, TransitionWrite
 from backend.api.lobby_models import EventDetails
-from backend.api.plan_models import ApprovePlan, DraftWrite, PlanContent, PlanTask
+from backend.api.plan_models import ApprovePlan, DraftWrite, PlanContent, PlannedTask, PlanTask
 from backend.config import Settings
 from backend.database.launch import candidate_case_id, effective_case_id, participants
 from backend.database.membership import active_role, record_event
 from backend.database.planning import basis, decode_plan, plan_version
 from backend.database.store import Database, Repository, encode
 from backend.services.assignments import assign, assignment_view, assignments
+from backend.services.auth import unauthenticated, user_for_session
 from backend.services.coverage import accept_gaps
 from backend.services.errors import DomainError, not_found
 from backend.services.hako_jobs import operation_state
@@ -23,6 +25,19 @@ from backend.services.plan_calendar import utc_now
 from backend.services.plan_impact import task_impact
 from backend.services.plan_validation import validate_plan
 from backend.services.projects import new_record, now
+from backend.services.task_execution import (
+    MESSAGES,
+    action_denial,
+    add_blocker,
+    authorized_action,
+    availability_actions,
+    effective_status,
+    manual_blockers,
+    project_execution,
+    record_task_change,
+    resolve_blocker,
+    transition,
+)
 
 
 def require_lead(conn: Connection, project: str, actor: str) -> None:
@@ -130,7 +145,14 @@ def write_draft(
 
 def _task_record(task: PlanTask, project: str, author: str) -> dict:
     data = task.model_dump(
-        mode="json", exclude={"local_id", "assignee_membership_id", "depends_on", "milestone_id"}
+        mode="json",
+        exclude={
+            "local_id",
+            "assignee_membership_id",
+            "additional_assignee_membership_ids",
+            "depends_on",
+            "milestone_id",
+        },
     )
     data.update(
         planned_start=(
@@ -142,7 +164,15 @@ def _task_record(task: PlanTask, project: str, author: str) -> dict:
         sprint_id=None,
         story_id=None,
         assignee=None,
-        history=[{"kind": "created", "actor_id": author, "at": now(), "version": 1}],
+        history=[
+            {
+                "kind": "created",
+                "actor_id": author,
+                "at": now(),
+                "version": 1,
+                "new_work_status": "todo",
+            }
+        ],
     )
     return new_record(data, project)
 
@@ -175,6 +205,14 @@ def _materialize(
             (record["id"], project, plan_id, task.local_id, milestones.get(task.milestone_id)),
         )
         assign(conn, project, actor, record["id"], str(task.assignee_membership_id), 0)
+        conn.executemany(
+            """INSERT INTO task_collaborators(project_id,plan_id,task_id,membership_id)
+               VALUES (?,?,?,?)""",
+            (
+                (project, plan_id, record["id"], str(member))
+                for member in task.additional_assignee_membership_ids
+            ),
+        )
     conn.executemany(
         "INSERT INTO task_dependencies VALUES (?,?,?,?)",
         (
@@ -188,14 +226,24 @@ def _materialize(
 
 def _working_tasks(conn: Connection, project: str) -> list[dict]:
     links = assignments(conn, project)
-    dependencies = {}
-    for task_id, parent, state in conn.execute(
-        """SELECT d.task_id,d.prerequisite_id,json_extract(t.data,'$.status')
-           FROM task_dependencies d JOIN tasks t ON t.id=d.prerequisite_id
-           WHERE d.project_id=? ORDER BY d.prerequisite_id""",
+    dependencies = defaultdict(list)
+    for task_id, parent in conn.execute(
+        """SELECT task_id,prerequisite_id FROM task_dependencies WHERE project_id=?
+           ORDER BY prerequisite_id""",
         (project,),
     ):
-        dependencies.setdefault(task_id, []).append((parent, state))
+        dependencies[task_id].append(parent)
+    collaborators, ended_collaborators = defaultdict(list), defaultdict(list)
+    for task_id, member, ended_at, state, role in conn.execute(
+        """SELECT c.task_id,c.membership_id,c.ended_at,m.state,m.role FROM task_collaborators c
+           JOIN project_memberships m ON m.id=c.membership_id AND m.project_id=c.project_id
+           WHERE c.project_id=? ORDER BY c.rowid""",
+        (project,),
+    ):
+        if ended_at or state != "active" or role not in {"teamlead", "member"}:
+            ended_collaborators[task_id].append(member)
+        else:
+            collaborators[task_id].append(member)
     tasks = []
     for raw, plan_id, local_id, point in conn.execute(
         """SELECT t.data,p.plan_id,p.local_id,p.milestone_id
@@ -208,10 +256,9 @@ def _working_tasks(conn: Connection, project: str) -> list[dict]:
             "local_id": local_id,
             "plan_id": plan_id,
             "milestone_id": point,
-            "depends_on": [parent for parent, _ in dependencies.get(task["id"], [])],
-            "unmet_dependency_ids": [
-                parent for parent, state in dependencies.get(task["id"], []) if state != "done"
-            ],
+            "depends_on": dependencies[task["id"]],
+            "additional_assignee_membership_ids": collaborators[task["id"]],
+            "ended_additional_assignee_membership_ids": ended_collaborators[task["id"]],
         }
         tasks.append(
             {k: v for k, v in task.items() if k not in {"sprint_id", "story_id", "assignee"}}
@@ -224,6 +271,7 @@ def _review_tasks(conn: Connection, project: str, approved: dict, current: dict 
     impact = task_impact(conn, project, approved, tasks, approved["basis"] != current)
     for task in tasks:
         task["impact"] = impact["tasks"][task["id"]]
+    project_execution(conn, project, tasks)
     return tasks, impact
 
 
@@ -430,72 +478,173 @@ class PlanningService:
     def my_tasks(self, project: str, actor: str) -> list[dict]:
         with self.database.transaction() as repo:
             conn = repo.connection
-            member, _ = _acting_member(conn, project, actor)
+            member, role = _acting_member(conn, project, actor)
+            if role == "mentor":
+                raise DomainError(
+                    "forbidden", "Список назначений доступен участникам команды.", 403
+                )
             approved = plan_version(conn, project, state="approved")
             if not approved:
                 return []
             tasks, _ = _review_tasks(conn, project, approved, basis(conn, project))
-            return [task for task in tasks if task["assignee_membership_id"] == member]
+            return [
+                task
+                for task in tasks
+                if task["assignee_membership_id"] == member
+                or member in task["additional_assignee_membership_ids"]
+            ]
 
-    def start_task(self, project: str, actor: str, task_id: str, expected: int) -> dict:
-        with self.database.transaction(write=True) as repo:
+    def task(self, project: str, actor: str, task_id: str) -> dict:
+        with self.database.transaction() as repo:
             conn = repo.connection
             member, role = _acting_member(conn, project, actor)
-            approved = plan_version(conn, project, state="approved")
-            if not approved:
+            task = _require_working_task(conn, project, task_id)
+            return task | {"actions": availability_actions(task, member, role)}
+
+    def blockers(self, project: str, actor: str, task_id: str) -> list[dict]:
+        with self.database.transaction() as repo:
+            conn = repo.connection
+            _acting_member(conn, project, actor)
+            task = _require_working_task(conn, project, task_id)
+            manual = manual_blockers(conn, project, task_id=task_id, active_only=False)
+            return manual + [
+                blocker
+                for blocker in task["execution"]["blockers"]
+                if blocker["source"] == "server"
+            ]
+
+    def history(
+        self, project: str, actor: str, task_id: str, limit: int, offset: int
+    ) -> list[dict]:
+        with self.database.transaction() as repo:
+            conn = repo.connection
+            _acting_member(conn, project, actor)
+            row = conn.execute(
+                """SELECT t.data FROM plan_tasks p JOIN tasks t ON t.id=p.task_id
+                   WHERE p.project_id=? AND p.task_id=?""",
+                (project, task_id),
+            ).fetchone()
+            if row is None:
                 raise not_found("Задача рабочего плана")
-            tasks, _ = _review_tasks(conn, project, approved, basis(conn, project))
-            task = next((task for task in tasks if task["id"] == task_id), None)
-            if task is None:
-                raise not_found("Задача рабочего плана")
-            if task["needs_assignment"] or (
-                role != "teamlead" and task["assignee_membership_id"] != member
-            ):
-                raise DomainError(
-                    "forbidden", "Начать задачу может её исполнитель или тимлид.", 403
-                )
-            if task["version"] != expected:
-                raise DomainError("version_conflict", "Обновите версию задачи.")
-            if task["impact"]["status"] != "unaffected":
-                raise DomainError(
-                    "plan_task_needs_review", "Проверьте влияние изменений на задачу."
-                )
-            if task["status"] != "todo":
-                raise DomainError("invalid_transition", "Начать можно только задачу к выполнению.")
-            if task["unmet_dependency_ids"]:
-                raise DomainError(
-                    "unmet_dependencies", "Сначала завершите обязательные предпосылки."
-                )
-            stored = repo.get("tasks", task_id)
-            stored.update(status="in_progress", version=expected + 1, updated_at=now())
-            stored["history"].append(
-                {
-                    "kind": "started",
-                    "actor_id": actor,
-                    "at": stored["updated_at"],
-                    "version": stored["version"],
-                }
-            )
-            repo.save("tasks", stored)
-            record_event(
-                conn,
-                project,
-                actor,
-                "plan_task_started",
-                task_id=task_id,
-                version=stored["version"],
-            )
-            return task | {
-                key: stored[key] for key in ("status", "version", "updated_at", "history")
+            return list(reversed(json.loads(row[0])["history"]))[offset : offset + limit]
+
+    def change_task(
+        self,
+        project: str,
+        actor: str,
+        task_id: str,
+        command: TransitionWrite | BlockerWrite | ResolveBlocker,
+        key: str | None,
+        token: str | None,
+        *,
+        blocker_id: str | None = None,
+    ) -> dict:
+        if isinstance(command, TransitionWrite):
+            action = command.action
+        elif isinstance(command, BlockerWrite):
+            action = "add_blocker"
+        else:
+            action = "resolve_blocker"
+        payload = encode(
+            {
+                "action": action,
+                "blocker_id": blocker_id,
+                **command.model_dump(mode="json", exclude={"action"}, exclude_none=True),
             }
+        )
+        with self.database.transaction(write=True) as repo:
+            conn = repo.connection
+            if user_for_session(conn, token).id != actor:
+                raise unauthenticated()
+            member, role = _acting_member(conn, project, actor)
+            task = _require_working_task(conn, project, task_id)
+            if not authorized_action(task, member, role, action):
+                raise DomainError("forbidden", MESSAGES["forbidden"], 403)
+            if key:
+                replay = conn.execute(
+                    """SELECT task_id,actor_id,input,result FROM task_execution_requests
+                       WHERE project_id=? AND key=?""",
+                    (project, key),
+                ).fetchone()
+                if replay:
+                    if tuple(replay[:3]) != (task_id, actor, payload):
+                        raise DomainError(
+                            "idempotency_conflict", "Ключ использован в другом запросе."
+                        )
+                    return json.loads(replay[3])
+            if task["version"] != command.expected_version:
+                raise DomainError("version_conflict", "Обновите версию задачи.")
+            if action != "resolve_blocker" and (
+                denial := action_denial(task, member, role, action)
+            ):
+                raise DomainError(denial, MESSAGES[denial])
+
+            record = repo.get("tasks", task_id)
+            at = now()
+            previous = task["execution"]["work_status"]
+            blockers = task["execution"]["blockers"]
+            links = []
+            if isinstance(command, TransitionWrite):
+                kind, reason = transition(record, command.action, command.reason), command.reason
+                if action != "start":
+                    links = [
+                        {"kind": "dependent_task", "id": dependent}
+                        for dependent in task["execution"]["downstream_task_ids"]
+                    ]
+            elif isinstance(command, BlockerWrite):
+                kind, reason = "blocker_added", command.description
+                new_blocker = add_blocker(conn, task, command, actor, at)
+                links = [{"kind": "blocker", "id": new_blocker}]
+                if command.related_task_id:
+                    links.append({"kind": "related_task", "id": str(command.related_task_id)})
+                blockers = manual_blockers(conn, project, task_id=task_id) + [
+                    item for item in blockers if item["source"] == "server"
+                ]
+            else:
+                kind, reason = "blocker_resolved", command.reason
+                resolve_blocker(conn, task, blocker_id, actor, reason, at)
+                links = [{"kind": "blocker", "id": blocker_id}]
+                blockers = [item for item in blockers if item["id"] != blocker_id]
+
+            record_task_change(
+                repo,
+                record,
+                actor,
+                kind,
+                at,
+                previous_work_status=previous,
+                reason=reason,
+                links=links,
+                previous_status=task["status"],
+                new_status=effective_status(record["status"], blockers),
+            )
+            result = PlannedTask.model_validate(
+                _require_working_task(conn, project, task_id)
+            ).model_dump(mode="json", exclude_unset=True)
+            if key:
+                conn.execute(
+                    """INSERT INTO task_execution_requests
+                       (project_id,key,plan_id,task_id,actor_id,input,result)
+                       VALUES (?,?,?,?,?,?,?)""",
+                    (project, key, task["plan_id"], task_id, actor, payload, encode(result)),
+                )
+            return result
+
+
+def _require_working_task(conn: Connection, project: str, task_id: str) -> dict:
+    approved = plan_version(conn, project, state="approved")
+    if approved:
+        tasks, _ = _review_tasks(conn, project, approved, basis(conn, project))
+        for task in tasks:
+            if task["id"] == task_id:
+                return task
+    raise not_found("Задача рабочего плана")
 
 
 def _acting_member(conn: Connection, project: str, actor: str) -> tuple[str, str]:
     role = active_role(conn, project, actor)
     if role is None:
         raise not_found("Проект")
-    if role not in {"teamlead", "member"}:
-        raise DomainError("forbidden", "Действие доступно участникам команды.", 403)
     member = conn.execute(
         "SELECT id FROM project_memberships WHERE project_id=? AND user_id=? AND state='active'",
         (project, actor),

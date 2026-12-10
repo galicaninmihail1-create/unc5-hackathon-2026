@@ -1,9 +1,12 @@
 """Stable project-scoped task assignments and departure handling."""
 
+from datetime import UTC, datetime
 from sqlite3 import Connection
 
 from backend.database.membership import record_event
+from backend.database.store import Repository
 from backend.services.errors import DomainError
+from backend.services.task_execution import record_task_change
 
 Assignment = tuple[str | None, int, int]
 
@@ -76,7 +79,8 @@ def assign(
     return member_id, 0, version + 1
 
 
-def end_assignments(conn: Connection, project: str, actor: str, member_id: str) -> None:
+def end_assignments(repo: Repository, project: str, actor: str, member_id: str) -> None:
+    conn = repo.connection
     closed = conn.execute(
         """UPDATE task_assignments SET ended = 1, version = version + 1
            WHERE project_id = ? AND membership_id = ? AND ended = 0 RETURNING task_id""",
@@ -85,4 +89,27 @@ def end_assignments(conn: Connection, project: str, actor: str, member_id: str) 
     for (task,) in closed:
         record_event(
             conn, project, actor, "task_assignment_ended", task_id=task, membership_id=member_id
+        )
+
+    at = datetime.now(UTC).isoformat()
+    additional = conn.execute(
+        """UPDATE task_collaborators SET ended_at=? WHERE project_id=? AND membership_id=?
+           AND ended_at IS NULL RETURNING task_id""",
+        (at, project, member_id),
+    ).fetchall()
+    for (task_id,) in [*closed, *additional]:
+        if not conn.execute(
+            "SELECT 1 FROM plan_tasks WHERE task_id=? AND project_id=?", (task_id, project)
+        ).fetchone():
+            continue
+        record = repo.get("tasks", task_id)
+        record_task_change(
+            repo,
+            record,
+            actor,
+            "assignment_ended",
+            at,
+            previous_work_status=record["status"],
+            reason="Членство исполнителя прекращено.",
+            links=[{"kind": "membership", "id": member_id}],
         )

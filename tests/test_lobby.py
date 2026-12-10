@@ -336,6 +336,6 @@ def test_v5_migration_preserves_legacy_json_and_rolls_back(settings, monkeypatch
     db.initialize()
     with db.transaction() as repo:
         conn = repo.connection
-        assert conn.execute("PRAGMA user_version").fetchone() == (9,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (10,)
         assert conn.execute("SELECT data FROM projects").fetchone() == (old,)
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []

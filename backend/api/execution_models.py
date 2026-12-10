@@ -1,0 +1,93 @@
+"""Typed commands and read models for the working task lifecycle."""
+
+from datetime import datetime
+from typing import Annotated, Literal
+from uuid import UUID
+
+from pydantic import Field
+
+from backend.api.lobby_models import LobbyModel, Version
+
+WorkflowStatus = Literal["todo", "in_progress", "review", "done", "deferred", "canceled"]
+PlanTaskStatus = Literal["todo", "in_progress", "blocked", "review", "done", "deferred", "canceled"]
+ManualBlockerKind = Literal["technical", "coordination", "external", "other"]
+Action = Literal[
+    "start",
+    "defer",
+    "cancel",
+    "restore",
+    "submit_for_review",
+    "request_changes",
+    "complete",
+    "reopen",
+]
+Reason = Annotated[str, Field(min_length=1, max_length=1000)]
+
+
+class TransitionWrite(LobbyModel):
+    expected_version: Version
+    action: Action
+    reason: Reason | None = None
+
+
+class BlockerWrite(LobbyModel):
+    expected_version: Version
+    kind: ManualBlockerKind
+    description: Reason
+    related_task_id: UUID | None = None
+
+
+class ResolveBlocker(LobbyModel):
+    expected_version: Version
+    reason: Reason
+
+
+class TaskBlocker(LobbyModel):
+    id: UUID
+    task_id: UUID
+    kind: Literal[
+        "technical", "coordination", "external", "other", "dependency", "assignment", "plan_review"
+    ]
+    source: Literal["manual", "server"]
+    description: str
+    related_task_id: UUID | None = None
+    prerequisite_status: PlanTaskStatus | None = None
+    author_id: UUID | None
+    created_at: datetime | None
+    state: Literal["active", "resolved"]
+    resolved_by: UUID | None = None
+    resolved_at: datetime | None = None
+    resolution: str | None = None
+
+
+class HistoryLink(LobbyModel):
+    kind: Literal["blocker", "membership", "dependent_task", "related_task"]
+    id: UUID
+
+
+class TaskHistoryEntry(LobbyModel):
+    kind: str
+    actor_id: UUID
+    at: datetime
+    version: Version
+    previous_status: PlanTaskStatus | None = None
+    new_status: PlanTaskStatus | None = None
+    previous_work_status: WorkflowStatus | None = None
+    new_work_status: WorkflowStatus | None = None
+    reason: str | None = None
+    links: list[HistoryLink] = Field(default_factory=list)
+
+
+class TaskExecution(LobbyModel):
+    work_status: WorkflowStatus
+    previous_work_status: WorkflowStatus | None = None
+    restore_to_work_status: WorkflowStatus | None = None
+    status_reason: str | None = None
+    blockers: list[TaskBlocker]
+    downstream_task_ids: list[UUID]
+    dependency_review_required: bool
+
+
+class ActionAvailability(LobbyModel):
+    allowed: bool
+    code: str | None = None

@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from backend.database.cases import CASE_SCHEMA
+from backend.database.execution import EXECUTION_SCHEMA
 from backend.database.hako import HAKO_SCHEMA
 from backend.database.identity import IDENTITY_SCHEMA
 from backend.database.launch import LAUNCH_SCHEMA, migrate_hako, migrate_planning_jobs
@@ -22,7 +23,7 @@ from backend.services.errors import DomainError, not_found
 project_scope: ContextVar[tuple[str, str, str] | None] = ContextVar("project_scope", default=None)
 
 TABLES = frozenset({"projects", "tasks", "sprints", "ceremonies", "coach_replies"})
-SCHEMA_VERSION = 9
+SCHEMA_VERSION = 10
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS projects (
@@ -319,6 +320,11 @@ class Database:
                 migrate_planning_jobs(connection)
                 if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
                     raise RuntimeError("Planning migration left broken foreign keys")
+            if version < 10:
+                for statement in EXECUTION_SCHEMA:
+                    connection.execute(statement)
+                if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                    raise RuntimeError("Execution migration left broken foreign keys")
             if version != SCHEMA_VERSION:
                 connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 

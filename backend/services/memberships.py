@@ -210,7 +210,7 @@ class MembershipService:
                 )
                 if member["state"] == "active":
                     bump_lobby(conn, project)
-                    end_assignments(conn, project, actor, member["id"])
+                    end_assignments(repo, project, actor, member["id"])
                 record_event(conn, project, actor, kind, member_id=member["id"])
 
     def transfer(self, project: str, actor: str, member_id: str) -> dict:

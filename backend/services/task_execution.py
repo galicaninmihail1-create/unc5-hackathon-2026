@@ -1,0 +1,332 @@
+"""Working status, blocking causes and command checks for the approved task graph."""
+
+from collections import defaultdict, deque
+from graphlib import TopologicalSorter
+from sqlite3 import Connection
+from uuid import NAMESPACE_URL, uuid4, uuid5
+
+from backend.api.execution_models import Action, BlockerWrite
+from backend.database.membership import record_event
+from backend.database.store import Repository
+from backend.services.errors import DomainError, not_found
+
+WORKING = frozenset({"todo", "in_progress"})
+TRANSITIONS = {
+    "start": frozenset({"todo"}),
+    "defer": WORKING,
+    "cancel": WORKING | {"deferred"},
+    "restore": frozenset({"deferred", "canceled"}),
+}
+LEAD_ACTIONS = frozenset({"defer", "cancel", "restore"})
+REVIEW_ACTIONS = ("submit_for_review", "request_changes", "complete", "reopen")
+MESSAGES = {
+    "forbidden": "Для действия нужны полномочия тимлида или назначенного исполнителя.",
+    "invalid_transition": "Действие недоступно в текущем рабочем статусе.",
+    "review_workflow_unavailable": "Действие требует результатов и проверки BE-007.2.",
+    "task_needs_assignment": "Для начала работы нужен действующий основной исполнитель.",
+    "plan_task_needs_review": "Проверьте влияние изменений на задачу.",
+    "unmet_dependencies": "Сначала завершите обязательные предпосылки.",
+    "task_blocked": "Сначала устраните действующие препятствия.",
+    "task_reason_required": "Укажите причину решения.",
+}
+
+
+def manual_blockers(
+    conn: Connection, project: str, *, task_id: str | None = None, active_only: bool = True
+) -> list[dict]:
+    cursor = conn.execute(
+        """SELECT id,task_id,kind,description,related_task_id,author_id,created_at,
+                  resolved_by,resolved_at,resolution
+           FROM task_blockers WHERE project_id=? AND (? IS NULL OR task_id=?)
+           AND (?=0 OR resolved_at IS NULL) ORDER BY rowid""",
+        (project, task_id, task_id, active_only),
+    )
+    keys = [field[0] for field in cursor.description]
+    results = []
+    for row in cursor:
+        blocker = dict(zip(keys, row, strict=True))
+        results.append(
+            blocker
+            | {
+                "source": "manual",
+                "state": "resolved" if blocker["resolved_at"] else "active",
+            }
+        )
+    return results
+
+
+def _server_blocker(task_id: str, kind: str, description: str, **fields: str) -> dict:
+    suffix = fields.get("related_task_id", "")
+    return {
+        "id": str(uuid5(NAMESPACE_URL, f"hakai/task/{task_id}/blocker/{kind}/{suffix}")),
+        "task_id": task_id,
+        "kind": kind,
+        "source": "server",
+        "description": description,
+        "author_id": None,
+        "created_at": None,
+        "state": "active",
+    } | fields
+
+
+def dependency_descendants(tasks: list[dict]) -> dict[str, list[str]]:
+    """Return transitively affected working UUIDs, including verified tasks for future reviews."""
+    dependents = defaultdict(list)
+    for task in tasks:
+        for parent in task["depends_on"]:
+            dependents[parent].append(task["id"])
+    results = {}
+    for task in tasks:
+        seen = set()
+        queue = deque(dependents[task["id"]])
+        while queue:
+            next_id = queue.popleft()
+            if next_id not in seen:
+                seen.add(next_id)
+                queue.extend(dependents[next_id])
+        results[task["id"]] = sorted(seen)
+    return results
+
+
+def effective_status(work_status: str, blockers: list[dict]) -> str:
+    return "blocked" if work_status in WORKING and blockers else work_status
+
+
+def project_execution(conn: Connection, project: str, tasks: list[dict]) -> None:
+    manual = defaultdict(list)
+    for blocker in manual_blockers(conn, project):
+        manual[blocker["task_id"]].append(blocker)
+
+    by_id = {task["id"]: task for task in tasks}
+    descendants = dependency_descendants(tasks)
+    graph = TopologicalSorter({task["id"]: task["depends_on"] for task in tasks})
+    for id_ in graph.static_order():
+        task = by_id[id_]
+        status = task["status"]
+        unmet = set()
+        for parent_id in task["depends_on"]:
+            parent = by_id[parent_id]
+            if parent["status"] == "done":
+                unmet.update(parent["unmet_dependency_ids"])
+            else:
+                unmet.add(parent_id)
+        task["unmet_dependency_ids"] = sorted(unmet)
+        blockers = manual[id_] + [
+            _server_blocker(
+                id_,
+                "dependency",
+                "Предпосылка ожидает подтверждённого завершения.",
+                related_task_id=parent,
+                prerequisite_status=by_id[parent]["status"],
+            )
+            for parent in sorted(unmet)
+        ]
+        if task["needs_assignment"]:
+            blockers.append(_server_blocker(id_, "assignment", MESSAGES["task_needs_assignment"]))
+        if task["impact"]["status"] != "unaffected":
+            blockers.append(_server_blocker(id_, "plan_review", MESSAGES["plan_task_needs_review"]))
+        restore = {
+            "deferred": task.pop("deferred_from", None),
+            "canceled": task.pop("canceled_from", None),
+        }
+        reason = (
+            next(
+                (
+                    entry.get("reason")
+                    for entry in reversed(task["history"])
+                    if entry["kind"] == status
+                ),
+                None,
+            )
+            if status in restore
+            else None
+        )
+        task["status"] = effective_status(status, blockers)
+        task["execution"] = {
+            "work_status": status,
+            "previous_work_status": status if task["status"] == "blocked" else None,
+            "restore_to_work_status": restore.get(status),
+            "status_reason": reason,
+            "blockers": blockers,
+            "downstream_task_ids": descendants[id_],
+            "dependency_review_required": status in {"review", "done"} and bool(unmet),
+        }
+
+
+def can_execute(task: dict, member: str, role: str) -> bool:
+    return role == "teamlead" or (
+        role == "member"
+        and (
+            task["assignee_membership_id"] == member
+            or member in task["additional_assignee_membership_ids"]
+        )
+    )
+
+
+def authorized_action(task: dict, member: str, role: str, action: str) -> bool:
+    if action in LEAD_ACTIONS:
+        return role == "teamlead"
+    if action in REVIEW_ACTIONS:
+        return can_execute(task, member, role) or (
+            action != "submit_for_review" and task.get("reviewer_membership_id") == member
+        )
+    return can_execute(task, member, role)
+
+
+def action_denial(task: dict, member: str, role: str, action: str) -> str | None:
+    work_status = task["execution"]["work_status"]
+    if not authorized_action(task, member, role, action):
+        return "forbidden"
+    if action in REVIEW_ACTIONS:
+        return "review_workflow_unavailable"
+    if action == "add_blocker":
+        return None if work_status in WORKING else "invalid_transition"
+    if action == "resolve_blocker":
+        return (
+            None
+            if any(b["source"] == "manual" for b in task["execution"]["blockers"])
+            else ("blocker_not_active")
+        )
+    if work_status not in TRANSITIONS[action]:
+        return "invalid_transition"
+    if action == "start":
+        if task["needs_assignment"]:
+            return "task_needs_assignment"
+        if task["impact"]["status"] != "unaffected":
+            return "plan_task_needs_review"
+        if task["unmet_dependency_ids"]:
+            return "unmet_dependencies"
+        if task["execution"]["blockers"]:
+            return "task_blocked"
+    return None
+
+
+def availability_actions(task: dict, member: str, role: str) -> dict:
+    results = {}
+    for action in (*TRANSITIONS, "add_blocker", "resolve_blocker", *REVIEW_ACTIONS):
+        code = action_denial(task, member, role, action)
+        results[action] = {"allowed": code is None, "code": code}
+    return results
+
+
+def transition(record: dict, action: Action, reason: str | None) -> str:
+    """Apply a previously authorized status command to the canonical working record."""
+    previous = record["status"]
+    if action in REVIEW_ACTIONS:
+        raise DomainError("review_workflow_unavailable", MESSAGES["review_workflow_unavailable"])
+    if previous not in TRANSITIONS[action]:
+        raise DomainError("invalid_transition", MESSAGES["invalid_transition"])
+    if action in LEAD_ACTIONS and reason is None:
+        raise DomainError("task_reason_required", MESSAGES["task_reason_required"], 422)
+    if action == "start":
+        record["status"] = "in_progress"
+        return "started"
+    if action == "defer":
+        record.update(status="deferred", deferred_from=previous)
+        return "deferred"
+    if action == "cancel":
+        record.update(status="canceled", canceled_from=previous)
+        return "canceled"
+    field = "deferred_from" if previous == "deferred" else "canceled_from"
+    target = record.get(field)
+    if target not in WORKING and (previous != "canceled" or target != "deferred"):
+        raise DomainError("task_restore_state_unknown", "Предыдущее рабочее состояние неизвестно.")
+    record["status"] = record.pop(field)
+    return "restored"
+
+
+def add_blocker(conn: Connection, task: dict, body: BlockerWrite, actor: str, at: str) -> str:
+    subject = str(body.related_task_id) if body.related_task_id else None
+    if subject and (
+        subject == task["id"]
+        or not conn.execute(
+            "SELECT 1 FROM plan_tasks WHERE task_id=? AND project_id=? AND plan_id=?",
+            (subject, task["project_id"], task["plan_id"]),
+        ).fetchone()
+    ):
+        raise DomainError(
+            "invalid_related_task", "Выберите другую задачу этого рабочего плана.", 422
+        )
+    blocker_id = str(uuid4())
+    conn.execute(
+        """INSERT INTO task_blockers
+           (id,project_id,plan_id,task_id,kind,description,related_task_id,author_id,created_at)
+           VALUES (?,?,?,?,?,?,?,?,?)""",
+        (
+            blocker_id,
+            task["project_id"],
+            task["plan_id"],
+            task["id"],
+            body.kind,
+            body.description,
+            subject,
+            actor,
+            at,
+        ),
+    )
+    return blocker_id
+
+
+def resolve_blocker(
+    conn: Connection, task: dict, blocker_id: str, actor: str, reason: str, at: str
+) -> None:
+    if any(
+        b["id"] == blocker_id and b["source"] == "server" for b in task["execution"]["blockers"]
+    ):
+        raise DomainError("blocker_server_managed", "Устраните причину серверной блокировки.")
+    changed = conn.execute(
+        """UPDATE task_blockers SET resolved_by=?,resolved_at=?,resolution=?
+           WHERE project_id=? AND task_id=? AND id=? AND resolved_at IS NULL
+           RETURNING id""",
+        (actor, at, reason, task["project_id"], task["id"], blocker_id),
+    ).fetchone()
+    if changed:
+        return
+    if conn.execute(
+        "SELECT 1 FROM task_blockers WHERE project_id=? AND task_id=? AND id=?",
+        (task["project_id"], task["id"], blocker_id),
+    ).fetchone():
+        raise DomainError("blocker_not_active", "Блокировка уже устранена.")
+    raise not_found("Причина блокировки")
+
+
+def record_task_change(
+    repo: Repository,
+    record: dict,
+    actor: str,
+    kind: str,
+    at: str,
+    *,
+    previous_work_status: str,
+    reason: str | None,
+    links: list[dict],
+    previous_status: str | None = None,
+    new_status: str | None = None,
+) -> None:
+    record["version"] += 1
+    record["updated_at"] = at
+    event = {
+        "kind": kind,
+        "actor_id": actor,
+        "at": at,
+        "version": record["version"],
+        "previous_work_status": previous_work_status,
+        "new_work_status": record["status"],
+        "reason": reason,
+        "links": links,
+    }
+    if previous_status is not None:
+        event.update(previous_status=previous_status, new_status=new_status)
+    record["history"].append(event)
+    repo.save("tasks", record)
+    record_event(
+        repo.connection,
+        record["project_id"],
+        actor,
+        "plan_task_" + kind,
+        task_id=record["id"],
+        version=record["version"],
+        previous_work_status=previous_work_status,
+        new_work_status=record["status"],
+        links=links,
+    )
