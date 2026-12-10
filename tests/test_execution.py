@@ -165,14 +165,12 @@ def test_suspended_prerequisite_still_blocks_and_exposes_transitive_scope(settin
 
 
 @pytest.mark.parametrize("action", ["complete", "submit_for_review", "request_changes", "reopen"])
-def test_review_commands_are_reserved_and_legacy_cannot_set_done(settings, action):
+def test_review_commands_require_valid_status_and_legacy_cannot_set_done(settings, action):
     with browser(create_app(settings)) as lead:
         register(lead, "lead")
         path, _, (root, _) = materialize(lead)
         url = route(path, root)
-        assert (
-            decision(lead, url, action, 1).json()["error"]["code"] == "review_workflow_unavailable"
-        )
+        assert decision(lead, url, action, 1).json()["error"]["code"] == "invalid_transition"
         assert decision(lead, url, "done", 1).status_code == 422
         old_url = path + "/tasks/" + root["id"]
         assert (
@@ -236,10 +234,7 @@ def test_membership_authorization_collaboration_and_departure(settings):
         assert mentor.get(url).status_code == 200
         assert mentor.get(path + "/tasks/me").status_code == 403
         assert decision(mentor, url, "start", 1).status_code == 403
-        assert (
-            decision(mentor, url, "complete", 1).json()["error"]["code"]
-            == "review_workflow_unavailable"
-        )
+        assert decision(mentor, url, "complete", 1).json()["error"]["code"] == "invalid_transition"
         assert add(mentor, url, 1, "Not an executor").status_code == 403
         joined(lead, assistant, path)
         assert assistant.get(url).status_code == 200
@@ -443,7 +438,7 @@ def test_v9_migration_rollback_restart_preserves_plan_and_records(settings, monk
         assert lead.get(route(path, root)).json()["status"] == "blocked"
         assert len(lead.get(route(path, root) + "/history").json()) == 3
         with db.transaction() as repo:
-            assert repo.connection.execute("PRAGMA user_version").fetchone() == (10,)
+            assert repo.connection.execute("PRAGMA user_version").fetchone() == (11,)
             assert repo.connection.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
