@@ -1,0 +1,49 @@
+# Проверки backend hakai.
+
+## Офлайн-тесты
+
+Используйте Python 3.12 и установленные зависимости разработки.
+Фикстуры pytest создают временную SQLite. Тестовый worker получает
+fake provider. Для изолированного приёмочного прогона отключите
+загрузку dotenv и исходящие соединения внутри pytest.
+
+```bash
+env -i PATH=/usr/bin:/bin PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 AI_DISABLED=true .venv/bin/python - <<'PYTEST'
+import socket
+
+import dotenv
+import pytest
+
+
+def deny_connections(*_args, **_kwargs):
+    raise AssertionError("Outbound network blocked for audit")
+
+
+dotenv.load_dotenv = lambda *_args, **_kwargs: False
+socket.socket.connect = deny_connections
+socket.socket.connect_ex = deny_connections
+socket.create_connection = deny_connections
+raise SystemExit(pytest.main(["-q"]))
+PYTEST
+```
+
+## HTTP-приёмка BE-007
+
+Запустите из корня репозитория в отдельной временной директории.
+
+```bash
+env -i PATH=/usr/bin:/bin PYTHONPATH=. .venv/bin/python tests/smoke_be007.py --out /tmp/hakai-be007-acceptance
+```
+
+Сценарий использует HTTP на loopback, отдельную SQLite на прогон и
+действующие cookies двух пользователей для командных сценариев.
+Запускаются три сценария — командный с fake worker, командный без
+Hako и ручной соло. Тестовые producer и consumer обмениваются
+значением по HTTP. После смены интерфейса проверяются 404
+для старого пути и успех нового. Сохраняются логи компонентов,
+логи Uvicorn, БД и OpenAPI работающего сервера. Для нового
+прогона укажите новую директорию.
+
+Машинная схема и результаты проверок доступны в [контракте](docs/API_CONTRACT_BE-007_DIFF.md)
+и [отчёте](docs/BE-007_REPORT.md). Реальная клиентская интеграция
+и браузерная проверка требуют согласованных версий frontend и AI.
