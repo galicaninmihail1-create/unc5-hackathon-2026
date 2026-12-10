@@ -67,7 +67,9 @@ class Worker:
                     self.jobs.complete, job, token, error=exc.code, prepared=prepared
                 )
                 return
-            reserved = await asyncio.to_thread(self.jobs.reserve, job, token, repair)
+            reserved = await asyncio.to_thread(
+                self.jobs.reserve, job, token, repair, prepared=prepared
+            )
             if reserved is None:
                 return
             if not await asyncio.to_thread(

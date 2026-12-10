@@ -614,7 +614,9 @@ class JobService:
             conn.execute("UPDATE ai_usage SET outcome='dispatch_authorized' WHERE id=?", (call,))
             return True
 
-    def reserve(self, job: str, token: str, repair: bool) -> str | None:
+    def reserve(
+        self, job: str, token: str, repair: bool, *, prepared: PreparedContext | None = None
+    ) -> str | None:
         with self.database.transaction(write=True) as repo:
             conn = repo.connection
             conn.row_factory = Row
@@ -634,9 +636,15 @@ class JobService:
             ).fetchone():
                 return None
             if daily_reserved_calls(conn, now) >= self.settings.hako_daily_requests:
-                self._end(conn, job, "failed", "ai_budget_exhausted", now)
-                if repair:
+                if repair and prepared is not None:
+                    if not self._matches_projection(conn, row, prepared):
+                        self._end(conn, job, "stale", "context_changed", self.clock())
+                        return None
+                    now = self.clock()
+                    if row["lease_until"] <= now:
+                        return None
                     self._proposal(conn, row, None, ["ai_budget_exhausted"], now)
+                self._end(conn, job, "failed", "ai_budget_exhausted", now)
                 return None
             call_id = str(uuid4())
             conn.execute(

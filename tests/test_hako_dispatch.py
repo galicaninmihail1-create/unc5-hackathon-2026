@@ -191,8 +191,8 @@ def test_repair_uses_independent_authorization_and_canceled_reserve(settings, mo
         provider = Fake("malformed", analysis())
         reserve = jobs.reserve
 
-        def cancel_on_repair(job, token, repair):
-            call = reserve(job, token, repair)
+        def cancel_on_repair(job, token, repair, **kwargs):
+            call = reserve(job, token, repair, **kwargs)
             if repair and call:
                 jobs.cancel(path.rsplit("/", 1)[-1], job)
             return call
@@ -325,8 +325,8 @@ def test_known_unsent_reserve_preserves_capacity_for_other_project(
         manual(lead, later)
         reserve = jobs.reserve
 
-        def invalidate_first(job, token, repair):
-            call = reserve(job, token, repair)
+        def invalidate_first(job, token, repair, **kwargs):
+            call = reserve(job, token, repair, **kwargs)
             assert call
             if invalidate == "cancel":
                 lead.post(first + "/jobs/" + job + "/cancel").raise_for_status()
@@ -413,3 +413,30 @@ def test_failed_repair_does_not_publish_proposal_for_changed_projection(settings
             ("generate", "invalid_json", None, 1),
             ("repair", "ai_timeout", None, 1),
         ]
+
+
+def test_exhausted_repair_does_not_publish_for_changed_projection(settings):
+    app, _ = enabled(settings, hako_daily_requests=1)
+    jobs = app.state.hako_jobs
+
+    class ChangesBeforeRepair(Fake):
+        async def analyze_case(self, context, repair_code):
+            reply = await super().analyze_case(context, repair_code)
+            with jobs.database.transaction(write=True) as repo:
+                repo.connection.execute(
+                    "UPDATE case_versions SET extraction=json_set(extraction,'$.text',?) "
+                    "WHERE id=?",
+                    ("New synthetic material under the same revision", case["id"]),
+                )
+            return reply
+
+    with browser(app) as lead:
+        register(lead, "lead")
+        path = create(lead)
+        case = manual(lead, path)
+        provider = ChangesBeforeRepair("not JSON")
+        assert run(Worker(jobs, provider))
+        assert len(provider.calls) == 1
+        assert usage_rows(jobs) == [("generate", "invalid_json", 31, 1)]
+        assert require(lead.get(path + "/proposals"), 200) == []
+        assert first_job(lead, path)["state"] == "stale"
