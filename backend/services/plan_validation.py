@@ -377,6 +377,14 @@ def validate_plan(
                 tasks_by_point[task.milestone_id].append(task)
         if task.confirmation_policy == "milestone" and not task.milestone_id:
             errors.append({"code": "milestone_required", "task_id": task_id})
+        assistants = [str(member) for member in task.additional_assignee_membership_ids]
+        participants = {str(task.assignee_membership_id), *assistants}
+        if len(participants) != len(assistants) + 1:
+            errors.append({"code": "duplicate_assignee", "task_id": task_id})
+        for member in sorted(set(assistants) - people.keys()):
+            errors.append(
+                {"code": "invalid_additional_assignee", "task_id": task_id, "membership_id": member}
+            )
         reviewer = str(task.reviewer_membership_id)
         if (
             task.reviewer_membership_id
@@ -385,7 +393,7 @@ def validate_plan(
         ):
             errors.append({"code": "invalid_reviewer", "task_id": task_id})
         if task.confirmation_policy == "reviewer" and (
-            not task.reviewer_membership_id or reviewer == str(task.assignee_membership_id)
+            not task.reviewer_membership_id or reviewer in participants
         ):
             errors.append({"code": "independent_reviewer_required", "task_id": task_id})
         if task.priority == "critical" and task.confirmation_policy != "reviewer":

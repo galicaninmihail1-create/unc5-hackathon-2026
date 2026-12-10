@@ -341,7 +341,8 @@ def test_manual_approve_tasks_guards_idempotency_history_restart(settings):
         state = member.get(path + "/plan").json()
         assert state["task_count"] == 2 and state["ready_for_execution"]
         a, b = state["tasks"]
-        assert a["status"] == b["status"] == "todo"
+        assert a["status"] == "todo" and b["status"] == "blocked"
+        assert b["execution"]["work_status"] == "todo"
         assert b["depends_on"] == [a["id"]]
         assert state["milestones"][0]["task_ids"] == [b["id"]]
         assert member.get(path + "/tasks/me").json() == []
@@ -517,7 +518,8 @@ def test_member_can_start_own_task_but_loses_access_on_removal(settings):
         assert member.post(start, json={"expected_version": 2}).status_code == 404
         stale = lead.get(path + "/plan").json()
         assert stale["needs_review"] and stale["tasks"][0]["needs_assignment"]
-        assert stale["tasks"][0]["status"] == "in_progress"
+        assert stale["tasks"][0]["status"] == "blocked"
+        assert stale["tasks"][0]["execution"]["work_status"] == "in_progress"
 
 
 def test_mid_approval_rollback_and_concurrent_retry(settings, monkeypatch):
@@ -718,7 +720,7 @@ def test_v9_migrates_v8_queue_and_legacy_tasks_with_rollback(settings, monkeypat
     db.initialize()
     db.initialize()
     with closing(db.connect()) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone() == (9,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (10,)
         assert conn.execute("SELECT operation FROM ai_jobs").fetchone() == ("role_refinement",)
         assert conn.execute("SELECT job_id,total_tokens FROM ai_usage").fetchone() == ("j", 42)
         assert conn.execute(

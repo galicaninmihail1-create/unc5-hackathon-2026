@@ -7,6 +7,7 @@ from uuid import UUID
 from pydantic import Field, StringConstraints
 
 from backend.api.coverage_models import AcceptedGapIDs, CoverageGaps
+from backend.api.execution_models import PlanTaskStatus, TaskExecution, TaskHistoryEntry
 from backend.api.lobby_models import Availability, Instant, LobbyModel, Version
 
 Text = Annotated[str, StringConstraints(min_length=1, max_length=2000)]
@@ -24,7 +25,6 @@ Phase = Literal[
     "closure",
 ]
 Priority = Literal["critical", "high", "medium", "low"]
-PlanTaskStatus = Literal["todo", "in_progress", "blocked", "review", "done", "deferred", "canceled"]
 ReservationKind = Literal["integration", "testing", "submission", "demo_preparation", "contingency"]
 Horizon = Literal["submission", "defense", "both"]
 Intervals = Annotated[list[Availability], Field(max_length=20)]
@@ -42,6 +42,9 @@ class PlanTask(LobbyModel):
     priority: Priority = "medium"
     required: Annotated[bool, Field(strict=True)] = True
     assignee_membership_id: UUID
+    additional_assignee_membership_ids: Annotated[list[UUID], Field(max_length=49)] = Field(
+        default_factory=list
+    )
     estimate_minutes: Annotated[int, Field(strict=True, gt=0, le=525600)] | None = None
     autonomous_wait_minutes: Annotated[int, Field(strict=True, ge=0, le=525600)] | None = None
     horizon: Horizon | None = None
@@ -137,5 +140,7 @@ class PlannedTask(PlanTask):
     version: Version
     created_at: datetime
     updated_at: datetime
-    history: list[dict]
+    history: list[TaskHistoryEntry]
+    execution: TaskExecution
+    ended_additional_assignee_membership_ids: list[UUID]
     impact: TaskImpact

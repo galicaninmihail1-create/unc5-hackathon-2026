@@ -1,0 +1,51 @@
+"""SQLite v10 adds task-owned blockers, command receipts and collaborators."""
+
+EXECUTION_SCHEMA = (
+    """CREATE TABLE task_blockers (
+        id TEXT PRIMARY KEY NOT NULL,
+        project_id TEXT NOT NULL,
+        plan_id TEXT NOT NULL,
+        task_id TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK(kind IN ('technical','coordination','external','other')),
+        description TEXT NOT NULL,
+        related_task_id TEXT CHECK(related_task_id<>task_id),
+        author_id TEXT NOT NULL REFERENCES users(id),
+        created_at TEXT NOT NULL,
+        resolved_by TEXT REFERENCES users(id),
+        resolved_at TEXT,
+        resolution TEXT,
+        CHECK((resolved_at IS NULL) = (resolved_by IS NULL)
+            AND (resolved_at IS NULL) = (resolution IS NULL)),
+        FOREIGN KEY(task_id,project_id,plan_id)
+            REFERENCES plan_tasks(task_id,project_id,plan_id) ON DELETE CASCADE,
+        FOREIGN KEY(related_task_id,project_id,plan_id)
+            REFERENCES plan_tasks(task_id,project_id,plan_id)
+    )""",
+    "CREATE INDEX idx_task_blockers_lookup ON task_blockers(project_id,task_id,resolved_at)",
+    """CREATE TABLE task_execution_requests (
+        project_id TEXT NOT NULL,
+        key TEXT NOT NULL,
+        plan_id TEXT NOT NULL,
+        task_id TEXT NOT NULL,
+        actor_id TEXT NOT NULL REFERENCES users(id),
+        input TEXT NOT NULL CHECK(json_valid(input)),
+        result TEXT NOT NULL CHECK(json_valid(result)),
+        PRIMARY KEY(project_id,key),
+        FOREIGN KEY(task_id,project_id,plan_id)
+            REFERENCES plan_tasks(task_id,project_id,plan_id) ON DELETE CASCADE
+    )""",
+    """CREATE TABLE task_collaborators (
+        project_id TEXT NOT NULL,
+        plan_id TEXT NOT NULL,
+        task_id TEXT NOT NULL,
+        membership_id TEXT NOT NULL,
+        ended_at TEXT,
+        PRIMARY KEY(task_id,membership_id),
+        FOREIGN KEY(task_id,project_id,plan_id)
+            REFERENCES plan_tasks(task_id,project_id,plan_id) ON DELETE CASCADE,
+        FOREIGN KEY(membership_id,project_id) REFERENCES project_memberships(id,project_id)
+    )""",
+    "CREATE INDEX idx_task_collaborators_project ON task_collaborators(project_id,task_id)",
+    """CREATE INDEX idx_task_collaborators_membership
+       ON task_collaborators(project_id,membership_id) WHERE ended_at IS NULL""",
+)

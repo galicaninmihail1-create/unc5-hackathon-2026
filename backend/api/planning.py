@@ -3,9 +3,17 @@
 from typing import Annotated
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Request
+from fastapi import APIRouter, Depends, Header, Request
 
-from backend.api.auth import Auth, CurrentUser, project_access, require_csrf
+from backend.api.auth import Auth, CookieToken, CurrentUser, project_access, require_csrf
+from backend.api.execution_models import (
+    ActionAvailability,
+    BlockerWrite,
+    ResolveBlocker,
+    TaskBlocker,
+    TaskHistoryEntry,
+    TransitionWrite,
+)
 from backend.api.hako import Jobs, Key, Limit, Offset, Start
 from backend.api.models import ErrorResponse
 from backend.api.plan_models import ApprovePlan, DraftWrite, ExpectedVersion, PlannedTask
@@ -138,16 +146,97 @@ def my_tasks(project_id: str, service: Planning, user: CurrentUser) -> list[dict
     return service.my_tasks(project_id, user.id)
 
 
-@router.post(
-    "/plan/tasks/{task_id}/start",
-    response_model=PlannedTask,
-    response_model_exclude_unset=True,
-    dependencies=[Depends(require_project_member)],
+class TaskDetail(PlannedTask):
+    actions: dict[str, ActionAvailability]
+
+
+execution = APIRouter(
+    prefix="/plan/tasks/{task_id}", dependencies=[Depends(require_project_member)]
 )
+OptionalKey = Annotated[
+    str | None, Header(alias="Idempotency-Key", pattern=r"^[A-Za-z0-9._:-]{1,100}$")
+]
+
+
+@execution.get("", response_model=TaskDetail, response_model_exclude_unset=True)
+def get_task(project_id: str, task_id: UUID, service: Planning, user: CurrentUser) -> dict:
+    return service.task(project_id, user.id, str(task_id))
+
+
+@execution.post("/start", response_model=PlannedTask, response_model_exclude_unset=True)
 def start_task(
-    project_id: str, task_id: UUID, service: Planning, user: CurrentUser, body: ExpectedVersion
+    project_id: str,
+    task_id: UUID,
+    service: Planning,
+    user: CurrentUser,
+    body: ExpectedVersion,
+    token: CookieToken,
+    key: OptionalKey = None,
 ) -> dict:
-    return service.start_task(project_id, user.id, str(task_id), body.expected_version)
+    command = TransitionWrite(expected_version=body.expected_version, action="start")
+    return service.change_task(project_id, user.id, str(task_id), command, key, token)
+
+
+@execution.post("/transitions", response_model=PlannedTask, response_model_exclude_unset=True)
+def change_task(
+    project_id: str,
+    task_id: UUID,
+    service: Planning,
+    user: CurrentUser,
+    body: TransitionWrite,
+    key: Key,
+    token: CookieToken,
+) -> dict:
+    return service.change_task(project_id, user.id, str(task_id), body, key, token)
+
+
+@execution.get("/blockers", response_model=list[TaskBlocker], response_model_exclude_unset=True)
+def list_blockers(project_id: str, task_id: UUID, service: Planning, user: CurrentUser) -> list:
+    return service.blockers(project_id, user.id, str(task_id))
+
+
+@execution.post("/blockers", response_model=PlannedTask, response_model_exclude_unset=True)
+def add_blocker(
+    project_id: str,
+    task_id: UUID,
+    service: Planning,
+    user: CurrentUser,
+    body: BlockerWrite,
+    key: Key,
+    token: CookieToken,
+) -> dict:
+    return service.change_task(project_id, user.id, str(task_id), body, key, token)
+
+
+@execution.post(
+    "/blockers/{blocker_id}/resolve", response_model=PlannedTask, response_model_exclude_unset=True
+)
+def resolve_blocker(
+    project_id: str,
+    task_id: UUID,
+    blocker_id: UUID,
+    service: Planning,
+    user: CurrentUser,
+    body: ResolveBlocker,
+    key: Key,
+    token: CookieToken,
+) -> dict:
+    return service.change_task(
+        project_id, user.id, str(task_id), body, key, token, blocker_id=str(blocker_id)
+    )
+
+
+@execution.get("/history", response_model=list[TaskHistoryEntry], response_model_exclude_unset=True)
+def task_history(
+    project_id: str,
+    task_id: UUID,
+    service: Planning,
+    user: CurrentUser,
+    limit: Limit = 30,
+    offset: Offset = 0,
+) -> list:
+    return service.history(project_id, user.id, str(task_id), limit, offset)
 
 
 router.include_router(plan)
+router.include_router(execution)
