@@ -109,8 +109,8 @@ def point_state(
     if point.get("requires_integration_evidence"):
         try:
             integration_runs(conn, project, point["id"], tasks)
-        except DomainError:
-            blockers.append("integration_evidence_required")
+        except DomainError as error:
+            blockers.append(error.code)
     for task in linked.values():
         result = task.get("result")
         ready = (
@@ -153,6 +153,7 @@ def point_state(
         "readiness_criteria": point["readiness_criteria"],
         "expected_artifacts": point["expected_artifacts"],
         "verification_rules": point["verification_rules"],
+        "integration_scope": point.get("integration_scope"),
     }
 
 

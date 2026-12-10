@@ -426,6 +426,8 @@ def validate_plan(
 
     for point in plan.milestones:
         linked = tasks_by_point[point.local_id]
+        if point.integration_scope and not point.requires_integration_evidence:
+            errors.append({"code": "integration_point_required", "milestone_id": point.local_id})
         if not linked:
             errors.append({"code": "milestone_without_tasks", "milestone_id": point.local_id})
         _check_calendar(

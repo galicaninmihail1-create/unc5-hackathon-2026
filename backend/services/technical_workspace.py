@@ -18,6 +18,7 @@ from backend.services.projects import now
 from backend.services.task_results import evidence_rows, evidence_usable, revision_for
 from backend.services.technical_state import (
     VERSION_LINKS,
+    annotation_results,
     current_resources,
     latest_run,
     revision,
@@ -271,6 +272,10 @@ def phase_view(conn: Connection, row: dict, active: list[dict], tasks: dict) -> 
     data = row["data"]
     by_id = {item["id"]: item for item in active}
     current = row["state"] == "approved" and version_links_current(data, by_id)
+    if row["kind"] == "binding" and data["result_id"] in annotation_results(
+        conn, row["project_id"]
+    ):
+        current = False
     status = None
     if row["kind"] == "run":
         latest = latest_run(by_id, data["scenario_revision_id"])

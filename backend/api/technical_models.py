@@ -1,5 +1,6 @@
 """Bounded specifications and records for the technical workspace."""
 
+import re
 from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
@@ -26,8 +27,15 @@ class ResourceLink(LobbyModel):
     @field_validator("url")
     @classmethod
     def public_url(cls, value: HttpUrl) -> HttpUrl:
-        if value.username or value.password or value.query or value.fragment:
-            raise ValueError("Provide a static HTTP(S) link without credentials or URL parameters")
+        if value.username or value.password:
+            raise ValueError("URL credentials are forbidden")
+        if value.query and not (
+            value.host in {"figma.com", "www.figma.com"}
+            and re.fullmatch(r"node-id=[0-9]+(?:-|%3[Aa]|:)[0-9]+", value.query)
+        ):
+            raise ValueError("Only a numeric Figma node-id is accepted as a URL parameter")
+        if value.fragment and not re.fullmatch(r"[a-zA-Z0-9_-]{1,120}", value.fragment):
+            raise ValueError("Use a section anchor without credentials or parameters")
         return value
 
 
@@ -283,6 +291,7 @@ class ResourceState(LobbyModel):
 
 class ResultTechnicalContext(LobbyModel):
     result_id: UUID
+    basis_provenance: Literal["review_basis", "historical_annotation", "none"]
     current: bool
     component_revisions: list[UUID]
     contract_revisions: list[UUID]

@@ -6,9 +6,10 @@ from uuid import uuid4
 
 import pytest
 from test_auth import COOKIE, browser, register
-from test_execution import materialize, route
-from test_planning import create_app, minute
-from test_results import move, revision, verdict, write
+from test_execution import add, materialize, resolve, route
+from test_planning import approve as approve_plan
+from test_planning import content, create_app, minute, save, setup, task, window
+from test_results import log, move, revision, verdict, write
 from test_verification import critical_plan, proof, require
 
 BASE = "/technical-workspace"
@@ -50,7 +51,7 @@ def by_revision(client, path, revision_id):
     return require(client.get(f"{path}{BASE}/revisions/{revision_id}"), 200)
 
 
-def build_plan(lead, reviewer, *, joint=False):
+def build_plan(lead, reviewer, *, joint=False, chain=False):
     def edit(path, req, owner, plan):
         critical_plan(lead, reviewer)(path, req, owner, plan)
         root, independent = plan["tasks"]
@@ -58,6 +59,25 @@ def build_plan(lead, reviewer, *, joint=False):
         if joint:
             root["confirmation_policy"] = "milestone"
         independent.update(depends_on=[], milestone_id=None, confirmation_policy="self")
+        if chain:
+            member = root["reviewer_membership_id"]
+            independent.update(
+                confirmation_policy="reviewer",
+                reviewer_membership_id=member,
+                work_intervals=[window(0, 30)],
+                estimate_minutes=30,
+                deadline=minute(30),
+            )
+            root.update(
+                depends_on=["B"],
+                work_intervals=[window(30, 50)],
+                estimate_minutes=20,
+                deadline=minute(50),
+            )
+            plan["tasks"].append(
+                task("C", owner, req, 50, 60, depends_on=[], confirmation_policy="self")
+            )
+            plan["milestones"][0]["integration_scope"] = "final"
         plan["milestones"][0]["requires_integration_evidence"] = True
 
     return edit
@@ -103,6 +123,46 @@ def create_technical_context(lead, path, member, owner, card):
     return workspace, producer, consumer, contract, contract_data, artifacts
 
 
+def ordinary_round_trip(lead, reviewer, path, card, output):
+    url = route(path, card)
+    criterion = card["criteria"][0]["id"]
+    move(lead, url, "start", 1).raise_for_status()
+    first = require(add(lead, url, 2, "Awaiting a sample", key="sample-block"), 200)
+    second = require(add(lead, url, 3, "Awaiting an environment", key="env-block"), 200)
+    causes = second["execution"]["blockers"]
+    require(resolve(lead, url, first["execution"]["blockers"][0]["id"], 4), 200)
+    assert lead.get(url).json()["status"] == "blocked"
+    remaining = next(cause for cause in causes if cause["description"] == "Awaiting an environment")
+    require(resolve(lead, url, remaining["id"], 5), 200)
+    assert lead.get(url).json()["status"] == "in_progress"
+    first_result, _ = revision(lead, path, url, 6, criterion, key="ordinary-one")
+    require(log(lead, first_result, 7, criterion), 201)
+    move(lead, url, "submit_for_review", 8, first_result).raise_for_status()
+    refusal = require(verdict(reviewer, first_result, 9, criterion, result="changes_required"), 201)
+    move(
+        reviewer, url, "request_changes", 10, first_result, review_id=refusal["id"]
+    ).raise_for_status()
+    second_result, _ = revision(lead, path, url, 11, criterion, key="ordinary-two")
+    body = output.encode()
+    attachment = require(
+        lead.post(
+            second_result + "/attachments",
+            params={
+                "filename": "component-check.log",
+                "criterion_id": criterion,
+                "expected_version": 12,
+            },
+            headers={"Idempotency-Key": "ordinary-bytes"},
+            content=body,
+        ),
+        201,
+    )["id"]
+    move(lead, url, "submit_for_review", 13, second_result, result_version=2).raise_for_status()
+    verdict(reviewer, second_result, 14, criterion, evidence=[attachment]).raise_for_status()
+    move(reviewer, url, "complete", 15, second_result, result_version=2).raise_for_status()
+    return second_result + "/attachments/" + attachment
+
+
 def exercise_integration(
     lead,
     reviewer,
@@ -110,15 +170,54 @@ def exercise_integration(
     observed="The consumer read value 12",
     change="contract",
     negative=False,
+    chain=False,
+    run_fake=None,
+    observe_upgrade=None,
 ):
     register(lead, "lead")
-    reviewer_user = register(reviewer, "reviewer").json()
-    path, approved_plan, (card, independent) = materialize(
-        lead,
-        member=reviewer,
-        change=build_plan(lead, reviewer_user["id"], joint=change == "reopen"),
-    )
-    owner, member = card["assignee_membership_id"], card["reviewer_membership_id"]
+    joint = change == "reopen" or chain
+    if reviewer is None:
+        path, _, req, owner, passport = setup(lead)
+        plan = content(owner, req)
+        plan["tasks"][0].update(
+            priority="critical",
+            confirmation_policy="evidence",
+            integration=True,
+            milestone_id="demo",
+            review_limitation="Solo scope confirmed",
+        )
+        plan["tasks"][1].update(depends_on=[], milestone_id=None, confirmation_policy="self")
+        plan["milestones"][0]["requires_integration_evidence"] = True
+        save(lead, path, passport, plan).raise_for_status()
+        approved_plan = require(
+            approve_plan(lead, path, accepted_risk_reason="Solo with actual documented checks"), 200
+        )
+        card, independent = lead.get(path + "/plan").json()["tasks"]
+        reviewer, member = lead, owner
+        self_url = route(path, independent)
+        self_criterion = independent["criteria"][0]["id"]
+        move(lead, self_url, "start", 1).raise_for_status()
+        self_result, _ = revision(lead, path, self_url, 2, self_criterion, key="solo-self")
+        move(lead, self_url, "submit_for_review", 3, self_result).raise_for_status()
+        verdict(lead, self_result, 4, self_criterion).raise_for_status()
+        move(lead, self_url, "complete", 5, self_result).raise_for_status()
+    else:
+        reviewer_user = register(reviewer, "reviewer").json()
+        path, approved_plan, cards = materialize(
+            lead,
+            member=reviewer,
+            change=build_plan(lead, reviewer_user["id"], joint=joint, chain=chain),
+        )
+        card, independent = cards[:2]
+        owner, member = card["assignee_membership_id"], card["reviewer_membership_id"]
+    attachment_url = None
+    if chain:
+        assert not lead.get(route(path, card)).json()["actions"]["start"]["allowed"]
+        ordinary = independent
+        independent = cards[2]
+        move(lead, route(path, independent), "start", 1).raise_for_status()
+        attachment_url = ordinary_round_trip(lead, reviewer, path, ordinary, observed)
+        assert lead.get(route(path, card)).json()["actions"]["start"]["allowed"]
     _, producer, consumer, contract, contract_data, artifacts = create_technical_context(
         lead,
         path,
@@ -172,11 +271,14 @@ def exercise_integration(
         201,
     )["id"]
     move(lead, task_url, "submit_for_review", 4, result).raise_for_status()
+    manual = {"manual_reason": "Hako disabled", "limitations": ["Local run only"]}
+    if run_fake:
+        manual = run_fake(lead, result, criterion, 5)
+    else:
+        assert lead.get(result + "/critical-review").json()["state"] == "unavailable"
     verdict(
         reviewer, result, 5, criterion, evidence=[evidence], verification_kind="documented_check"
     ).raise_for_status()
-    manual = {"manual_reason": "Hako disabled", "limitations": ["Local run only"]}
-    joint = change == "reopen"
     if joint:
         signed = write(
             reviewer,
@@ -227,12 +329,13 @@ def exercise_integration(
     assert (
         require(lead.get(f"{path}{BASE}/revisions/{run['id']}"), 200)["verification"] == "pending"
     )
-    assert (
-        approve(
-            reviewer, path, run, "unauthorized", outcome="passed", method="Read log"
-        ).status_code
-        == 403
-    )
+    if reviewer is not lead:
+        assert (
+            approve(
+                reviewer, path, run, "unauthorized", outcome="passed", method="Read log"
+            ).status_code
+            == 403
+        )
     require(
         approve(lead, path, run, "pass", outcome="passed", method="Observed actual output"), 200
     )
@@ -282,6 +385,47 @@ def exercise_integration(
         assert lead.get(path + "/requirements/verification").json()["items"][0]["version"] == 0
     require(write(lead, point + "/confirmations", "point", **check), 201)
     assert lead.get(point).json()["state"] == "confirmed"
+    if negative:
+        regression = require(
+            draft(
+                reviewer,
+                path,
+                "regression-run",
+                run_data | {"errors": ["Consumer rejected the reply"]},
+            ),
+            201,
+        )
+        assert lead.get(point).json()["state"] == "confirmed"
+        require(
+            approve(lead, path, regression, "regression", outcome="failed", method="Observed"), 200
+        )
+        assert lead.get(point).json()["state"] == "needs_review"
+        assert (
+            write(
+                lead, point + "/confirmations", "use-old-pass", **(check | {"expected_version": 1})
+            ).status_code
+            == 409
+        )
+        repaired = require(draft(reviewer, path, "repaired-run", run_data), 201)
+        require(approve(lead, path, repaired, "repaired", outcome="passed", method="Observed"), 200)
+        next_req = check["requirement_decisions"][req] | {"expected_version": 1}
+        require(
+            write(
+                lead,
+                point + "/confirmations",
+                "restore-point",
+                **(
+                    check
+                    | {
+                        "expected_version": 1,
+                        "integration_run_ids": [repaired["id"]],
+                        "requirement_decisions": {req: next_req},
+                    }
+                ),
+            ),
+            201,
+        )
+        assert lead.get(point).json()["state"] == "confirmed"
     candidate = None
     if change == "contract":
         candidate = require(
@@ -326,12 +470,143 @@ def exercise_integration(
     assert by_revision(lead, path, run["id"])["verification"] == "needs_review"
     if change != "reopen":
         assert not lead.get(result + "/technical-context").json()["current"]
-    assert lead.get(route(path, independent)).json()["actions"]["start"]["allowed"]
+    unaffected = lead.get(route(path, independent)).json()
+    if chain:
+        assert unaffected["status"] == "in_progress" and unaffected["version"] == 2
+    elif independent["confirmation_policy"] != "self" or unaffected["status"] != "done":
+        assert unaffected["actions"]["start"]["allowed"]
     if candidate:
         affected = require(lead.get(f"{path}{BASE}/revisions/{candidate['id']}/impact"), 200)
         assert affected["task_ids"] == [card["id"]]
         assert scenario["resource_id"] in affected["scenario_ids"]
     assert lead.get(path + "/plan").json()["approved"] == approved_plan
+    if chain:
+        current = lead.get(task_url).json()["version"]
+        move(
+            lead, task_url, "reopen", current, result, reason="Contract changed"
+        ).raise_for_status()
+        next_result, version = revision(lead, path, task_url, current + 1, criterion, key="redo")
+        require(
+            draft(
+                lead,
+                path,
+                "rebind",
+                binding
+                | {
+                    "result_id": next_result.rsplit("/", 1)[-1],
+                    "contract_revisions": [candidate["id"]],
+                },
+            ),
+            201,
+        )
+        after = observe_upgrade() if observe_upgrade else observed
+        inspected = require(
+            write(
+                lead,
+                next_result + "/evidence",
+                "updated-observation",
+                expected_version=version,
+                criterion_id=criterion,
+                kind="check_log",
+                text=after,
+            ),
+            201,
+        )["id"]
+        move(
+            lead, task_url, "submit_for_review", version + 1, next_result, result_version=2
+        ).raise_for_status()
+        assessment = run_fake(lead, next_result, criterion, version + 2) if run_fake else manual
+        verdict(
+            reviewer,
+            next_result,
+            version + 2,
+            criterion,
+            evidence=[inspected],
+            verification_kind="documented_check",
+        ).raise_for_status()
+        require(
+            write(
+                reviewer,
+                next_result + "/critical-review/decisions",
+                "renewed-review",
+                expected_version=version + 3,
+                **assessment,
+            ),
+            201,
+        )
+        new_scenario = require(
+            draft(
+                lead,
+                path,
+                "updated-scenario",
+                data | {"contract_revisions": [candidate["id"]]},
+                resource=scenario["resource_id"],
+                version=1,
+            ),
+            201,
+        )
+        require(approve(lead, path, new_scenario, "accept-updated-scenario"), 200)
+        new_proof = proof(card, next_result, criterion, inspected) | {"result_version": 2}
+        renewed = require(
+            draft(
+                reviewer,
+                path,
+                "updated-run",
+                run_data
+                | {
+                    "scenario_revision_id": new_scenario["id"],
+                    "contract_revisions": [candidate["id"]],
+                    "observed_result": after,
+                    "proofs": [new_proof],
+                },
+            ),
+            201,
+        )
+        require(
+            approve(
+                lead,
+                path,
+                renewed,
+                "confirm-updated-run",
+                outcome="passed",
+                method="Observed new interface",
+            ),
+            200,
+        )
+        require(
+            write(
+                lead,
+                point + "/confirmations",
+                "confirm-updated-point",
+                **(
+                    check
+                    | {
+                        "expected_version": 1,
+                        "integration_run_ids": [renewed["id"]],
+                        "tasks": [
+                            {
+                                "task_id": card["id"],
+                                "task_version": version + 4,
+                                "result_id": new_proof["result_id"],
+                                "result_version": 2,
+                            }
+                        ],
+                        "criteria": [check["criteria"][0] | {"proof": new_proof}],
+                        "artifacts": [check["artifacts"][0] | {"proof": new_proof}],
+                        "requirement_decisions": {
+                            req: check["requirement_decisions"][req]
+                            | {
+                                "expected_version": 1,
+                                "proofs": [new_proof],
+                            }
+                        },
+                    }
+                ),
+            ),
+            201,
+        )
+        assert lead.get(point).json()["state"] == "confirmed"
+        return path, point, contract, run, attachment_url
     return path, point, contract, run
 
 
