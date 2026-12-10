@@ -392,11 +392,26 @@ def validate_plan(
             and reviewer not in mentor_reviewers
         ):
             errors.append({"code": "invalid_reviewer", "task_id": task_id})
-        if task.confirmation_policy == "reviewer" and (
-            not task.reviewer_membership_id or reviewer in participants
+        solo_evidence = (
+            len(people) == 1
+            and task.confirmation_policy == "evidence"
+            and bool(task.review_limitation)
+            and not task.reviewer_membership_id
+        )
+        if (task.confirmation_policy == "reviewer" or task.priority == "high") and (
+            (not task.reviewer_membership_id and not solo_evidence) or reviewer in participants
         ):
             errors.append({"code": "independent_reviewer_required", "task_id": task_id})
-        if task.priority == "critical" and task.confirmation_policy != "reviewer":
+        named_milestone_reviewer = (
+            task.confirmation_policy == "milestone"
+            and task.reviewer_membership_id
+            and reviewer not in participants
+        )
+        if (
+            task.priority == "critical"
+            and task.confirmation_policy != "reviewer"
+            and not named_milestone_reviewer
+        ):
             if len(people) > 1:
                 errors.append({"code": "critical_reviewer_required", "task_id": task_id})
             elif task.confirmation_policy != "evidence" or not task.review_limitation:

@@ -28,9 +28,11 @@ from backend.services.hako_proposals import ProposalService
 from backend.services.launch import LaunchService
 from backend.services.lobby import LobbyService
 from backend.services.memberships import MembershipService
+from backend.services.milestone_verification import MilestoneVerificationService
 from backend.services.plan_calendar import utc_now
 from backend.services.planning import PlanningService
 from backend.services.projects import ProjectService
+from backend.services.verification import VerificationService
 
 logger = logging.getLogger(__name__)
 
@@ -101,7 +103,9 @@ def create_app(
     app.state.hako_proposals = ProposalService(app.state.hako_jobs)
     app.state.lobby = LobbyService(database, settings)
     app.state.launch = LaunchService(database)
-    app.state.planning = PlanningService(database, planning_clock)
+    app.state.milestone_verification = MilestoneVerificationService(database)
+    app.state.verification = VerificationService(database)
+    app.state.planning = PlanningService(database, planning_clock, settings=settings)
     app.state.cases = CaseService(database, app.state.hako_jobs)
     app.state.coach = CoachService(projects)
 

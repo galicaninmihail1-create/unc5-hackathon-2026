@@ -16,6 +16,7 @@ from backend.ai.case_analysis import (
 from backend.api.launch_models import ConceptsProposal, RolesContent
 from backend.api.lobby_models import EventDetails
 from backend.api.plan_models import PlanContent
+from backend.api.verification_models import HakoResultReview
 from backend.database.launch import participants, stages
 from backend.services.errors import DomainError
 from backend.services.launch import (
@@ -34,6 +35,13 @@ _RULES = (
     "Требования с origin=organizer исходят от организаторов. Остальные — рабочие решения команды."
 )
 INSTRUCTIONS = {
+    "result_review": (
+        "Оцени согласованность каждого критерия с реально доступными фрагментами. "
+        "Ссылайся только на ID текстовых фрагментов по данному критерию. "
+        "Репозитории, URL и бинарные вложения не анализировались. "
+        "Выделяй противоречия и пробелы, указывай допущения и проверяемые действия. "
+        "Не заявляй выполненные проверки. Результат является аналитическим предложением."
+    ),
     "role_suggestion": (
         "Предложи предварительные рабочие роли по подтверждённому составу и требованиям. "
         "Ссылайся в evidence_fields только на заполненные поля анкеты назначенного участника. "
@@ -65,6 +73,7 @@ INSTRUCTIONS = {
     ),
 }
 SCHEMAS = {
+    "result_review": HakoResultReview,
     "role_suggestion": RolesContent,
     "concept_generation": ConceptsProposal,
     "role_refinement": RolesContent,
@@ -146,6 +155,32 @@ def validate_launch(reply: AnalysisReply, context: dict) -> tuple[dict, list[str
     except (ValueError, RecursionError):
         raise InvalidAnalysis("invalid_json") from None
     operation = context["operation"]
+    if operation == "result_review":
+        try:
+            assessment = HakoResultReview.model_validate(value).model_dump(mode="json")
+        except ValidationError:
+            raise InvalidAnalysis("result_review_schema") from None
+        for field in ("task_id", "result_id", "result_version"):
+            if assessment[field] != context[field]:
+                raise InvalidAnalysis("result_review_identifier")
+        findings = assessment["findings"]
+        if sorted(f["criterion_id"] for f in findings) != sorted(
+            criterion["id"] for criterion in context["criteria"]
+        ):
+            raise InvalidAnalysis("result_review_criteria")
+        available = {
+            material["id"]: material["criterion_id"]
+            for material in context["materials"]
+            if material["text_excerpt"]
+        }
+        for finding in findings:
+            if any(
+                available.get(item) != finding["criterion_id"] for item in finding["evidence_ids"]
+            ):
+                raise InvalidAnalysis("result_review_evidence")
+            if finding["disposition"] == "consistent" and not finding["evidence_ids"]:
+                raise InvalidAnalysis("result_review_no_evidence")
+        return assessment, ["human_review_required"]
     people, requirements_ = context["people"], context["requirements"]
     try:
         if operation == "plan_generation":
