@@ -30,6 +30,7 @@ python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload
 - Проверка сервера и БД: `GET /api/v1/health`.
 - Схемы материалов/встреч: `GET /api/v1/schemas`.
 - [API-контракты и примеры](docs/API.md).
+- [OpenAPI BE-007 Final](docs/OPENAPI_BE-007_FINAL.json) · [изменения для клиентов](docs/API_CONTRACT_BE-007_DIFF.md) · [проверки](TESTING.md).
 - [Передача работы команде и ограничения](docs/BACKEND.md).
 
 БД создаётся автоматически в `backend/database/unc5.sqlite3` и сохраняется после
