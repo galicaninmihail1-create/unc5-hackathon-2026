@@ -4,14 +4,21 @@ import asyncio
 import logging
 import signal
 import sqlite3
+from collections.abc import Awaitable, Callable
+from functools import partial
 
-from backend.ai.case_analysis import AnalysisProvider, InvalidAnalysis, validate_analysis
+from backend.ai.case_analysis import (
+    AnalysisProvider,
+    AnalysisReply,
+    InvalidAnalysis,
+    validate_analysis,
+)
 from backend.ai.launch_analysis import validate_launch
 from backend.ai.provider import GigaChatProvider
 from backend.config import Settings
 from backend.database.store import Database
 from backend.services.errors import DomainError
-from backend.services.hako_jobs import SAFE_ERRORS, JobService
+from backend.services.hako_jobs import SAFE_ERRORS, JobService, PreparedContext
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +34,21 @@ class Worker:
         await self.run(*claimed)
         return True
 
+    def _prepare_reply(
+        self, prepared: PreparedContext, repair_code: str | None
+    ) -> Callable[[], Awaitable[AnalysisReply]]:
+        provider = self.provider
+        if isinstance(provider, GigaChatProvider):
+            prompt = provider.prepare_prompt(prepared.operation, prepared.text, repair_code)
+            return partial(provider.send_prompt, prompt)
+
+        async def send() -> AnalysisReply:
+            if prepared.operation == "case_analysis":
+                return await provider.analyze_case(prepared.text, repair_code)
+            return await provider.analyze_launch(prepared.operation, prepared.text, repair_code)
+
+        return send
+
     async def run(self, job: str, token: str) -> None:
         try:
             prepared = await asyncio.to_thread(self.jobs.context, job, token)
@@ -38,6 +60,13 @@ class Worker:
         case = prepared.validation
         repair_code = None
         for repair in (False, True):
+            try:
+                send = self._prepare_reply(prepared, repair_code)
+            except DomainError as exc:
+                await asyncio.to_thread(
+                    self.jobs.complete, job, token, error=exc.code, prepared=prepared
+                )
+                return
             reserved = await asyncio.to_thread(self.jobs.reserve, job, token, repair)
             if reserved is None:
                 return
@@ -47,21 +76,16 @@ class Worker:
                 return
             try:
                 async with asyncio.timeout(self.jobs.timeout):
-                    if prepared.operation == "case_analysis":
-                        reply = await self.provider.analyze_case(prepared.text, repair_code)
-                    else:
-                        reply = await self.provider.analyze_launch(
-                            prepared.operation, prepared.text, repair_code
-                        )
+                    reply = await send()
             except TimeoutError:
-                await self._failure(job, token, reserved, "ai_timeout", repair)
+                await self._failure(job, token, reserved, "ai_timeout", repair, prepared)
                 return
             except DomainError as error:
                 code = error.code if error.code in SAFE_ERRORS else "ai_unavailable"
-                await self._failure(job, token, reserved, code, repair)
+                await self._failure(job, token, reserved, code, repair, prepared)
                 return
             except Exception:
-                await self._failure(job, token, reserved, "ai_unavailable", repair)
+                await self._failure(job, token, reserved, "ai_unavailable", repair, prepared)
                 return
             try:
                 result, notes = (
@@ -88,7 +112,9 @@ class Worker:
                 )
                 return
 
-    async def _failure(self, job: str, token: str, call: str, error: str, repair: bool) -> None:
+    async def _failure(
+        self, job: str, token: str, call: str, error: str, repair: bool, prepared: PreparedContext
+    ) -> None:
         await asyncio.to_thread(self.jobs.usage, call, None, error)
         notes = ["repair_failed", error] if repair else None
         await asyncio.to_thread(
@@ -98,6 +124,7 @@ class Worker:
             error=error,
             retry=not repair,
             notes=notes,
+            prepared=prepared,
         )
 
     async def serve(self, stop: asyncio.Event) -> None:

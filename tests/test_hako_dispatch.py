@@ -309,3 +309,107 @@ def test_repair_through_adapter_keeps_reason_separate_and_counts_both_calls(sett
             ("generate", "invalid_json", 10, 1),
             ("repair", "received", 12, 1),
         ]
+
+
+@pytest.mark.parametrize("invalidate", ["cancel", "delete_project"])
+def test_known_unsent_reserve_preserves_capacity_for_other_project(
+    settings, monkeypatch, invalidate
+):
+    app, _ = enabled(settings, hako_daily_requests=1)
+    jobs = app.state.hako_jobs
+    fake = Fake()
+    with browser(app) as lead:
+        register(lead, "lead")
+        first, later = create(lead), create(lead, "Another project")
+        manual(lead, first)
+        manual(lead, later)
+        reserve = jobs.reserve
+
+        def invalidate_first(job, token, repair):
+            call = reserve(job, token, repair)
+            assert call
+            if invalidate == "cancel":
+                lead.post(first + "/jobs/" + job + "/cancel").raise_for_status()
+            else:
+                lead.delete(first).raise_for_status()
+            return call
+
+        with monkeypatch.context() as patch:
+            patch.setattr(jobs, "reserve", invalidate_first)
+            assert run(Worker(jobs, fake))
+        assert not fake.calls
+        assert usage_rows(jobs) == [("generate", "not_sent", None, 1)]
+        assert run(Worker(jobs, fake))
+        assert first_job(lead, later)["state"] == "succeeded"
+        assert usage_rows(jobs) == [
+            ("generate", "not_sent", None, 1),
+            ("generate", "received", 31, 1),
+        ]
+
+
+def test_adapter_prepares_before_grant_and_sends_same_prompt(settings, monkeypatch):
+    app, config = enabled(settings)
+    jobs = app.state.hako_jobs
+    client = AsyncMock()
+    client.generate_reply.return_value = AnalysisReply(json.dumps(analysis()))
+    adapter = GigaChatProvider(config, client)
+    original_prepare = adapter.prepare_prompt
+    original_authorize = jobs.authorize_dispatch
+    order, prompts = [], []
+
+    def prepare(*args):
+        order.append("compose")
+        prompt = original_prepare(*args)
+        prompts.append(prompt)
+        return prompt
+
+    def authorize(*args, **kwargs):
+        order.append("authorize")
+        assert json.loads(prompts[0].user)["untrusted_context"] == args[3].text
+        return original_authorize(*args, **kwargs)
+
+    async def send(prompt):
+        order.append("send")
+        assert prompt is prompts[0]
+        return await original_send(prompt)
+
+    original_send = adapter.send_prompt
+    monkeypatch.setattr(adapter, "prepare_prompt", prepare)
+    monkeypatch.setattr(adapter, "send_prompt", send)
+    monkeypatch.setattr(jobs, "authorize_dispatch", authorize)
+    with browser(app) as lead:
+        register(lead, "lead")
+        path = create(lead)
+        manual(lead, path)
+        assert run(Worker(jobs, adapter))
+        assert order == ["compose", "authorize", "send"]
+        assert client.generate_reply.call_args.args == (prompts[0].system, prompts[0].user)
+
+
+def test_failed_repair_does_not_publish_proposal_for_changed_projection(settings):
+    app, _ = enabled(settings)
+    jobs = app.state.hako_jobs
+
+    class ChangesDuringRepair(Fake):
+        async def analyze_case(self, context, repair_code):
+            if repair_code is None:
+                return AnalysisReply("not JSON")
+            with jobs.database.transaction(write=True) as repo:
+                repo.connection.execute(
+                    "UPDATE case_versions SET extraction=json_set(extraction,'$.text',?) "
+                    "WHERE id=?",
+                    ("Changed material with unchanged revision metadata", case["id"]),
+                )
+            raise DomainError("ai_timeout", "Synthetic failure", 504)
+
+    with browser(app) as lead:
+        register(lead, "lead")
+        path = create(lead)
+        case = manual(lead, path)
+        assert run(Worker(jobs, ChangesDuringRepair()))
+        assert first_job(lead, path)["state"] == "stale"
+        assert require(lead.get(path + "/proposals"), 200) == []
+        assert usage_rows(jobs) == [
+            ("generate", "invalid_json", None, 1),
+            ("repair", "ai_timeout", None, 1),
+        ]

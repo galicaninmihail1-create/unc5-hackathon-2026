@@ -82,6 +82,14 @@ INSTRUCTION_VERSION = "case-analysis-1"
 SCHEMA_VERSION = "case-analysis-1"
 
 
+def daily_reserved_calls(conn: Connection, now: float) -> int:
+    day = int(now) // 86400 * 86400
+    return conn.execute(
+        "SELECT count(*) FROM ai_usage WHERE reserved_at>=? AND outcome IS NOT 'not_sent'",
+        (day,),
+    ).fetchone()[0]
+
+
 def authority_version(conn: Connection, project: str) -> str | None:
     row = conn.execute(
         """SELECT id FROM membership_events WHERE project_id=? AND kind='ownership_transferred'

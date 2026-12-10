@@ -9,7 +9,7 @@ from backend.ai.case_analysis import MAX_CONTEXT
 from backend.ai.hako_context import restricted_text, select_fields
 from backend.api.verification_models import CriticalHumanReview
 from backend.config import Settings
-from backend.database.hako import authority_version
+from backend.database.hako import authority_version, daily_reserved_calls
 from backend.database.membership import active_role
 from backend.database.store import encode
 from backend.services.errors import DomainError
@@ -131,10 +131,8 @@ def input_for(
 
 
 def prompt_context(payload: dict) -> tuple[str, dict]:
-    from backend.ai.launch_analysis import prompt
-
     encoded = encode({"untrusted_project": payload})
-    if len(encoded) + len(prompt("result_review")) + 200 > MAX_CONTEXT:
+    if len(encoded) > MAX_CONTEXT:
         raise DomainError("ai_context_too_large", "Данные превышают бюджет анализа.", 413)
     return encoded, payload | {"operation": "result_review"}
 
@@ -178,10 +176,7 @@ def lookup_state(
             return base | {"state": state}
     if not settings.case_ai_available():
         return base | {"state": "unavailable", "error_code": "ai_disabled"}
-    used = conn.execute(
-        "SELECT count(*) FROM ai_usage WHERE reserved_at>=?", (int(clock) // 86400 * 86400,)
-    ).fetchone()[0]
-    if used >= settings.hako_daily_requests:
+    if daily_reserved_calls(conn, clock) >= settings.hako_daily_requests:
         return base | {"state": "unavailable", "error_code": "ai_budget_exhausted"}
     materials = review_material(conn, revision)
     if not any(item["text_excerpt"] for item in materials) and any(

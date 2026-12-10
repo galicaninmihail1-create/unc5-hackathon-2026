@@ -105,7 +105,7 @@ def make_context(project: str, case: dict) -> str:
         ensure_ascii=False,
         separators=(",", ":"),
     )
-    if len(payload) + len(SYSTEM) + 200 > MAX_CONTEXT:
+    if len(payload) > MAX_CONTEXT:
         raise DomainError("ai_context_too_large", "Кейс превышает бюджет анализа.", 413)
     return payload
 

@@ -17,7 +17,7 @@ from backend.ai.hako_context import check_material
 from backend.ai.hako_core import prompt_versions
 from backend.ai.launch_analysis import build_launch_context
 from backend.config import Settings
-from backend.database.hako import context_versions
+from backend.database.hako import context_versions, daily_reserved_calls
 from backend.database.launch import operation_versions
 from backend.database.membership import active_role
 from backend.database.planning import basis as planning_basis
@@ -589,14 +589,15 @@ class JobService:
             conn.row_factory = Row
             purpose = "repair" if repair else "generate"
             eligible = conn.execute(
-                """SELECT 1 FROM ai_usage WHERE id=? AND job_id=? AND attempt_token=?
-                   AND purpose=? AND outcome IS NULL AND completed_at IS NULL""",
+                """SELECT job_id FROM ai_usage WHERE id=? AND (job_id=? OR job_id IS NULL)
+                   AND attempt_token=? AND purpose=?
+                   AND outcome IS NULL AND completed_at IS NULL""",
                 (call, job, token, purpose),
             ).fetchone()
             if eligible is None:
                 return False
             now = self.clock()
-            row = self._live(conn, job, token, now)
+            row = self._live(conn, job, token, now) if eligible["job_id"] is not None else None
             if row is not None and not self.settings.case_ai_available():
                 self._end(conn, job, "failed", "ai_disabled", now)
                 row = None
@@ -632,11 +633,7 @@ class JobService:
                 (job, token, purpose),
             ).fetchone():
                 return None
-            used = conn.execute(
-                "SELECT count(*) FROM ai_usage WHERE reserved_at>=?",
-                (int(now) // 86400 * 86400,),
-            ).fetchone()[0]
-            if used >= self.settings.hako_daily_requests:
+            if daily_reserved_calls(conn, now) >= self.settings.hako_daily_requests:
                 self._end(conn, job, "failed", "ai_budget_exhausted", now)
                 if repair:
                     self._proposal(conn, row, None, ["ai_budget_exhausted"], now)
