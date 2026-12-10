@@ -21,7 +21,7 @@ from backend.services.verification import (
     check_proof,
     decide_requirement,
     decision_current,
-    matches,
+    latest_decisions,
     proof_is_current,
     verification_context,
 )
@@ -45,13 +45,6 @@ def linked_tasks(point: dict, tasks: dict) -> dict:
         if task["milestone_id"] == point["id"]
         and (task["required"] or task["confirmation_policy"] == "milestone")
     }
-
-
-def latest_requirements(conn: Connection, project: str) -> dict:
-    latest = {}
-    for item in matches(conn, project):
-        latest.setdefault(item["requirement_id"], item)
-    return latest
 
 
 def history_rows(conn: Connection, project: str, point: str, limit: int, offset: int) -> list:
@@ -103,7 +96,7 @@ def point_state(
     latest: dict | None = None,
 ) -> dict:
     linked = linked_tasks(point, tasks)
-    latest = latest if latest is not None else latest_requirements(conn, project)
+    latest = latest if latest is not None else latest_decisions(conn, project)
     required = point["requirement_ids"]
     blockers = []
     if point.get("requires_integration_evidence"):
@@ -175,7 +168,7 @@ class MilestoneVerificationService:
             VerificationService._require_role(conn, project, actor)
             point_for(conn, project, identifier)
             _, reqs, tasks = verification_context(conn, project)
-            latest = latest_requirements(conn, project)
+            latest = latest_decisions(conn, project)
             return [
                 public(
                     record,
@@ -205,7 +198,7 @@ class MilestoneVerificationService:
             member = VerificationService._require_role(conn, project, actor, write=True)
             point = point_for(conn, project, identifier)
             _, reqs, tasks = verification_context(conn, project)
-            latest = latest_requirements(conn, project)
+            latest = latest_decisions(conn, project)
             previous = history_rows(conn, project, identifier, 1, 0)
             replay = conn.execute(
                 """SELECT actor_id,milestone_id,input,version FROM milestone_confirmations
@@ -257,7 +250,7 @@ class MilestoneVerificationService:
                     decision.model_dump(mode="json"),
                     internal_key,
                 )
-            latest = latest_requirements(conn, project)
+            latest = latest_decisions(conn, project)
             confirmations = {}
             versions = payload["requirement_versions"]
             inline = payload["requirement_decisions"]

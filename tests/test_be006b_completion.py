@@ -143,6 +143,9 @@ def test_partial_concept_passport_plan_start_and_history(settings):
         assert coverage["mandatory"] and coverage["status"] == "unplanned"
         assert coverage["verification_status"] == "unverified"
         assert approve(lead, path, 2, accepted_gap_ids=[omitted]).json() == historical
+        progress = lead.get(path + "/work-state").json()["progress"]["mandatory_requirements"]
+        assert (progress["numerator"], progress["denominator"]) == (0, 2)
+        assert progress["state_counts"]["unplanned"] == 1
         state = lead.get(path + "/plan").json()
         card = state["tasks"][0]
         started = lead.post(path + f"/plan/tasks/{card['id']}/start", json={"expected_version": 1})
@@ -412,6 +415,16 @@ def test_candidate_then_published_change_has_local_and_transitive_impact(setting
         state = lead.get(path + "/plan").json()
         a, b, c = state["tasks"]
         assert state["needs_review"] and state["approved"] == approved
+        workspace = lead.get(path + "/work-state").json()
+        assert workspace["basis"]["plan_needs_review"]
+        assert (
+            next(row for row in workspace["chapters"] if row["id"] == "planning")["state"]
+            == "needs_review"
+        )
+        board = {card["id"]: card for card in workspace["kanban"]["cards"]}
+        assert board[a["id"]]["status"] == "todo"
+        assert all(board[card["id"]]["status"] == "blocked" for card in (b, c))
+        assert board[c["id"]]["version"] == 1
         assert a["impact"]["status"] == "unaffected"
         assert b["impact"]["reasons"] == [
             {"code": "requirement_changed", "requirement_ids": [second]}

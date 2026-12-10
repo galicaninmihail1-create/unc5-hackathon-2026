@@ -123,15 +123,19 @@ def create_technical_context(lead, path, member, owner, card):
     return workspace, producer, consumer, contract, contract_data, artifacts
 
 
-def ordinary_round_trip(lead, reviewer, path, card, output):
+def ordinary_round_trip(lead, reviewer, path, card, output, inspect_work=None):
     url = route(path, card)
     criterion = card["criteria"][0]["id"]
     move(lead, url, "start", 1).raise_for_status()
     first = require(add(lead, url, 2, "Awaiting a sample", key="sample-block"), 200)
     second = require(add(lead, url, 3, "Awaiting an environment", key="env-block"), 200)
     causes = second["execution"]["blockers"]
+    if inspect_work:
+        inspect_work("two_blockers", lead, path)
     require(resolve(lead, url, first["execution"]["blockers"][0]["id"], 4), 200)
     assert lead.get(url).json()["status"] == "blocked"
+    if inspect_work:
+        inspect_work("one_blocker", lead, path)
     remaining = next(cause for cause in causes if cause["description"] == "Awaiting an environment")
     require(resolve(lead, url, remaining["id"], 5), 200)
     assert lead.get(url).json()["status"] == "in_progress"
@@ -160,6 +164,8 @@ def ordinary_round_trip(lead, reviewer, path, card, output):
     move(lead, url, "submit_for_review", 13, second_result, result_version=2).raise_for_status()
     verdict(reviewer, second_result, 14, criterion, evidence=[attachment]).raise_for_status()
     move(reviewer, url, "complete", 15, second_result, result_version=2).raise_for_status()
+    if inspect_work:
+        inspect_work("ordinary_complete", lead, path)
     return second_result + "/attachments/" + attachment
 
 
@@ -173,11 +179,14 @@ def exercise_integration(
     chain=False,
     run_fake=None,
     observe_upgrade=None,
+    inspect_work=None,
 ):
     register(lead, "lead")
     joint = change == "reopen" or chain
     if reviewer is None:
         path, _, req, owner, passport = setup(lead)
+        if inspect_work:
+            inspect_work("before_plan", lead, path)
         plan = content(owner, req)
         plan["tasks"][0].update(
             priority="critical",
@@ -203,20 +212,29 @@ def exercise_integration(
         move(lead, self_url, "complete", 5, self_result).raise_for_status()
     else:
         reviewer_user = register(reviewer, "reviewer").json()
-        path, approved_plan, cards = materialize(
-            lead,
-            member=reviewer,
-            change=build_plan(lead, reviewer_user["id"], joint=joint, chain=chain),
-        )
+        prepare = build_plan(lead, reviewer_user["id"], joint=joint, chain=chain)
+
+        def edit(path, req, owner, plan):
+            prepare(path, req, owner, plan)
+            if inspect_work:
+                inspect_work("before_plan", lead, path)
+                if chain:
+                    plan["tasks"][2]["phase"] = "testing"
+
+        path, approved_plan, cards = materialize(lead, member=reviewer, change=edit)
         card, independent = cards[:2]
         owner, member = card["assignee_membership_id"], card["reviewer_membership_id"]
+    if inspect_work:
+        inspect_work("approved", lead, path)
+        if reviewer is not lead:
+            inspect_work("member", reviewer, path)
     attachment_url = None
     if chain:
         assert not lead.get(route(path, card)).json()["actions"]["start"]["allowed"]
         ordinary = independent
         independent = cards[2]
         move(lead, route(path, independent), "start", 1).raise_for_status()
-        attachment_url = ordinary_round_trip(lead, reviewer, path, ordinary, observed)
+        attachment_url = ordinary_round_trip(lead, reviewer, path, ordinary, observed, inspect_work)
         assert lead.get(route(path, card)).json()["actions"]["start"]["allowed"]
     _, producer, consumer, contract, contract_data, artifacts = create_technical_context(
         lead,
@@ -225,6 +243,24 @@ def exercise_integration(
         owner,
         card,
     )
+    demo = None
+    if negative and inspect_work:
+        demo = publish(
+            lead,
+            path,
+            "demo-build",
+            item(
+                "artifact",
+                "Sample demonstration",
+                resource_type="demonstration",
+                version_label="v1",
+                commit_hash="d" * 40,
+                component_revisions=[producer["id"], consumer["id"]],
+                contract_revisions=[contract["id"]],
+            ),
+        )
+        artifacts.append(demo)
+        inspect_work("demo_registered", lead, path)
     data = item(
         "scenario",
         "Round trip",
@@ -246,6 +282,8 @@ def exercise_integration(
     task_url = route(path, card)
     criterion = card["criteria"][0]["id"]
     move(lead, task_url, "start", 1).raise_for_status()
+    if inspect_work:
+        inspect_work("critical_started", lead, path)
     result, _ = revision(lead, path, task_url, 2, criterion)
     assert move(lead, task_url, "submit_for_review", 3, result).status_code == 409
     binding = item(
@@ -299,6 +337,7 @@ def exercise_integration(
         component_revisions=data["component_revisions"],
         contract_revisions=data["contract_revisions"],
         artifact_revisions=data["artifact_revisions"],
+        build_revision_id=demo["id"] if demo else None,
         environment="Local",
         executed_at=datetime.now(UTC).isoformat(),
         method="Local HTTP and consumer",
@@ -385,6 +424,8 @@ def exercise_integration(
         assert lead.get(path + "/requirements/verification").json()["items"][0]["version"] == 0
     require(write(lead, point + "/confirmations", "point", **check), 201)
     assert lead.get(point).json()["state"] == "confirmed"
+    if inspect_work:
+        inspect_work("confirmed", lead, path)
     if negative:
         regression = require(
             draft(
@@ -400,6 +441,8 @@ def exercise_integration(
             approve(lead, path, regression, "regression", outcome="failed", method="Observed"), 200
         )
         assert lead.get(point).json()["state"] == "needs_review"
+        if inspect_work:
+            inspect_work("negative_run", lead, path)
         assert (
             write(
                 lead, point + "/confirmations", "use-old-pass", **(check | {"expected_version": 1})
@@ -426,6 +469,8 @@ def exercise_integration(
             201,
         )
         assert lead.get(point).json()["state"] == "confirmed"
+        if inspect_work:
+            inspect_work("recovered_run", lead, path)
     candidate = None
     if change == "contract":
         candidate = require(
@@ -450,6 +495,8 @@ def exercise_integration(
             lead.get(api_client(lead, path, contract["resource_id"])).json()["approved"]["id"]
             == contract["id"]
         )
+        if inspect_work:
+            inspect_work("candidate", lead, path)
         require(approve(lead, path, candidate, "replace-contract"), 200)
     elif change == "component":
         revised = item("component", "Producer v2", owner_id=owner)
@@ -468,6 +515,8 @@ def exercise_integration(
         lead.get(path + "/requirements/verification").json()["items"][0]["state"] == "needs_review"
     )
     assert by_revision(lead, path, run["id"])["verification"] == "needs_review"
+    if inspect_work:
+        inspect_work("stale", lead, path)
     if change != "reopen":
         assert not lead.get(result + "/technical-context").json()["current"]
     unaffected = lead.get(route(path, independent)).json()
@@ -485,6 +534,8 @@ def exercise_integration(
         move(
             lead, task_url, "reopen", current, result, reason="Contract changed"
         ).raise_for_status()
+        if inspect_work:
+            inspect_work("reopened", lead, path)
         next_result, version = revision(lead, path, task_url, current + 1, criterion, key="redo")
         require(
             draft(
@@ -606,6 +657,8 @@ def exercise_integration(
             201,
         )
         assert lead.get(point).json()["state"] == "confirmed"
+        if inspect_work:
+            inspect_work("restored", lead, path)
         return path, point, contract, run, attachment_url
     return path, point, contract, run
 

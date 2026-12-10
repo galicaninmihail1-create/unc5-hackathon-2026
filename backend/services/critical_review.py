@@ -58,7 +58,9 @@ def review_material(conn: Connection, revision: str) -> list[dict]:
     return selected
 
 
-def input_for(conn: Connection, project: str, result: str, actor: str) -> tuple[dict, dict] | None:
+def input_for(
+    conn: Connection, project: str, result: str, actor: str, *, task: dict | None = None
+) -> tuple[dict, dict] | None:
     from backend.services.planning import _require_working_task
     from backend.services.task_results import revision_for
 
@@ -66,12 +68,15 @@ def input_for(conn: Connection, project: str, result: str, actor: str) -> tuple[
         return None
     try:
         revision = revision_for(conn, project, result)
-        task = _require_working_task(conn, project, revision["task_id"])
+        task = (
+            task if task is not None else _require_working_task(conn, project, revision["task_id"])
+        )
     except DomainError:
         return None
     execution = task["execution"]
     if (
-        task["priority"] != "critical"
+        task["id"] != revision["task_id"]
+        or task["priority"] != "critical"
         or execution["work_status"] not in {"review", "done"}
         or not task.get("current_result")
         or task["current_result"]["id"] != result
@@ -137,7 +142,13 @@ def prompt_context(payload: dict) -> tuple[str, dict]:
 
 
 def lookup_state(
-    conn: Connection, project: str, revision: str, settings: Settings, clock: float
+    conn: Connection,
+    project: str,
+    revision: str,
+    settings: Settings,
+    clock: float,
+    *,
+    task: dict | None = None,
 ) -> dict:
     from backend.services.hako_jobs import ACTIVE, fresh
 
@@ -159,7 +170,7 @@ def lookup_state(
             "error_code": job["error_code"],
         }
     )
-    if job and fresh(conn, job, settings):
+    if job and fresh(conn, job, settings, task=task):
         if job["state"] == "succeeded" and job["assessment"]:
             return base | {"state": "completed", "result": json.loads(job["assessment"])}
         if job["state"] in ACTIVE and settings.case_ai_available():

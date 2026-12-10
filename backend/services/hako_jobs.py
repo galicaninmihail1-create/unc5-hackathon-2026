@@ -63,10 +63,10 @@ def _operation_input(conn: Connection, project: str, operation: str) -> dict | N
     return versions
 
 
-def fresh(conn: Connection, job: Row, settings: Settings) -> bool:
+def fresh(conn: Connection, job: Row, settings: Settings, *, task: dict | None = None) -> bool:
     payload = json.loads(job["input"])
     if job["operation"] == "result_review":
-        built = input_for(conn, job["project_id"], payload["result_id"], job["actor_id"])
+        built = input_for(conn, job["project_id"], payload["result_id"], job["actor_id"], task=task)
         current = built[0] if built else None
     else:
         current = _operation_input(conn, job["project_id"], job["operation"])
@@ -92,7 +92,7 @@ def visible_job(conn: Connection, job: Row) -> bool:
     )
 
 
-def job_view(conn: Connection, row: Row, settings: Settings) -> dict:
+def job_view(conn: Connection, row: Row, settings: Settings, *, task: dict | None = None) -> dict:
     public = {
         key: row[key]
         for key in (
@@ -119,7 +119,7 @@ def job_view(conn: Connection, row: Row, settings: Settings) -> dict:
     if (
         row["state"] in (*ACTIVE, "succeeded")
         and (proposal is None or proposal[1] == "pending")
-        and not fresh(conn, row, settings)
+        and not fresh(conn, row, settings, task=task)
     ):
         public.update(state="stale", error_code="context_changed", next_attempt_at=None)
     return public
