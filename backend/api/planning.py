@@ -14,7 +14,7 @@ from backend.api.execution_models import (
     TaskHistoryEntry,
     TransitionWrite,
 )
-from backend.api.hako import Jobs, Key, Limit, Offset, Start
+from backend.api.hako import JOB_UNAVAILABLE_RESPONSE, Jobs, JobView, Key, Limit, Offset, Start
 from backend.api.models import ErrorResponse
 from backend.api.plan_models import ApprovePlan, DraftWrite, ExpectedVersion, PlannedTask
 from backend.api.plan_responses import (
@@ -69,7 +69,9 @@ def save_plan(project_id: str, service: Planning, user: CurrentUser, body: Draft
 @plan.post(
     "/generate",
     status_code=202,
-    responses={429: {"model": ErrorResponse, "description": "Очередь Hako заполнена"}},
+    response_model=JobView,
+    response_model_exclude_unset=True,
+    responses=JOB_UNAVAILABLE_RESPONSE,
 )
 def generate_plan(project_id: str, service: Jobs, user: CurrentUser, body: Start, key: Key) -> dict:
     return service.request(

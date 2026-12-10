@@ -393,10 +393,7 @@ def _hako_activity(
         if (
             state in {"queued", "running"}
             and not settings.case_ai_available()
-            or (
-                state == "failed"
-                and job["error_code"] in {"ai_disabled", "ai_not_configured", "ai_unavailable"}
-            )
+            or (state == "failed" and job["error_code"] == "ai_unavailable")
         ):
             state = "unavailable"
         elif (

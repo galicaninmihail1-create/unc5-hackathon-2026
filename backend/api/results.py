@@ -8,7 +8,7 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 from starlette.concurrency import run_in_threadpool
 
 from backend.api.auth import CookieToken, CurrentUser
-from backend.api.hako import Jobs, Key, Limit, Offset
+from backend.api.hako import JOB_UNAVAILABLE_RESPONSE, Jobs, JobView, Key, Limit, Offset
 from backend.api.lobby_models import LobbyModel
 from backend.api.models import ErrorResponse
 from backend.api.plan_models import ExpectedVersion
@@ -233,7 +233,13 @@ def critical_state(
     return service.critical_review_state(project_id, user.id, str(revision_id))
 
 
-@router.post(REVISION + "/critical-review", status_code=202)
+@router.post(
+    REVISION + "/critical-review",
+    status_code=202,
+    response_model=JobView,
+    response_model_exclude_unset=True,
+    responses=JOB_UNAVAILABLE_RESPONSE,
+)
 def start_critical_review(
     project_id: str,
     revision_id: UUID,

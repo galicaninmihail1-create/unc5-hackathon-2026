@@ -143,7 +143,7 @@ def test_disabled_hako_critical_solo(settings):
         ).raise_for_status()
         root = lead.get(path + "/plan").json()["tasks"][0]
         url, result, criterion, material = prepare(lead, path, root)
-        assert lead.get(result + "/critical-review").json()["error_code"] == "ai_disabled"
+        assert lead.get(result + "/critical-review").json()["error_code"] == "ai_unavailable"
         verdict(
             lead, result, 5, criterion, evidence=[material], verification_kind="documented_check"
         ).raise_for_status()
@@ -290,9 +290,13 @@ def test_worker_rechecks_active_context_and_shared_budget(settings, outcome):
             if outcome == "model_error":
                 provider = Unavailable()
             assert run(Worker(app.state.hako_jobs, provider))
-            assert lead.get(critical).json()["error_code"] == (
-                "ai_budget_exhausted" if outcome == "budget" else "ai_unavailable"
-            )
+            assert lead.get(critical).json()["error_code"] == "ai_unavailable"
+            with app.state.hako_jobs.database.transaction() as repo:
+                assert repo.connection.execute(
+                    "SELECT error_code FROM ai_jobs WHERE id=?", (job["id"],)
+                ).fetchone()[0] == (
+                    "ai_budget_exhausted" if outcome == "budget" else "ai_unavailable"
+                )
             verdict(
                 reviewer,
                 result,

@@ -2,7 +2,14 @@
 
 from pydantic import ValidationError
 
-from backend.api.models import ARTIFACT_MODELS, ArtifactKind, CoachAdvice, CoachRequest, Hypothesis
+from backend.api.models import (
+    ARTIFACT_MODELS,
+    ArtifactKind,
+    CoachAdvice,
+    CoachReply,
+    CoachRequest,
+    Hypothesis,
+)
 from backend.services.errors import DomainError
 from backend.services.projects import ProjectService, new_record, require
 
@@ -75,4 +82,20 @@ class CoachService:
     def history(self, project_id: str) -> list[dict]:
         with self.projects.database.transaction() as repo:
             require(repo, "projects", project_id)
-            return repo.list("coach_replies", project_id)
+            rows = repo.list("coach_replies", project_id)
+        for row in rows:
+            advice = row["advice"]
+            # Legacy drafts are stored as plain JSON. Reuse the artifact's schema on read.
+            draft = advice.get("draft")
+            if draft is not None:
+                advice["draft"] = None
+                if isinstance(draft, dict) and (model := ARTIFACT_MODELS.get(row["mode"])):
+                    allowed = {key: draft[key] for key in model.model_fields if key in draft}
+                    try:
+                        advice["draft"] = model.model_validate(allowed).model_dump(
+                            mode="json", exclude_unset=True
+                        )
+                    except ValidationError:
+                        pass
+            row["advice"] = {key: advice[key] for key in CoachAdvice.model_fields if key in advice}
+        return [{key: row[key] for key in CoachReply.model_fields if key in row} for row in rows]

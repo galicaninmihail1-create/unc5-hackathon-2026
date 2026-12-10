@@ -7,6 +7,7 @@ from uuid import UUID
 from backend.api.execution_models import ActionAvailability, PlanTaskStatus, WorkflowStatus
 from backend.api.lobby_models import AvatarProfile, LobbyModel
 from backend.api.plan_models import Horizon, Phase, Priority
+from backend.services.hako_public import PublicHakoError
 
 ChapterState = Literal[
     "unavailable",
@@ -178,7 +179,7 @@ class HakoActivity(LobbyModel):
         "canceled",
         "stale",
     ]
-    error_code: str | None
+    error_code: PublicHakoError | None
 
 
 class World(LobbyModel):

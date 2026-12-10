@@ -13,6 +13,7 @@ from backend.database.store import encode
 from backend.services.cases import CaseService, _latest, _version
 from backend.services.errors import DomainError, not_found
 from backend.services.hako_jobs import JobService, fresh, iso, visible_job
+from backend.services.hako_public import public_basis, public_notices
 from backend.services.launch import apply_launch
 from backend.services.planning import write_draft
 
@@ -33,8 +34,9 @@ class ProposalService:
             "stale": proposal["review_status"] == "pending"
             and not fresh(conn, job, self.jobs.settings),
             "result": json.loads(proposal["result"]) if proposal["result"] else None,
-            "notices": json.loads(proposal["notices"]),
-            "provenance": json.loads(proposal["provenance"]),
+            "notices": public_notices(json.loads(proposal["notices"])),
+            "provenance": {"source": "hako"}
+            | public_basis(job["case_version_id"], json.loads(job["input"])),
             "created_at": iso(proposal["created_at"]),
             "reviewer_id": proposal["reviewer_id"],
             "reviewed_at": iso(proposal["reviewed_at"]),

@@ -6,7 +6,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query, Request
 
 from backend.api.auth import Auth, CurrentUser, project_access, require_csrf
-from backend.api.hako import Jobs, Key, Start
+from backend.api.hako import JOB_UNAVAILABLE_RESPONSE, Jobs, JobView, Key, Start
 from backend.api.launch_models import (
     ConceptDecision,
     ConceptsWrite,
@@ -97,7 +97,13 @@ def reconfirm_roles(
     return service.reconfirm(project_id, user.id, key, body)
 
 
-@protected.post("/working-roles/generate", status_code=202)
+@protected.post(
+    "/working-roles/generate",
+    status_code=202,
+    response_model=JobView,
+    response_model_exclude_unset=True,
+    responses=JOB_UNAVAILABLE_RESPONSE,
+)
 def generate_roles(
     project_id: str, user: CurrentUser, body: Start, service: Jobs, key: Key
 ) -> dict:
@@ -106,7 +112,13 @@ def generate_roles(
     )
 
 
-@protected.post("/working-roles/refine", status_code=202)
+@protected.post(
+    "/working-roles/refine",
+    status_code=202,
+    response_model=JobView,
+    response_model_exclude_unset=True,
+    responses=JOB_UNAVAILABLE_RESPONSE,
+)
 def refine_roles(project_id: str, user: CurrentUser, body: Start, service: Jobs, key: Key) -> dict:
     return service.request(
         project_id, user.id, str(body.case_version_id), key, body.force, "role_refinement"
@@ -125,7 +137,13 @@ def write_concepts(
     return service.save_concepts(project_id, user.id, body)
 
 
-@protected.post("/concepts/generate", status_code=202)
+@protected.post(
+    "/concepts/generate",
+    status_code=202,
+    response_model=JobView,
+    response_model_exclude_unset=True,
+    responses=JOB_UNAVAILABLE_RESPONSE,
+)
 def generate_concepts(
     project_id: str, user: CurrentUser, body: Start, service: Jobs, key: Key
 ) -> dict:

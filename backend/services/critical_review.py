@@ -191,7 +191,7 @@ def lookup_state(
     ):
         return base | {"state": "unavailable", "error_code": "ai_format_unavailable"}
     if job:
-        return base | {"state": "stale"}
+        return base | {"state": "canceled" if job["state"] == "canceled" else "stale"}
     return {"state": "not_requested"}
 
 

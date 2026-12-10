@@ -5,16 +5,19 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Request
-from pydantic import Field, StringConstraints
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
 from backend.api.auth import CurrentUser, project_access, require_csrf, team_chat_access
-from backend.api.case_models import CaseModel, Version
+from backend.api.case_models import CaseModel, RequirementInput, Version
+from backend.api.coverage_models import EvaluatedGap
+from backend.api.launch_models import Concept, ConceptsProposal, RolesContent
 from backend.api.models import ErrorResponse
 from backend.api.plan_models import PlanContent
-from backend.api.plan_responses import PlanValidation
+from backend.api.plan_responses import Diagnostic, PlanValidation
 from backend.api.verification_models import HakoResultReview
 from backend.services.hako_jobs import JobService
 from backend.services.hako_proposals import ProposalService
+from backend.services.hako_public import UNAVAILABLE_MESSAGE, PublicHakoError
 
 router = APIRouter(
     prefix="/projects/{project_id}",
@@ -40,6 +43,50 @@ class Reject(CaseModel):
     reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
 
 
+class JobBasis(CaseModel):
+    case_version_id: UUID
+    case_version: int | None = None
+    draft_version: int | None = None
+    approved_version: int | None = None
+    requirements_id: UUID | None = None
+    requirements_version: int | None = None
+    preliminary_roles_id: UUID | None = None
+    selection_id: UUID | None = None
+    refined_roles_id: UUID | None = None
+    passport_id: UUID | None = None
+    passport_version: int | None = None
+    target_version: int | None = None
+    task_id: UUID | None = None
+    result_id: UUID | None = None
+    result_version: int | None = None
+
+
+class JobView(CaseModel):
+    id: UUID
+    project_id: UUID
+    actor_id: UUID
+    case_version_id: UUID
+    operation: Literal[
+        "case_analysis",
+        "role_suggestion",
+        "concept_generation",
+        "role_refinement",
+        "plan_generation",
+        "result_review",
+    ]
+    state: Literal["queued", "running", "succeeded", "failed", "canceled", "stale"]
+    error_code: PublicHakoError | None
+    proposal_id: UUID | None
+    created_at: datetime
+    started_at: datetime | None
+    finished_at: datetime | None
+    basis: JobBasis
+
+
+class ProposalProvenance(JobBasis):
+    source: Literal["hako"]
+
+
 class ProposalMetadata(CaseModel):
     id: UUID
     project_id: UUID
@@ -48,7 +95,7 @@ class ProposalMetadata(CaseModel):
     review_status: Literal["pending", "accepted", "rejected"]
     stale: bool
     notices: list[str]
-    provenance: dict
+    provenance: ProposalProvenance
     created_at: datetime
     reviewer_id: UUID | None
     reviewed_at: datetime | None
@@ -68,9 +115,76 @@ class PlanProposal(ProposalMetadata):
     result: PlanProposalResult | None
 
 
-class OtherProposal(ProposalMetadata):
-    type: Literal["case_analysis", "role_suggestion", "concept_generation", "role_refinement"]
-    result: dict | None
+class CaseProposalResult(BaseModel):
+    summary: str
+    goals: list[str]
+    audience: str | None
+    competencies: list[str]
+    risks: list[str]
+    recommendations: list[str]
+    items: list[RequirementInput]
+
+
+class CaseProposal(ProposalMetadata):
+    type: Literal["case_analysis"]
+    result: CaseProposalResult | None
+
+
+class RoleSignal(BaseModel):
+    membership_id: UUID
+    undeclared_skills: list[str]
+    availability: Literal["unknown", "none", "declared"]
+    potential_overload: bool
+    preference_alignment: bool | None
+    profile_missing: bool
+
+
+class RoleDiagnostics(BaseModel):
+    member_signals: list[RoleSignal]
+    unassigned_members: list[UUID]
+    uncovered_mandatory: list[UUID]
+
+
+class RoleProposalResult(RolesContent):
+    model_config = ConfigDict(extra="ignore")
+    diagnostics: RoleDiagnostics
+
+
+class RoleProposal(ProposalMetadata):
+    type: Literal["role_suggestion", "role_refinement"]
+    result: RoleProposalResult | None
+
+
+class ConceptComparison(BaseModel):
+    declared_coverage: list[UUID]
+    missing_mandatory: list[UUID]
+    partial: bool
+    coverage_gaps: list[EvaluatedGap]
+    coverage_errors: list[Diagnostic]
+    undeclared_competencies: list[str]
+    complexity_estimate: Literal["low", "medium", "high", "unknown"]
+    time_rationale: str
+    team_members_with_declared_windows: int
+    team_members_without_windows: int
+    submission_deadline: datetime | None
+    unknowns: list[str]
+    risks: list[str]
+    critique: str
+
+
+class ComparedConcept(Concept):
+    model_config = ConfigDict(extra="ignore")
+    comparison: ConceptComparison
+
+
+class ConceptProposalResult(ConceptsProposal):
+    model_config = ConfigDict(extra="ignore")
+    concepts: Annotated[list[ComparedConcept], Field(min_length=1, max_length=3)]
+
+
+class ConceptProposal(ProposalMetadata):
+    type: Literal["concept_generation"]
+    result: ConceptProposalResult | None
 
 
 class CriticalProposal(ProposalMetadata):
@@ -78,7 +192,21 @@ class CriticalProposal(ProposalMetadata):
     result: HakoResultReview | None
 
 
-Proposal = Annotated[PlanProposal | OtherProposal | CriticalProposal, Field(discriminator="type")]
+Proposal = Annotated[
+    PlanProposal | CaseProposal | RoleProposal | ConceptProposal | CriticalProposal,
+    Field(discriminator="type"),
+]
+JOB_UNAVAILABLE_RESPONSE = {
+    503: {
+        "model": ErrorResponse,
+        "description": "Интеллектуальная помощь временно недоступна",
+        "content": {
+            "application/json": {
+                "example": {"error": {"code": "ai_unavailable", "message": UNAVAILABLE_MESSAGE}}
+            }
+        },
+    }
+}
 PROPOSAL_ERRORS = {code: {"model": ErrorResponse} for code in (401, 403, 404, 409, 422, 503)}
 
 
@@ -94,24 +222,30 @@ Jobs = Annotated[JobService, Depends(jobs)]
 Proposals = Annotated[ProposalService, Depends(proposals)]
 
 
-@router.post("/case/analysis", status_code=202)
+@router.post(
+    "/case/analysis",
+    status_code=202,
+    response_model=JobView,
+    response_model_exclude_unset=True,
+    responses=JOB_UNAVAILABLE_RESPONSE,
+)
 def start_analysis(
     project_id: str, body: Start, user: CurrentUser, key: Key, service: Jobs
 ) -> dict:
     return service.request(project_id, user.id, str(body.case_version_id), key, body.force)
 
 
-@router.get("/jobs")
+@router.get("/jobs", response_model=list[JobView], response_model_exclude_unset=True)
 def list_jobs(project_id: str, service: Jobs, limit: Limit = 30, offset: Offset = 0) -> list:
     return service.list(project_id, limit, offset)
 
 
-@router.get("/jobs/{job_id}")
+@router.get("/jobs/{job_id}", response_model=JobView, response_model_exclude_unset=True)
 def get_job(project_id: str, job_id: str, service: Jobs) -> dict:
     return service.get(project_id, job_id)
 
 
-@router.post("/jobs/{job_id}/cancel")
+@router.post("/jobs/{job_id}/cancel", response_model=JobView, response_model_exclude_unset=True)
 def cancel_job(project_id: str, job_id: str, service: Jobs) -> dict:
     return service.cancel(project_id, job_id)
 

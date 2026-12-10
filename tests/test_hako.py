@@ -155,7 +155,7 @@ def test_disabled_and_manual_path(settings):
         path = create(c)
         case = manual(c, path)
         job = first_job(c, path)
-        assert job["state"] == "failed" and job["error_code"] == "ai_disabled"
+        assert job["state"] == "failed" and job["error_code"] == "ai_unavailable"
         assert not run(Worker(app.state.hako_jobs, Fake()))
         assert draft(c, path, case, [item(case)]).status_code == 200
         assert publish(c, path, case).status_code == 200
@@ -212,7 +212,7 @@ def test_reserved_request_lease_expires_without_repeat(settings):
         jobs.clock.move(jobs.lease_seconds + 1)
         assert jobs.claim() is None
         assert jobs.complete(job, token, result={}) is False
-        assert first_job(c, path)["error_code"] == "lease_interrupted_unknown"
+        assert first_job(c, path)["error_code"] == "ai_failed"
 
 
 @pytest.mark.parametrize(
@@ -241,7 +241,10 @@ def test_retry_policy_and_explicit_restart(settings, code, retries):
         app.state.hako_jobs.clock.move(8)
         if retries:
             assert run(worker)
-        assert first_job(c, path)["attempts"] == (2 if retries else 1)
+        with app.state.hako_jobs.database.transaction() as repo:
+            assert repo.connection.execute(
+                "SELECT attempts, error_code FROM ai_jobs WHERE id=?", (polled["id"],)
+            ).fetchone() == (2 if retries else 1, code)
         assert first_job(c, path)["state"] == "failed"
         assert start(c, path, case, force=True).status_code == 202
         assert first_job(c, path)["state"] == "queued"
@@ -260,7 +263,7 @@ def test_worker_actual_timeout_does_not_retry(settings):
         manual(c, path)
         assert run(Worker(app.state.hako_jobs, Slow()))
         assert first_job(c, path)["state"] == "failed"
-        assert first_job(c, path)["error_code"] == "ai_timeout"
+        assert first_job(c, path)["error_code"] == "ai_unavailable"
 
 
 @pytest.mark.parametrize(
@@ -297,14 +300,14 @@ def test_repair_success_atomic_budget_and_queue_limit(settings):
         case = manual(c, path)
         other = create(c, "Other")
         blocked_case = manual(c, other)
-        assert first_job(c, other)["error_code"] == "ai_queue_full"
-        assert start(c, other, blocked_case).status_code == 429
+        assert first_job(c, other)["error_code"] == "ai_unavailable"
+        assert start(c, other, blocked_case).status_code == 503
         worker = Worker(app.state.hako_jobs, fake)
         assert run(worker)
         assert first_job(c, path)["state"] == "succeeded"
         assert start(c, path, case, force=True).status_code == 202
         assert run(worker)
-        assert first_job(c, path)["error_code"] == "ai_budget_exhausted"
+        assert first_job(c, path)["error_code"] == "ai_unavailable"
         assert len(fake.calls) == 2
 
 
@@ -317,7 +320,7 @@ def test_budget_forbids_repair(settings):
         fake = Fake("bad JSON")
         assert run(Worker(app.state.hako_jobs, fake))
         assert len(fake.calls) == 1
-        assert first_job(c, path)["error_code"] == "ai_budget_exhausted"
+        assert first_job(c, path)["error_code"] == "ai_unavailable"
 
 
 def test_cancel_queued_and_hidden_resources(settings):
@@ -470,7 +473,7 @@ def test_too_large_context_is_never_truncated(settings):
         fake = Fake()
         assert run(Worker(app.state.hako_jobs, fake))
         assert not fake.calls
-        assert first_job(c, path)["error_code"] == "ai_context_too_large"
+        assert first_job(c, path)["error_code"] == "ai_context_unavailable"
 
 
 def test_v7_migration_preserves_data_and_rolls_back(settings, monkeypatch):

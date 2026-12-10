@@ -25,6 +25,7 @@ from backend.services.coach import CoachService
 from backend.services.errors import DomainError
 from backend.services.hako_jobs import JobService
 from backend.services.hako_proposals import ProposalService
+from backend.services.hako_public import UNAVAILABLE, UNAVAILABLE_MESSAGE
 from backend.services.launch import LaunchService
 from backend.services.lobby import LobbyService
 from backend.services.memberships import MembershipService
@@ -114,6 +115,12 @@ def create_app(
     @app.exception_handler(DomainError)
     async def domain_error(request: Request, exc: DomainError) -> JSONResponse:
         headers = {"Cache-Control": "no-store"}
+        if exc.code in UNAVAILABLE:
+            return JSONResponse(
+                status_code=503,
+                content={"error": {"code": "ai_unavailable", "message": UNAVAILABLE_MESSAGE}},
+                headers=headers,
+            )
         if exc.status == 429:
             headers["Retry-After"] = str(exc.retry_after)
         return JSONResponse(

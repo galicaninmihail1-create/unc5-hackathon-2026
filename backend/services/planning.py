@@ -31,6 +31,7 @@ from backend.services.critical_review import (
 )
 from backend.services.errors import DomainError, not_found
 from backend.services.hako_jobs import operation_state
+from backend.services.hako_public import public_error
 from backend.services.launch import check_version, requirements
 from backend.services.plan_calendar import utc_now
 from backend.services.plan_impact import task_impact
@@ -724,9 +725,33 @@ class PlanningService:
             if card["priority"] != "critical":
                 raise not_found("Критическая редакция результата")
             state = lookup_state(conn, project, revision_id, self.settings, time())
+            state["error_code"] = (
+                "context_changed"
+                if state["state"] == "stale"
+                else public_error(state.get("error_code"))
+                if state["state"] in {"unavailable", "invalid"}
+                else None
+            )
             if signed := signed_review(conn, project, revision_id):
+                decision = signed["decision"]
                 state["human_decision"] = {
-                    key: value for key, value in signed.items() if key != "membership_id"
+                    "id": signed["id"],
+                    "actor_id": signed["actor_id"],
+                    "created_at": signed["created_at"],
+                    "decision": {
+                        key: decision[key]
+                        for key in (
+                            "proposal_id",
+                            "addressed_findings",
+                            "manual_reason",
+                            "limitations",
+                            "ai_state",
+                            "independent_ai_review",
+                            "independent_human_review",
+                        )
+                        if key in decision
+                    }
+                    | {"ai_error_code": public_error(decision.get("ai_error_code"))},
                 }
             return state
 

@@ -102,7 +102,9 @@ def list_notifications(conn, actor, project, unread_only, after, limit):
                 "severity": severity,
                 "object_id": obj,
                 "task_id": task,
-                "basis": json.loads(basis),
+                "basis": {"template": kind, "affected_task_ids": [task] if task else []}
+                if kind in {"hako_proposal_ready", "hako_failed"}
+                else json.loads(basis),
                 "created_at": created,
                 "updated_at": updated,
                 "read_at": read,

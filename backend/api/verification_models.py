@@ -8,6 +8,7 @@ from pydantic import Field
 
 from backend.api.lobby_models import LobbyModel, Version
 from backend.api.result_models import Text, TextList
+from backend.services.hako_public import PublicHakoError
 
 Decision = Literal["confirmed", "not_fulfilled"]
 VerificationState = Literal[
@@ -96,18 +97,27 @@ class CriticalDecisionWrite(CriticalHumanReview):
     expected_version: Version
 
 
+class PublicCriticalDecision(CriticalHumanReview):
+    ai_state: Literal["completed", "invalid", "unavailable"]
+    ai_error_code: PublicHakoError | None = None
+    independent_ai_review: bool
+    independent_human_review: bool
+
+
 class CriticalDecisionView(LobbyModel):
     id: UUID
     actor_id: UUID
     created_at: datetime
-    decision: dict
+    decision: PublicCriticalDecision
 
 
 class CriticalReviewState(LobbyModel):
-    state: Literal["not_requested", "pending", "completed", "invalid", "stale", "unavailable"]
+    state: Literal[
+        "not_requested", "pending", "completed", "invalid", "stale", "unavailable", "canceled"
+    ]
     job_id: UUID | None = None
     proposal_id: UUID | None = None
-    error_code: str | None = None
+    error_code: PublicHakoError | None = None
     result: HakoResultReview | None = None
     human_decision: CriticalDecisionView | None = None
 

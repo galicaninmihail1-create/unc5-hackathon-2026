@@ -22,6 +22,7 @@ from backend.database.store import Database, encode, project_scope
 from backend.services.cases import _case, _current_case
 from backend.services.critical_review import input_for, prompt_context
 from backend.services.errors import DomainError, not_found
+from backend.services.hako_public import public_basis, public_error
 from backend.services.plan_calendar import utc_now
 
 ACTIVE = ("queued", "running")
@@ -93,36 +94,35 @@ def visible_job(conn: Connection, job: Row) -> bool:
 
 
 def job_view(conn: Connection, row: Row, settings: Settings, *, task: dict | None = None) -> dict:
-    public = {
-        key: row[key]
-        for key in (
-            "id",
-            "project_id",
-            "actor_id",
-            "case_version_id",
-            "operation",
-            "state",
-            "attempts",
-            "max_attempts",
-            "error_code",
-        )
-    }
-    for key in ("created_at", "started_at", "finished_at", "next_attempt_at"):
-        public[key] = (
-            iso(row[key]) if key != "next_attempt_at" or row["state"] == "queued" else None
-        )
-    public["input"] = json.loads(row["input"])
+    state = row["state"]
     proposal = conn.execute(
         "SELECT id, review_status FROM ai_proposals WHERE job_id=?", (row["id"],)
     ).fetchone()
-    public["proposal_id"] = proposal[0] if proposal else None
     if (
-        row["state"] in (*ACTIVE, "succeeded")
+        state in (*ACTIVE, "succeeded")
         and (proposal is None or proposal[1] == "pending")
         and not fresh(conn, row, settings, task=task)
     ):
-        public.update(state="stale", error_code="context_changed", next_attempt_at=None)
-    return public
+        state = "stale"
+    error = None
+    if state == "stale":
+        error = "context_changed"
+    elif state == "failed":
+        error = public_error(row["error_code"]) or "ai_failed"
+    return {
+        "id": row["id"],
+        "project_id": row["project_id"],
+        "actor_id": row["actor_id"],
+        "case_version_id": row["case_version_id"],
+        "operation": row["operation"],
+        "state": state,
+        "error_code": error,
+        "proposal_id": proposal[0] if proposal else None,
+        "created_at": iso(row["created_at"]),
+        "started_at": iso(row["started_at"]),
+        "finished_at": iso(row["finished_at"]),
+        "basis": public_basis(row["case_version_id"], json.loads(row["input"])),
+    }
 
 
 def lobby_analysis(conn: Connection, project: str, case_id: str | None, settings: Settings) -> dict:
@@ -136,14 +136,11 @@ def lobby_analysis(conn: Connection, project: str, case_id: str | None, settings
     if not case_id:
         status = "missing"
     elif job:
-        status = job_view(conn, job, settings)["state"]
-        if status in ACTIVE and not settings.case_ai_available():
-            status = "unavailable"
-        elif status == "failed" and job["error_code"] in {
-            "ai_disabled",
-            "ai_not_configured",
-            "ai_unavailable",
-        }:
+        view = job_view(conn, job, settings)
+        status = view["state"]
+        if (status in ACTIVE and not settings.case_ai_available()) or (
+            status == "failed" and view["error_code"] == "ai_unavailable"
+        ):
             status = "unavailable"
     else:
         status = "not_requested" if settings.case_ai_available() else "unavailable"

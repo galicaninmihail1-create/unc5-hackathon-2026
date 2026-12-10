@@ -9,6 +9,7 @@ from pydantic import BaseModel, Field
 from backend.api.coverage_models import EvaluatedGap
 from backend.api.lobby_models import EventDetails, Version
 from backend.api.plan_models import Horizon, Milestone, PlanContent, PlannedTask, TaskImpact
+from backend.services.hako_public import PublicHakoError
 
 
 class DiagnosticRef(BaseModel):
@@ -188,7 +189,7 @@ class Generation(BaseModel):
     state: Literal["not_requested", "queued", "running", "succeeded", "failed", "canceled", "stale"]
     job_id: UUID | None
     proposal_id: UUID | None = None
-    error_code: str | None = None
+    error_code: PublicHakoError | None = None
 
 
 class PlanImpact(BaseModel):

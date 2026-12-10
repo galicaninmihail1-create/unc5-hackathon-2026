@@ -74,8 +74,8 @@ def test_research_draft_preserves_recorded_evidence(settings):
 @pytest.mark.parametrize(
     "failure,expected",
     [
-        (DomainError("ai_rate_limited", "Private provider detail", 429), "ai_rate_limited"),
-        (DomainError("ai_timeout", "Private provider detail", 504), "ai_timeout"),
+        (DomainError("ai_rate_limited", "Private provider detail", 429), "ai_unavailable"),
+        (DomainError("ai_timeout", "Private provider detail", 504), "ai_unavailable"),
         (DomainError("ai_unavailable", "Private provider detail", 503), "ai_unavailable"),
         ("partial malformed data", "ai_response_invalid"),
     ],
@@ -111,4 +111,4 @@ def test_provider_enforces_overall_deadline(settings):
         case = manual(lead, path)
         start(lead, path, case).raise_for_status()
         assert run(Worker(app.state.hako_jobs, Slow()))
-        assert first_job(lead, path)["error_code"] == "ai_timeout"
+        assert first_job(lead, path)["error_code"] == "ai_unavailable"
