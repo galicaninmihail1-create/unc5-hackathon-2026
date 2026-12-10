@@ -720,7 +720,7 @@ def test_v9_migrates_v8_queue_and_legacy_tasks_with_rollback(settings, monkeypat
     db.initialize()
     db.initialize()
     with closing(db.connect()) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone() == (13,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (14,)
         assert conn.execute("SELECT operation FROM ai_jobs").fetchone() == ("role_refinement",)
         assert conn.execute("SELECT job_id,total_tokens FROM ai_usage").fetchone() == ("j", 42)
         assert conn.execute(

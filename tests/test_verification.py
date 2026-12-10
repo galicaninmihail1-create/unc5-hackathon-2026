@@ -5,6 +5,7 @@ from dataclasses import replace
 from uuid import uuid4
 
 import pytest
+from conftest import drop_sync_schema
 from test_auth import browser, register
 from test_execution import materialize, route
 from test_hako import run
@@ -628,6 +629,7 @@ def test_v12_rollback_restores_v11_queue_schema(settings, monkeypatch):
     db = Database(settings.database_path)
     db.initialize()
     with db.transaction(write=True) as repo:
+        drop_sync_schema(repo.connection)
         for table in (
             "critical_review_requests",
             "critical_review_decisions",
@@ -651,7 +653,7 @@ def test_v12_rollback_restores_v11_queue_schema(settings, monkeypatch):
     db.initialize()
     db.initialize()
     with db.transaction() as repo:
-        assert repo.connection.execute("PRAGMA user_version").fetchone() == (13,)
+        assert repo.connection.execute("PRAGMA user_version").fetchone() == (14,)
         assert "result_review" in repo.connection.execute(query).fetchone()[0]
         assert repo.connection.execute("PRAGMA foreign_key_check").fetchall() == []
 

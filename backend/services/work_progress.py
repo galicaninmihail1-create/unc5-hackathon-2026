@@ -47,26 +47,40 @@ def indicator(numerator: int, denominator: int, missing: str | None, empty: str)
 
 def critical_progress(plan: dict | None, tasks: list[dict], points: list[dict]) -> dict:
     critical = [task for task in tasks if task["required"] and task["priority"] == "critical"]
-    # A point that closes a critical result is the unit of confirmation for that work.
-    grouped = {
+    # Integration proves interaction between results. Ordinary milestones certify
+    # their existing results and do not add another unit for that same decision.
+    stale_point_ids = {
         task["milestone_id"]
-        for task in critical
-        if task["milestone_id"]
-        and (task["integration"] or task["confirmation_policy"] == "milestone")
+        for task in tasks
+        if task["required"] and task["milestone_id"] and not confirmation_current(task)
+    }
+    confirmed_point_ids = {
+        point["id"]
+        for point in points
+        if point["state"] == "confirmed" and point["id"] not in stale_point_ids
+    }
+    integration_points = {
+        task["milestone_id"] for task in critical if task["integration"] and task["milestone_id"]
     }
     required_points = [
-        point for point in points if point["id"] in grouped or point["integration_scope"] == "final"
+        point
+        for point in points
+        if point["id"] in integration_points or point["integration_scope"] == "final"
     ]
-    standalone = [task for task in critical if task["milestone_id"] not in grouped]
-    confirmed = [task for task in standalone if confirmation_current(task)]
-    confirmed_points = [point for point in required_points if point["state"] == "confirmed"]
+    confirmed = [
+        task
+        for task in critical
+        if confirmation_current(task)
+        and (not task["integration"] or task["milestone_id"] in confirmed_point_ids)
+    ]
+    confirmed_points = [point for point in required_points if point["id"] in confirmed_point_ids]
     return indicator(
         len(confirmed) + len(confirmed_points),
-        len(standalone) + len(required_points),
+        len(critical) + len(required_points),
         None if plan else "approved_plan_missing",
         "critical_basis_empty",
     ) | {
-        "required_task_ids": [task["id"] for task in standalone],
+        "required_task_ids": [task["id"] for task in critical],
         "required_milestone_ids": [point["id"] for point in required_points],
         "confirmed_task_ids": [task["id"] for task in confirmed],
         "confirmed_milestone_ids": [point["id"] for point in confirmed_points],

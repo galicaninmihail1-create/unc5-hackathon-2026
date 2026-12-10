@@ -206,12 +206,19 @@ def _last_milestones(conn: Connection, project: str, points: list[dict], tasks: 
     return result
 
 
-def _placement(
-    working: list[str], selected: str | None, milestone: str | None, planned: bool
-) -> dict:
-    primary = selected or (working[0] if len(working) == 1 else None)
+def _placement(working, selected, published, milestone, planned) -> dict:
+    primary = selected or published or (working[0] if len(working) == 1 else None)
     if primary:
-        location, reason = "active_task", "selected_focus" if selected else "single_active_task"
+        location = "active_task"
+        reason = (
+            "selected_focus"
+            if selected
+            else "published_focus"
+            if published
+            else "single_active_task"
+        )
+        if published and not selected and published not in working:
+            location, reason = "waiting", "published_task_blocked"
     elif working:
         location, reason = "active_tasks", "multiple_active_tasks"
     elif milestone:
@@ -222,7 +229,13 @@ def _placement(
         location, reason = "lobby", "working_plan_not_approved"
     return {
         "primary_task_id": primary,
-        "focus_source": "selected" if selected else "single_active" if primary else "none",
+        "focus_source": "selected"
+        if selected
+        else "published"
+        if published
+        else "single_active"
+        if primary
+        else "none",
         "placement": location,
         "placement_reason": reason,
         "last_confirmed_milestone_id": milestone,
@@ -253,6 +266,21 @@ def _participants(
             review_queue[task["reviewer_membership_id"]].append(task["id"])
     reviewed = _reviewed_tasks(conn, project, tasks)
     milestones = _last_milestones(conn, project, points, {task["id"]: task for task in tasks})
+    persisted = {
+        member: {
+            "membership_id": member,
+            "task_id": task,
+            "version": version,
+            "updated_at": updated,
+            "actor_id": actor,
+        }
+        for member, task, version, updated, actor in conn.execute(
+            "SELECT membership_id,task_id,version,updated_at,actor_id FROM work_focus "
+            "WHERE project_id=?",
+            (project,),
+        )
+    }
+    priorities = {"critical": 0, "high": 1, "medium": 2, "low": 3}
     result = []
     for membership, person in roster.items():
         cards = assigned[membership] if person["role"] != "mentor" else []
@@ -261,6 +289,31 @@ def _participants(
         selected = focus if membership == actor_membership else None
         if selected and selected not in working:
             raise DomainError("focus_task_not_active", "Выберите свою активную задачу.", 422)
+        saved = persisted.get(
+            membership,
+            {
+                "membership_id": membership,
+                "task_id": None,
+                "version": 0,
+                "updated_at": None,
+                "actor_id": None,
+            },
+        )
+        effective = next(
+            (
+                task["id"]
+                for task in cards
+                if task["id"] == saved["task_id"]
+                and task["execution"]["work_status"] == "in_progress"
+            ),
+            None,
+        )
+        saved = saved | {"task_id": effective}
+        recommendation = min(
+            (task for task in cards if task["status"] == "todo"),
+            key=lambda task: (priorities[task["priority"]], task["deadline"], task["id"]),
+            default=None,
+        )
         result.append(
             {
                 "membership_id": membership,
@@ -271,7 +324,9 @@ def _participants(
                 "additional_roles": assignment.get("additional", []),
                 "assigned_task_ids": [task["id"] for task in cards],
                 "working_task_ids": working,
-                **_placement(working, selected, milestones.get(membership), planned),
+                **_placement(working, selected, effective, milestones.get(membership), planned),
+                "published_focus": saved,
+                "next_task": {"task_id": recommendation["id"]} if recommendation else None,
                 "available_task_ids": [task["id"] for task in cards if task["status"] == "todo"],
                 "blocked_task_ids": [task["id"] for task in cards if task["status"] == "blocked"],
                 "submitted_task_ids": [
@@ -420,9 +475,41 @@ def _points(
                 "blockers": view["blockers"],
                 "task_ids": point_tasks[identifier],
                 "integration_scope": view["integration_scope"],
+                "requirement_ids": point["requirement_ids"],
             }
         )
     return result
+
+
+def _project_readiness(plan, requirements, points, tasks):
+    mandatory = {key: item for key, item in requirements.items() if item["mandatory"]}
+    required_points = {
+        task["milestone_id"] for task in tasks if task["required"] and task["milestone_id"]
+    }
+    applicable = [
+        point
+        for point in points
+        if point["id"] in required_points
+        or point["integration_scope"] == "final"
+        or mandatory.keys() & set(point["requirement_ids"])
+    ]
+    confirmed = sum(row["state"] == "confirmed" for row in mandatory.values())
+    confirmed_points = sum(row["state"] == "confirmed" for row in applicable)
+    if not plan or not (mandatory or applicable):
+        state = "not_defined"
+    elif any(row["state"] == "needs_review" for row in [*mandatory.values(), *applicable]):
+        state = "needs_review"
+    elif confirmed == len(mandatory) and confirmed_points == len(applicable):
+        state = "ready"
+    else:
+        state = "in_progress"
+    return {
+        "state": state,
+        "required_milestones": len(applicable),
+        "confirmed_milestones": confirmed_points,
+        "mandatory_requirements": len(mandatory),
+        "confirmed_requirements": confirmed,
+    }
 
 
 def read_work_state(
@@ -448,7 +535,11 @@ def project_work_state(
     member, role = _acting_member(conn, project, actor)
     restricted = role == "mentor"
     lobby = _snapshot(
-        conn, require(repo, "projects", project), role, settings, include_launch_ai=False
+        conn,
+        require(repo, "projects", project) | {"id": project},
+        role,
+        settings,
+        include_launch_ai=False,
     )
     roster = {person["id"]: person for person in lobby["members"]}
     approved = plan_version(conn, project, state="approved")
@@ -486,7 +577,10 @@ def project_work_state(
         "basis": work_basis,
         "kanban": _kanban(conn, project, member, role, tasks, roster, filters, settings),
         "chapters": chapters,
-        "milestones": points,
+        "milestones": [
+            {key: value for key, value in point.items() if key != "requirement_ids"}
+            for point in points
+        ],
         "world": _world(
             conn,
             project,
@@ -501,4 +595,7 @@ def project_work_state(
             bool(approved),
         ),
         "progress": progress,
+        "project_readiness": None
+        if restricted
+        else _project_readiness(approved, req_views, points, tasks),
     }
