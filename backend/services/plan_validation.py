@@ -375,6 +375,11 @@ def validate_plan(
                 errors.append({"code": "unknown_milestone", "task_id": task_id})
             else:
                 tasks_by_point[task.milestone_id].append(task)
+        point = milestones.get(task.milestone_id)
+        if task.integration and (
+            task.priority != "critical" or not point or not point.requires_integration_evidence
+        ):
+            errors.append({"code": "critical_integration_task_required", "task_id": task_id})
         if task.confirmation_policy == "milestone" and not task.milestone_id:
             errors.append({"code": "milestone_required", "task_id": task_id})
         assistants = [str(member) for member in task.additional_assignee_membership_ids]

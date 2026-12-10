@@ -15,6 +15,7 @@ from backend.services.planning import _require_working_task
 from backend.services.projects import now
 from backend.services.task_execution import record_task_change
 from backend.services.task_results import complete_result, result_denial, revision_for
+from backend.services.technical_state import integration_runs
 from backend.services.verification import (
     VerificationService,
     check_proof,
@@ -63,14 +64,23 @@ def history_rows(conn: Connection, project: str, point: str, limit: int, offset:
     return [dict(zip(fields, row, strict=True)) for row in cursor]
 
 
-def is_current(record: dict, tasks: dict, latest: dict, reqs: dict) -> bool:
+def is_current(conn: Connection, record: dict, tasks: dict, latest: dict, reqs: dict) -> bool:
     saved = json.loads(record["basis"])
+    if saved.get("integration_runs"):
+        try:
+            if (
+                integration_runs(conn, record["project_id"], record["milestone_id"], tasks)
+                != (saved["integration_runs"])
+            ):
+                return False
+        except DomainError:
+            return False
     return all(
         proof_is_current(tasks.get(proof["task_id"]), proof) for proof in saved["results"]
     ) and all(
         key in latest
         and latest[key]["id"] == id_
-        and decision_current(latest[key], reqs.get(key), tasks)
+        and decision_current(conn, latest[key], reqs.get(key), tasks)
         for key, id_ in saved["requirements"].items()
     )
 
@@ -97,7 +107,10 @@ def point_state(
     required = point["requirement_ids"]
     blockers = []
     if point.get("requires_integration_evidence"):
-        blockers.append("integration_evidence_required")
+        try:
+            integration_runs(conn, project, point["id"], tasks)
+        except DomainError:
+            blockers.append("integration_evidence_required")
     for task in linked.values():
         result = task.get("result")
         ready = (
@@ -113,7 +126,7 @@ def point_state(
             break
     if any(
         key not in latest
-        or not decision_current(latest[key], reqs.get(key), tasks)
+        or not decision_current(conn, latest[key], reqs.get(key), tasks)
         or json.loads(latest[key]["input"])["decision"] != "confirmed"
         for key in required
     ):
@@ -122,7 +135,7 @@ def point_state(
     previous = history[0] if history else None
     state = (
         "confirmed"
-        if previous and is_current(previous, tasks, latest, reqs)
+        if previous and is_current(conn, previous, tasks, latest, reqs)
         else "needs_review"
         if previous
         else "waiting"
@@ -164,7 +177,8 @@ class MilestoneVerificationService:
             latest = latest_requirements(conn, project)
             return [
                 public(
-                    record, index == 0 and not offset and is_current(record, tasks, latest, reqs)
+                    record,
+                    index == 0 and not offset and is_current(conn, record, tasks, latest, reqs),
                 )
                 for index, record in enumerate(
                     history_rows(conn, project, identifier, limit, offset)
@@ -181,6 +195,8 @@ class MilestoneVerificationService:
         token: str | None,
     ) -> dict:
         payload = body.model_dump(mode="json")
+        if not body.integration_run_ids:
+            payload.pop("integration_run_ids")
         with self.database.transaction(write=True) as repo:
             conn = repo.connection
             if user_for_session(conn, token).id != actor:
@@ -204,13 +220,18 @@ class MilestoneVerificationService:
                 return public(
                     item,
                     item["version"] == previous[0]["version"]
-                    and is_current(item, tasks, latest, reqs),
+                    and is_current(conn, item, tasks, latest, reqs),
                 )
             version = previous[0]["version"] if previous else 0
             if body.expected_version != version or str(body.plan_id) != point["plan_id"]:
                 raise DomainError("version_conflict", "Обновите основание контрольной точки.")
+            required_runs = []
             if point.get("requires_integration_evidence"):
-                raise DomainError("integration_evidence_required", "Нужна фактическая интеграция.")
+                required_runs = integration_runs(conn, project, identifier, tasks)
+            if sorted(str(value) for value in body.integration_run_ids) != required_runs:
+                raise DomainError(
+                    "integration_evidence_required", "Укажите проверенные запуски точки."
+                )
             at = now()
             selections = {item["task_id"]: item for item in payload["tasks"]}
             linked = linked_tasks(point, tasks)
@@ -245,7 +266,7 @@ class MilestoneVerificationService:
                 decision = latest.get(req)
                 if (
                     not decision
-                    or not decision_current(decision, reqs.get(req), tasks)
+                    or not decision_current(conn, decision, reqs.get(req), tasks)
                     or json.loads(decision["input"])["decision"] != "confirmed"
                     or (req in versions and versions[req] != decision["version"])
                 ):
@@ -257,7 +278,16 @@ class MilestoneVerificationService:
             self._check_items(
                 conn, tasks, linked, payload["artifacts"], point["expected_artifacts"]
             )
-            saved = {"requirements": confirmations, "results": list(selections.values())}
+            if (
+                required_runs
+                and integration_runs(conn, project, identifier, tasks) != required_runs
+            ):
+                raise DomainError("integration_evidence_required", "Запуски больше не актуальны.")
+            saved = {
+                "requirements": confirmations,
+                "results": list(selections.values()),
+                "integration_runs": required_runs,
+            }
             id_ = str(uuid4())
             conn.execute(
                 """INSERT INTO milestone_confirmations

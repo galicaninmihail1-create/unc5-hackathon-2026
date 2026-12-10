@@ -32,6 +32,7 @@ from backend.services.milestone_verification import MilestoneVerificationService
 from backend.services.plan_calendar import utc_now
 from backend.services.planning import PlanningService
 from backend.services.projects import ProjectService
+from backend.services.technical_workspace import TechnicalService
 from backend.services.verification import VerificationService
 
 logger = logging.getLogger(__name__)
@@ -104,6 +105,7 @@ def create_app(
     app.state.lobby = LobbyService(database, settings)
     app.state.launch = LaunchService(database)
     app.state.milestone_verification = MilestoneVerificationService(database)
+    app.state.technical = TechnicalService(database)
     app.state.verification = VerificationService(database)
     app.state.planning = PlanningService(database, planning_clock, settings=settings)
     app.state.cases = CaseService(database, app.state.hako_jobs)
