@@ -1,6 +1,7 @@
 """Explicit Hako handlers for launch and planning operations."""
 
 import json
+from datetime import datetime
 from sqlite3 import Connection
 
 from pydantic import ValidationError
@@ -42,12 +43,18 @@ INSTRUCTIONS = {
         "Предложи 2–3 существенно разные концепции. Единственную обоснуй отдельно. "
         "Укажи учёт обязательных требований, способы проверки, ограничения, риски и критику. "
         "Сложность — оценка. Пользовательский спрос — гипотеза. Технологии — предложения. "
-        "Не выдавай количественных рейтингов или результатов исследований."
+        "Не выдавай количественных рейтингов или результатов исследований. "
+        "Для каждого недостижимого обязательного требования укажи coverage_gaps "
+        "с его ID и requirements_id как requirement_revision_id, причиной, последствием "
+        "и действием по восстановлению. Не изменяй обязательность."
     ),
     "plan_generation": (
         "Предложи плоские задачи с локальными ID и направленными предпосылками depends_on. "
         "Используй утверждённые цели, роли, сроки и доступность; укажи проверяемые результаты, "
-        "контрольные точки и отдельно зарезервируй интервалы интеграции, испытаний и сдачи. "
+        "контрольные точки, горизонты сдачи и защиты, интеграцию, испытания, сдачу, "
+        "подготовку демо и запас. Учитывай earliest_work_at. "
+        "Свяжи coverage_gaps с requirements_id для честного частичного плана. "
+        "Не принимай риски за человека. Автономное ожидание отделяй от работы. "
         "Не совмещай интервалы одного участника. Указывай оценки в целых минутах. "
         "Не выдавай расчёты нагрузки, CPM, выполненную работу или подтверждение результатов. "
         "При невозможности подобрать допустимые интервалы оставь их пустыми."
@@ -76,6 +83,7 @@ def build_launch_context(
     project: str,
     operation: str,
     versions: dict,
+    as_of: datetime,
 ) -> tuple[str, dict]:
     reqs = requirements(conn, project, versions)
     people = participants(conn, project)
@@ -101,6 +109,7 @@ def build_launch_context(
             if option["id"] == selected["data"]["selected_id"]
         )
     if operation == "plan_generation":
+        context["earliest_work_at"] = as_of.isoformat()
         context["mentor_reviewer_ids"] = versions["mentor_reviewer_ids"]
         context["passport"] = {
             field: passport["data"][field]
@@ -121,6 +130,8 @@ def build_launch_context(
         "people": people,
         "requirements": reqs,
         "event": event,
+        "requirements_revision_id": versions["requirements_id"],
+        "as_of": as_of,
         "operation": operation,
         "mentor_reviewer_ids": frozenset(context.get("mentor_reviewer_ids", [])),
     }
@@ -145,6 +156,8 @@ def validate_launch(reply: AnalysisReply, context: dict) -> tuple[dict, list[str
                 requirements_,
                 EventDetails.model_validate(context["event"]),
                 mentor_reviewers=context["mentor_reviewer_ids"],
+                requirements_revision_id=context["requirements_revision_id"],
+                as_of=context["as_of"],
             )
             if validation["errors"]:
                 raise InvalidAnalysis(validation["errors"][0]["code"])
@@ -167,8 +180,14 @@ def validate_launch(reply: AnalysisReply, context: dict) -> tuple[dict, list[str
                     raise InvalidAnalysis("duplicate_alternatives")
                 names.add(key)
                 mvp_signatures.add(signature)
-                comparison = compare_concept(model, requirements_, people, context["event"])
-                if comparison["missing_mandatory"]:
+                comparison = compare_concept(
+                    model,
+                    requirements_,
+                    people,
+                    context["event"],
+                    context["requirements_revision_id"],
+                )
+                if comparison["coverage_errors"]:
                     raise InvalidAnalysis("mandatory_uncovered")
                 result["comparison"] = comparison
     except ValidationError:

@@ -235,7 +235,7 @@ class CaseService:
                     encode(asdict(result)),
                 ),
             )
-            stale_jobs(conn, project, self.jobs.clock())
+            stale_jobs(conn, project, self.jobs.clock(), case_only=True)
             if result.status == "ready":
                 self.jobs.enqueue(conn, project, actor, id_)
             conn.row_factory = Row

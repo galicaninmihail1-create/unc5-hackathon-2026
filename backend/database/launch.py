@@ -4,7 +4,7 @@ import hashlib
 import json
 from sqlite3 import Connection
 
-from backend.database.hako import HAKO_SCHEMA, context_versions
+from backend.database.hako import HAKO_SCHEMA, authority_version, context_versions
 from backend.database.lobby import lobby_revision
 
 SKILL_FIELDS = (
@@ -136,13 +136,30 @@ def latest(
     return data
 
 
+def candidate_case_id(conn: Connection, project: str) -> str | None:
+    row = conn.execute(
+        "SELECT id FROM case_versions WHERE project_id=? ORDER BY version DESC LIMIT 1", (project,)
+    ).fetchone()
+    return row[0] if row else None
+
+
+def effective_case_id(conn: Connection, project: str) -> str | None:
+    row = conn.execute(
+        """SELECT case_version_id FROM requirement_revisions WHERE project_id=? AND kind='approved'
+           ORDER BY draft_version DESC LIMIT 1""",
+        (project,),
+    ).fetchone()
+    return row[0] if row else None
+
+
 def core(conn: Connection, project: str) -> dict | None:
-    case = context_versions(conn, project)
-    if not case or case["extraction_status"] != "ready":
-        return None
     req = conn.execute(
-        """SELECT id,case_version_id,draft_version FROM requirement_revisions
-           WHERE project_id=? AND kind='approved' ORDER BY draft_version DESC LIMIT 1""",
+        """SELECT r.id,r.case_version_id,r.draft_version,c.version
+           FROM requirement_revisions r
+           JOIN case_versions c ON c.id=r.case_version_id AND c.project_id=r.project_id
+           WHERE r.project_id=? AND r.kind='approved'
+             AND json_extract(c.extraction, '$.status')='ready'
+           ORDER BY r.draft_version DESC LIMIT 1""",
         (project,),
     ).fetchone()
     confirmation = conn.execute(
@@ -151,21 +168,16 @@ def core(conn: Connection, project: str) -> dict | None:
         (project,),
     ).fetchone()
     revision = lobby_revision(conn, project)
-    if (
-        not req
-        or req[1] != case["case_version_id"]
-        or not confirmation
-        or confirmation[1] != revision
-    ):
+    if not req or not confirmation or confirmation[1] != revision:
         return None
     return {
-        "case_version_id": case["case_version_id"],
-        "case_version": case["case_version"],
+        "case_version_id": req[1],
+        "case_version": req[3],
         "requirements_id": req[0],
         "requirements_version": req[2],
         "team_confirmation_id": confirmation[0],
         "lobby_version": revision,
-        "authority_revision": case["authority_revision"],
+        "authority_revision": authority_version(conn, project),
     }
 
 
@@ -214,12 +226,13 @@ def operation_versions(conn: Connection, project: str, operation: str) -> dict |
     if basis is None:
         return None
     head = latest(conn, project, kind)
+    version = "concept-2.2" if operation == "concept_generation" else "launch-1"
     return basis | {
         "target_version": head["version"] if head else 0,
         "skill_revisions": {
             member: hashlib.sha256(json.dumps(profile, sort_keys=True).encode()).hexdigest()
             for member, profile in participants(conn, project).items()
         },
-        "instruction_version": "launch-1",
-        "schema_version": "launch-1",
+        "instruction_version": version,
+        "schema_version": version,
     }

@@ -1,11 +1,13 @@
 """Versioned human decisions for roles, concepts and the project passport."""
 
 import json
+from datetime import UTC, datetime
 from sqlite3 import Connection, Row
 from uuid import uuid4
 
 from backend.api.launch_models import (
     Concept,
+    ConceptDecision,
     ConceptsWrite,
     Decision,
     Feedback,
@@ -18,6 +20,7 @@ from backend.database.launch import SKILL_FIELDS, latest, participants, stage_ba
 from backend.database.membership import active_role, record_event
 from backend.database.store import Database, encode
 from backend.services.auth import forbidden
+from backend.services.coverage import accept_gaps, assess_gaps
 from backend.services.errors import DomainError, not_found
 from backend.services.projects import now, require
 
@@ -130,7 +133,9 @@ def role_diagnostics(
     }
 
 
-def compare_concept(concept: Concept, reqs: dict, people: dict, event: dict) -> dict:
+def compare_concept(
+    concept: Concept, reqs: dict, people: dict, event: dict, revision: str | None = None
+) -> dict:
     ids = [str(c.requirement_id) for c in concept.coverage]
     _references(ids, reqs)
     if len(set(ids)) != len(ids):
@@ -143,11 +148,16 @@ def compare_concept(concept: Concept, reqs: dict, people: dict, event: dict) -> 
                 "feature_without_coverage", "Укажите способ учёта требования MVP.", 422
             )
     skills = set().union(*(_skills(p) for p in people.values()))
+    missing = {i for i, req in reqs.items() if req["mandatory"] and i not in ids}
+    gaps, errors = assess_gaps(concept.coverage_gaps, missing, revision)
+    if invalid := next((issue for issue in errors if issue["code"] != "mandatory_uncovered"), None):
+        raise DomainError(invalid["code"], "Уточните ссылку на пропущенное требование.", 422)
     return {
         "declared_coverage": ids,
-        "missing_mandatory": sorted(
-            i for i, req in reqs.items() if req["mandatory"] and i not in ids
-        ),
+        "missing_mandatory": sorted(missing),
+        "partial": bool(missing),
+        "coverage_gaps": gaps,
+        "coverage_errors": errors,
         "undeclared_competencies": [
             s for s in concept.competencies if _normalized(s) not in skills
         ],
@@ -409,7 +419,14 @@ class LaunchService:
             if key in names:
                 raise DomainError("duplicate_concept", "Имена альтернатив должны различаться.", 422)
             names.add(key)
-            output.append(raw | {"comparison": compare_concept(content, reqs, people, event)})
+            output.append(
+                raw
+                | {
+                    "comparison": compare_concept(
+                        content, reqs, people, event, basis["requirements_id"]
+                    )
+                }
+            )
         return {"concepts": output}
 
     def save_concepts(self, project: str, actor: str, body: ConceptsWrite) -> dict:
@@ -475,6 +492,8 @@ class LaunchService:
             "requirements": list(reqs.values()),
             "working_roles": roles["data"],
             "concept": concept,
+            "partial": bool(selected["data"].get("partial")),
+            "concept_coverage_gaps": selected["data"].get("coverage_gaps", []),
             "goals": goals,
             "mandatory_deliverables": [
                 r["id"] for r in reqs.values() if r["mandatory"] and r["category"] == "deliverable"
@@ -502,10 +521,13 @@ class LaunchService:
         kind: str,
         actor: str,
         key: str,
-        body: Decision,
+        body: Decision | ConceptDecision,
         concept_id: str | None = None,
     ) -> dict:
-        payload = encode({"kind": kind, "concept_id": concept_id} | body.model_dump())
+        parameters = body.model_dump(mode="json")
+        if not parameters.get("accepted_gap_ids"):
+            parameters.pop("accepted_gap_ids", None)
+        payload = encode({"kind": kind, "concept_id": concept_id} | parameters)
         with self.database.transaction(write=True) as repo:
             conn = repo.connection
             replay = _replay(conn, project, key, payload)
@@ -525,13 +547,21 @@ class LaunchService:
                 )
                 if chosen is None:
                     raise not_found("Концепция")
-                if chosen["comparison"]["missing_mandatory"]:
+                comparison = chosen["comparison"]
+                gaps = comparison.get("coverage_gaps", [])
+                missing = set(comparison["missing_mandatory"])
+                if missing != {gap["requirement_id"] for gap in gaps}:
                     raise DomainError(
                         "mandatory_uncovered",
-                        "Концепция не учитывает обязательные требования.",
+                        "Укажите причины и последствия пропуска обязательных требований.",
                         422,
                     )
+                accepted = body.accepted_gap_ids if isinstance(body, ConceptDecision) else []
                 data = data | {
+                    "partial": bool(missing),
+                    "coverage_gaps": accept_gaps(
+                        gaps, accepted, head, actor, body.reason, datetime.now(UTC)
+                    ),
                     "selected_id": concept_id,
                     "declined_ids": [c["id"] for c in data["concepts"] if c["id"] != concept_id],
                 }

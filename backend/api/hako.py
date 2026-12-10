@@ -1,13 +1,17 @@
 """Hako polling and teamlead review endpoints."""
 
-from typing import Annotated
+from datetime import datetime
+from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Query, Request
-from pydantic import StringConstraints
+from pydantic import Field, StringConstraints
 
 from backend.api.auth import CurrentUser, project_access, require_csrf, team_chat_access
 from backend.api.case_models import CaseModel, Version
+from backend.api.models import ErrorResponse
+from backend.api.plan_models import PlanContent
+from backend.api.plan_responses import PlanValidation
 from backend.services.hako_jobs import JobService
 from backend.services.hako_proposals import ProposalService
 
@@ -33,6 +37,43 @@ class Accept(CaseModel):
 
 class Reject(CaseModel):
     reason: Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=1000)]
+
+
+class ProposalMetadata(CaseModel):
+    id: UUID
+    project_id: UUID
+    job_id: UUID
+    validation_status: Literal["valid", "invalid"]
+    review_status: Literal["pending", "accepted", "rejected"]
+    stale: bool
+    notices: list[str]
+    provenance: dict
+    created_at: datetime
+    reviewer_id: UUID | None
+    reviewed_at: datetime | None
+    review_reason: str | None
+    applied_revision_id: UUID | None
+    applied_launch_id: UUID | None
+    applied_plan_id: UUID | None
+
+
+class PlanProposalResult(CaseModel):
+    plan: PlanContent
+    validation: PlanValidation
+
+
+class PlanProposal(ProposalMetadata):
+    type: Literal["plan_generation"]
+    result: PlanProposalResult | None
+
+
+class OtherProposal(ProposalMetadata):
+    type: Literal["case_analysis", "role_suggestion", "concept_generation", "role_refinement"]
+    result: dict | None
+
+
+Proposal = Annotated[PlanProposal | OtherProposal, Field(discriminator="type")]
+PROPOSAL_ERRORS = {code: {"model": ErrorResponse} for code in (401, 403, 404, 409, 422, 503)}
 
 
 def jobs(request: Request) -> JobService:
@@ -69,7 +110,13 @@ def cancel_job(project_id: str, job_id: str, service: Jobs) -> dict:
     return service.cancel(project_id, job_id)
 
 
-@router.get("/proposals", dependencies=[Depends(team_chat_access)])
+@router.get(
+    "/proposals",
+    dependencies=[Depends(team_chat_access)],
+    response_model=list[Proposal],
+    response_model_exclude_unset=True,
+    responses=PROPOSAL_ERRORS,
+)
 def list_proposals(
     project_id: str,
     service: Proposals,
@@ -79,12 +126,23 @@ def list_proposals(
     return service.list(project_id, limit, offset)
 
 
-@router.get("/proposals/{proposal_id}", dependencies=[Depends(team_chat_access)])
+@router.get(
+    "/proposals/{proposal_id}",
+    dependencies=[Depends(team_chat_access)],
+    response_model=Proposal,
+    response_model_exclude_unset=True,
+    responses=PROPOSAL_ERRORS,
+)
 def get_proposal(project_id: str, proposal_id: str, service: Proposals) -> dict:
     return service.get(project_id, proposal_id)
 
 
-@router.post("/proposals/{proposal_id}/accept")
+@router.post(
+    "/proposals/{proposal_id}/accept",
+    response_model=Proposal,
+    response_model_exclude_unset=True,
+    responses=PROPOSAL_ERRORS,
+)
 def accept_proposal(
     project_id: str,
     proposal_id: str,
@@ -98,7 +156,12 @@ def accept_proposal(
     )
 
 
-@router.post("/proposals/{proposal_id}/reject")
+@router.post(
+    "/proposals/{proposal_id}/reject",
+    response_model=Proposal,
+    response_model_exclude_unset=True,
+    responses=PROPOSAL_ERRORS,
+)
 def reject_proposal(
     project_id: str,
     proposal_id: str,

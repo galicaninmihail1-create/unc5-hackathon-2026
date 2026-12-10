@@ -53,6 +53,14 @@ class EventDetails(LobbyModel):
     defense_at: Instant | None = None
     timezone: Annotated[str, Field(min_length=1, max_length=100)] | None = None
     constraints: ShortText = ""
+    post_submission_preparation: Literal["allowed", "forbidden", "unknown"] | None = None
+
+    @property
+    def availability_end(self) -> datetime | None:
+        return max(
+            (time for time in (self.submission_deadline, self.defense_at) if time is not None),
+            default=None,
+        )
 
     @field_validator("timezone")
     @classmethod
@@ -131,12 +139,16 @@ class PlanningSkills(LobbyModel):
             raise ValueError("Интервалы доступности не должны пересекаться.")
         return ordered
 
+    def incompatible_availability(self, event: EventDetails) -> list[int]:
+        return [
+            index
+            for index, part in enumerate(self.availability or [])
+            if (event.starts_at and part.start < event.starts_at)
+            or (event.availability_end and part.end > event.availability_end)
+        ]
+
     def within_event(self, event: EventDetails) -> bool:
-        return all(
-            (event.starts_at is None or part.start >= event.starts_at)
-            and (event.submission_deadline is None or part.end <= event.submission_deadline)
-            for part in self.availability or []
-        )
+        return not self.incompatible_availability(event)
 
     def complete(self, event: EventDetails) -> bool:
         return (
@@ -161,6 +173,7 @@ class SkillWrite(LobbyModel):
 class OwnSkillProfile(LobbyModel):
     version: Version
     complete: bool
+    incompatible_availability_indices: list[int]
     data: SkillProfile
 
 
@@ -168,6 +181,7 @@ class TeamSkillProfile(LobbyModel):
     membership_id: str
     version: Version
     complete: bool
+    incompatible_availability_indices: list[int]
     data: PlanningSkills
 
 

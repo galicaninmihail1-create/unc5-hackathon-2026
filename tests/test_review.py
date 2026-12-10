@@ -1,4 +1,5 @@
 from conftest import authenticated_client
+from test_coach import record_fake_advice
 
 from backend.api.models import Canvas, CoachAdvice
 from backend.main import create_app
@@ -17,18 +18,14 @@ def test_partial_coach_draft_keeps_fields_and_detects_concurrent_edit(settings):
             )
             return CoachAdvice(summary="Предложение", draft={"solution": "Новая идея"})
 
-    app = create_app(settings, Provider())
+    app = create_app(settings)
     with authenticated_client(app) as client:
         project = client.post("/api/v1/projects", json={"name": "Проект"}).json()
         root = f"/api/v1/projects/{project['id']}"
         url = root + "/artifacts/canvas"
         original = Canvas(problem="Проблема", risks=["Риск"]).model_dump()
         assert client.put(url, json={"data": original, "expected_version": 0}).status_code == 200
-        response = client.post(
-            root + "/coach", json={"mode": "canvas", "message": "Улучши решение"}
-        )
-        assert response.status_code == 200
-        reply = response.json()
+        reply = record_fake_advice(app, project["id"], Provider(), "canvas", "Улучши решение")
         assert reply["advice"]["draft"] == original | {"solution": "Новая идея"}
         assert reply["base_version"] == 1
         assert client.get(root + "/coach").json()[0]["base_version"] == 1

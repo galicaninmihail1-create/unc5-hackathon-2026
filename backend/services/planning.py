@@ -2,20 +2,25 @@
 
 import json
 from collections import defaultdict
+from collections.abc import Callable
+from datetime import datetime
 from sqlite3 import Connection
 from uuid import uuid4
 
 from backend.api.lobby_models import EventDetails
 from backend.api.plan_models import ApprovePlan, DraftWrite, PlanContent, PlanTask
 from backend.config import Settings
-from backend.database.launch import participants
+from backend.database.launch import candidate_case_id, effective_case_id, participants
 from backend.database.membership import active_role, record_event
 from backend.database.planning import basis, decode_plan, plan_version
 from backend.database.store import Database, Repository, encode
 from backend.services.assignments import assign, assignment_view, assignments
+from backend.services.coverage import accept_gaps
 from backend.services.errors import DomainError, not_found
 from backend.services.hako_jobs import operation_state
 from backend.services.launch import check_version, requirements
+from backend.services.plan_calendar import utc_now
+from backend.services.plan_impact import task_impact
 from backend.services.plan_validation import validate_plan
 from backend.services.projects import new_record, now
 
@@ -32,13 +37,17 @@ def _require_basis(conn: Connection, project: str) -> dict:
     return current
 
 
-def _validate(conn: Connection, project: str, current: dict, plan: PlanContent) -> dict:
+def _validate(
+    conn: Connection, project: str, current: dict, plan: PlanContent, as_of: datetime
+) -> dict:
     return validate_plan(
         plan,
         participants(conn, project),
         requirements(conn, project, current),
         EventDetails.model_validate(current["event"]),
         mentor_reviewers=frozenset(current["mentor_reviewer_ids"]),
+        requirements_revision_id=current["requirements_id"],
+        as_of=as_of,
     )
 
 
@@ -92,6 +101,7 @@ def write_draft(
     actor: str,
     body: DraftWrite,
     *,
+    as_of: datetime,
     source: str = "manual",
     replace_draft: bool = False,
 ) -> dict:
@@ -112,7 +122,7 @@ def write_draft(
         current,
         _current_version(head) + 1,
         body.plan.model_dump(mode="json"),
-        _validate(conn, project, current, body.plan),
+        _validate(conn, project, current, body.plan, as_of),
         body.reason,
         source,
     )
@@ -123,8 +133,10 @@ def _task_record(task: PlanTask, project: str, author: str) -> dict:
         mode="json", exclude={"local_id", "assignee_membership_id", "depends_on", "milestone_id"}
     )
     data.update(
-        planned_start=min(part.start for part in task.work_intervals).isoformat(),
-        planned_end=max(part.end for part in task.work_intervals).isoformat(),
+        planned_start=(
+            task.planned_start or min(part.start for part in task.work_intervals)
+        ).isoformat(),
+        planned_end=(task.planned_end or max(part.end for part in task.work_intervals)).isoformat(),
         status="todo",
         version=1,
         sprint_id=None,
@@ -174,7 +186,7 @@ def _materialize(
     record_event(conn, project, actor, "plan_approved", plan_id=plan_id, task_count=len(tasks))
 
 
-def _working_tasks(conn: Connection, project: str, membership: str | None = None) -> list[dict]:
+def _working_tasks(conn: Connection, project: str) -> list[dict]:
     links = assignments(conn, project)
     dependencies = {}
     for task_id, parent, state in conn.execute(
@@ -201,11 +213,18 @@ def _working_tasks(conn: Connection, project: str, membership: str | None = None
                 parent for parent, state in dependencies.get(task["id"], []) if state != "done"
             ],
         }
-        if membership is None or membership == task["assignee_membership_id"]:
-            tasks.append(
-                {k: v for k, v in task.items() if k not in {"sprint_id", "story_id", "assignee"}}
-            )
+        tasks.append(
+            {k: v for k, v in task.items() if k not in {"sprint_id", "story_id", "assignee"}}
+        )
     return tasks
+
+
+def _review_tasks(conn: Connection, project: str, approved: dict, current: dict | None):
+    tasks = _working_tasks(conn, project)
+    impact = task_impact(conn, project, approved, tasks, approved["basis"] != current)
+    for task in tasks:
+        task["impact"] = impact["tasks"][task["id"]]
+    return tasks, impact
 
 
 def _working_milestones(conn: Connection, plan_id: str, tasks: list[dict]) -> list[dict]:
@@ -241,7 +260,9 @@ def _compare(base: dict, target: dict) -> dict:
                 changed[key] = ["occurrences"]
             else:
                 changed[key] = sorted(
-                    name for name, value in current[0].items() if prior[0][name] != value
+                    name
+                    for name in prior[0].keys() | current[0].keys()
+                    if prior[0].get(name) != current[0].get(name)
                 )
         diff[field] = {
             "added": sorted(after.keys() - before.keys()),
@@ -254,12 +275,12 @@ def _compare(base: dict, target: dict) -> dict:
 
 
 class PlanningService:
-    def __init__(self, database: Database) -> None:
-        self.database = database
+    def __init__(self, database: Database, clock: Callable[[], datetime] = utc_now) -> None:
+        self.database, self.clock = database, clock
 
     def save(self, project: str, actor: str, body: DraftWrite) -> dict:
         with self.database.transaction(write=True) as repo:
-            return write_draft(repo.connection, project, actor, body)
+            return write_draft(repo.connection, project, actor, body, as_of=self.clock())
 
     def validate(self, project: str, actor: str, expected: int) -> dict:
         with self.database.transaction() as repo:
@@ -272,13 +293,17 @@ class PlanningService:
             current = basis(conn, project)
             if draft["basis"] != current:
                 raise DomainError("plan_stale", "Обновите черновик по актуальным входным данным.")
-            return _validate(conn, project, current, PlanContent.model_validate(draft["data"]))
+            return _validate(
+                conn, project, current, PlanContent.model_validate(draft["data"]), self.clock()
+            )
 
     def approve(self, project: str, actor: str, key: str, body: ApprovePlan) -> dict:
         with self.database.transaction(write=True) as repo:
             conn = repo.connection
             require_lead(conn, project, actor)
-            payload = body.model_dump_json()
+            payload = body.model_dump_json(
+                exclude=set() if body.accepted_gap_ids else {"accepted_gap_ids"}
+            )
             replay = conn.execute(
                 "SELECT input,plan_id FROM plan_approval_requests WHERE project_id=? AND key=?",
                 (project, key),
@@ -304,13 +329,22 @@ class PlanningService:
                 if draft["basis"] != current:
                     raise DomainError("plan_stale", "Состав, паспорт или доступность изменились.")
                 content = PlanContent.model_validate(draft["data"])
-                validation = _validate(conn, project, current, content)
+                at = self.clock()
+                validation = _validate(conn, project, current, content, at)
                 if validation["errors"]:
                     raise DomainError("plan_invalid", "Исправьте блокирующие ошибки плана.")
                 if validation["warnings"] and not body.accepted_risk_reason:
                     raise DomainError(
                         "plan_risk_reason_required", "Укажите причину принятия рисков."
                     )
+                validation["coverage_gaps"] = accept_gaps(
+                    validation["coverage_gaps"],
+                    body.accepted_gap_ids,
+                    draft,
+                    actor,
+                    body.reason,
+                    at,
+                )
                 approved = _insert(
                     conn,
                     project,
@@ -367,11 +401,15 @@ class PlanningService:
             approved = plan_version(conn, project, state="approved")
             visible = approved or draft
             needs_review = bool(visible and visible["basis"] != current)
-            tasks = _working_tasks(conn, project) if approved else []
+            tasks, impact = (
+                _review_tasks(conn, project, approved, current) if approved else ([], None)
+            )
             validation = visible["validation"] if visible else None
             return {
                 "ready_for_planning": current is not None,
                 "passport_id": current["passport_id"] if current else None,
+                "candidate_case_version_id": candidate_case_id(conn, project),
+                "effective_case_version_id": effective_case_id(conn, project),
                 "draft": draft,
                 "approved": approved,
                 "validation_status": "stale"
@@ -379,6 +417,7 @@ class PlanningService:
                 else (validation["status"] if validation else "not_validated"),
                 "generation": operation_state(conn, project, "plan_generation", settings),
                 "needs_review": needs_review,
+                "impact": impact,
                 "ready_for_execution": bool(approved and not needs_review),
                 "task_count": len(tasks)
                 if approved
@@ -390,16 +429,23 @@ class PlanningService:
 
     def my_tasks(self, project: str, actor: str) -> list[dict]:
         with self.database.transaction() as repo:
-            row = _acting_member(repo.connection, project, actor)
-            return _working_tasks(repo.connection, project, row[0])
+            conn = repo.connection
+            member, _ = _acting_member(conn, project, actor)
+            approved = plan_version(conn, project, state="approved")
+            if not approved:
+                return []
+            tasks, _ = _review_tasks(conn, project, approved, basis(conn, project))
+            return [task for task in tasks if task["assignee_membership_id"] == member]
 
     def start_task(self, project: str, actor: str, task_id: str, expected: int) -> dict:
         with self.database.transaction(write=True) as repo:
             conn = repo.connection
             member, role = _acting_member(conn, project, actor)
-            task = next(
-                (task for task in _working_tasks(conn, project) if task["id"] == task_id), None
-            )
+            approved = plan_version(conn, project, state="approved")
+            if not approved:
+                raise not_found("Задача рабочего плана")
+            tasks, _ = _review_tasks(conn, project, approved, basis(conn, project))
+            task = next((task for task in tasks if task["id"] == task_id), None)
             if task is None:
                 raise not_found("Задача рабочего плана")
             if task["needs_assignment"] or (
@@ -410,9 +456,10 @@ class PlanningService:
                 )
             if task["version"] != expected:
                 raise DomainError("version_conflict", "Обновите версию задачи.")
-            approved = plan_version(conn, project, state="approved")
-            if basis(conn, project) != approved["basis"]:
-                raise DomainError("plan_stale", "Рабочий план требует пересмотра.")
+            if task["impact"]["status"] != "unaffected":
+                raise DomainError(
+                    "plan_task_needs_review", "Проверьте влияние изменений на задачу."
+                )
             if task["status"] != "todo":
                 raise DomainError("invalid_transition", "Начать можно только задачу к выполнению.")
             if task["unmet_dependency_ids"]:

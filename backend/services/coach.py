@@ -1,9 +1,7 @@
-"""Build context and store AI advice separately from user-approved project data."""
+"""Read historical coach replies and preserve legacy draft validation."""
 
 from pydantic import ValidationError
-from starlette.concurrency import run_in_threadpool
 
-from backend.ai.provider import CoachProvider
 from backend.api.models import ARTIFACT_MODELS, ArtifactKind, CoachAdvice, CoachRequest, Hypothesis
 from backend.services.errors import DomainError
 from backend.services.projects import ProjectService, new_record, require
@@ -31,13 +29,13 @@ def _draft_hypotheses(proposed: list[dict], saved: list[dict]) -> list[dict]:
 
 
 class CoachService:
-    def __init__(self, projects: ProjectService, provider: CoachProvider) -> None:
+    def __init__(self, projects: ProjectService) -> None:
         self.projects = projects
-        self.provider = provider
 
-    async def advise(self, project_id: str, request: CoachRequest) -> dict:
-        context = await run_in_threadpool(self.projects.context, project_id)
-        advice = await self.provider.advise(request.mode, request.message, context)
+    def record_advice(
+        self, project_id: str, request: CoachRequest, advice: CoachAdvice, context: dict
+    ) -> dict:
+        """Validate a previously supplied advice against its captured legacy snapshot."""
         try:
             advice = CoachAdvice.model_validate(advice)
             if advice.draft is not None:
@@ -70,10 +68,6 @@ class CoachService:
             project_id,
         )
         record.pop("updated_at")
-        # No transaction or DB lock is held while awaiting the remote provider.
-        return await run_in_threadpool(self._save_reply, project_id, record)
-
-    def _save_reply(self, project_id: str, record: dict) -> dict:
         with self.projects.database.transaction(write=True) as repo:
             require(repo, "projects", project_id)
             return repo.save("coach_replies", record)

@@ -128,6 +128,7 @@ class ProposalService:
                                     "plan": result["plan"],
                                 }
                             ),
+                            as_of=self.jobs.planning_clock(),
                             source="hako",
                             replace_draft=body.get("replace_draft", False),
                         )

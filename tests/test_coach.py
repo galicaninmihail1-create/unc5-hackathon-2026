@@ -1,13 +1,14 @@
 import asyncio
 import json
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import httpx
 import pytest
 from conftest import authenticated_client
 
-from backend.ai.provider import OpenRouterProvider
-from backend.api.models import CoachAdvice, CoachMode
-from backend.config import Settings
+from backend.ai.client import GigaChatClient
+from backend.api.models import CoachAdvice, CoachMode, CoachRequest
 from backend.main import create_app
 from backend.services.errors import DomainError
 
@@ -22,6 +23,13 @@ class RecordingProvider:
         return self.advice
 
 
+def record_fake_advice(app, project_id, provider, mode, message):
+    request = CoachRequest(mode=mode, message=message)
+    context = app.state.projects.context(project_id)
+    advice = asyncio.run(provider.advise(request.mode, message, context))
+    return app.state.coach.record_advice(project_id, request, advice, context)
+
+
 def test_ai_context_and_advice_do_not_modify_materials(settings):
     provider = RecordingProvider(
         CoachAdvice(
@@ -30,7 +38,8 @@ def test_ai_context_and_advice_do_not_modify_materials(settings):
             draft={"problem": "Предложение ИИ", "solution": "Тренер"},
         )
     )
-    with authenticated_client(create_app(settings, provider)) as client:
+    app = create_app(settings)
+    with authenticated_client(app) as client:
         project = client.post("/api/v1/projects", json={"name": "Тренер"}).json()
         url = f"/api/v1/projects/{project['id']}"
         before = client.put(
@@ -41,9 +50,8 @@ def test_ai_context_and_advice_do_not_modify_materials(settings):
             },
         ).json()
         client.post(url + "/tasks", json={"title": "Проверить API", "status": "done"})
-        response = client.post(url + "/coach", json={"mode": "canvas", "message": "Проверь Canvas"})
-        assert response.status_code == 200, response.text
-        assert response.json()["advice"]["draft"]["problem"] == "Предложение ИИ"
+        reply = record_fake_advice(app, project["id"], provider, "canvas", "Проверь Canvas")
+        assert reply["advice"]["draft"]["problem"] == "Предложение ИИ"
         assert client.get(url + "/artifacts/canvas").json() == before
         assert len(client.get(url + "/coach").json()) == 1
         mode, message, context = provider.calls[0]
@@ -58,7 +66,7 @@ def test_ai_context_and_advice_do_not_modify_materials(settings):
             url + "/artifacts/canvas",
             json={
                 "expected_version": before["version"],
-                "data": response.json()["advice"]["draft"],
+                "data": reply["advice"]["draft"],
             },
         )
         assert applied.status_code == 200
@@ -69,7 +77,7 @@ def test_unconfigured_ai_preserves_project(client, project):
     url = f"/api/v1/projects/{project['id']}"
     response = client.post(url + "/coach", json={"mode": "idea", "message": "Помоги"})
     assert response.status_code == 503
-    assert response.json()["error"]["code"] == "ai_not_configured"
+    assert response.json()["error"]["code"] == "legacy_coach_disabled"
     assert client.get(url).json() == project
     assert client.get(url + "/coach").json() == []
 
@@ -96,11 +104,13 @@ def test_unconfigured_ai_preserves_project(client, project):
 )
 def test_invalid_or_fabricated_draft_is_rejected(settings, mode, draft):
     provider = RecordingProvider(CoachAdvice(summary="Совет", draft=draft))
-    with authenticated_client(create_app(settings, provider)) as client:
+    app = create_app(settings)
+    with authenticated_client(app) as client:
         project = client.post("/api/v1/projects", json={"name": "Test"}).json()
         url = f"/api/v1/projects/{project['id']}"
-        response = client.post(url + "/coach", json={"mode": mode, "message": "Проверь"})
-        assert response.status_code == 502, response.text
+        with pytest.raises(DomainError) as error:
+            record_fake_advice(app, project["id"], provider, mode, "Проверь")
+        assert error.value.status == 502
         assert client.get(url + "/coach").json() == []
 
 
@@ -119,105 +129,108 @@ def test_provider_never_creates_confirmed_research(settings):
             },
         )
     )
-    with authenticated_client(create_app(settings, provider)) as client:
+    app = create_app(settings)
+    with authenticated_client(app) as client:
         project = client.post("/api/v1/projects", json={"name": "Test"}).json()
-        url = f"/api/v1/projects/{project['id']}"
-        response = client.post(url + "/coach", json={"mode": "research_plan", "message": "План"})
-        assert response.status_code == 200, response.text
-        hypothesis = response.json()["advice"]["draft"]["hypotheses"][0]
+        reply = record_fake_advice(app, project["id"], provider, "research_plan", "План")
+        hypothesis = reply["advice"]["draft"]["hypotheses"][0]
         assert hypothesis["status"] == "unverified"
         assert hypothesis["evidence"] == ""
 
 
-def provider_settings():
-    return Settings(openrouter_api_key="test-key-not-real", openrouter_model="example/test:free")
+def sdk_client(monkeypatch, timeout=1.0):
+    monkeypatch.setenv("GIGACHAT_CREDENTIALS", "test-token")
+    client = GigaChatClient(timeout=timeout)
+    sdk = AsyncMock()
+    sdk.__aenter__.return_value = sdk
+    monkeypatch.setattr(client, "_get_sdk_client", lambda: sdk)
+    return client, sdk
 
 
 @pytest.mark.parametrize(
-    "status,body,expected_status,expected_code",
-    [
-        (429, {}, 429, "ai_rate_limited"),
-        (401, {"error": {"message": "secret"}}, 503, "ai_unavailable"),
-        (500, {}, 503, "ai_unavailable"),
-        (200, {"choices": []}, 502, "ai_invalid_response"),
-        (200, {"choices": [{"message": {"content": "not json"}}]}, 502, "ai_invalid_response"),
-        (
-            200,
-            {"choices": [{"message": {"content": '{"summary":""}'}}]},
-            502,
-            "ai_invalid_response",
-        ),
-    ],
+    "status,expected_status,expected_code",
+    [(429, 429, "ai_rate_limited"), (401, 503, "ai_unavailable"), (500, 503, "ai_unavailable")],
 )
-def test_provider_error_mapping(status, body, expected_status, expected_code):
-    provider = OpenRouterProvider(
-        provider_settings(),
-        httpx.MockTransport(lambda request: httpx.Response(status, json=body)),
+def test_provider_error_mapping(monkeypatch, status, expected_status, expected_code):
+    from backend.ai.client import AIClientError
+
+    client, sdk = sdk_client(monkeypatch)
+    sdk.achat.side_effect = httpx.HTTPStatusError(
+        "secret",
+        request=httpx.Request("GET", "https://example.test"),
+        response=httpx.Response(status),
     )
-    with pytest.raises(DomainError) as error:
-        asyncio.run(provider.advise(CoachMode.IDEA, "Помоги", {}))
+    with pytest.raises(AIClientError) as error:
+        asyncio.run(client.generate_reply("system", "question"))
     assert error.value.status == expected_status
     assert error.value.code == expected_code
-    assert "secret" not in error.value.message
-    assert "test-key" not in error.value.message
+    assert "secret" not in str(error.value)
 
 
-def test_provider_payload_and_structured_response():
-    requests = []
-
-    def handler(request):
-        requests.append(request)
-        return httpx.Response(
-            200,
-            json={
-                "choices": [
-                    {
-                        "message": {
-                            "content": json.dumps(
-                                {
-                                    "summary": "Уточните проблему",
-                                    "questions": ["Кому это нужно?"],
-                                }
-                            )
-                        }
-                    }
-                ]
-            },
-        )
-
-    provider = OpenRouterProvider(provider_settings(), httpx.MockTransport(handler))
-    result = asyncio.run(provider.advise(CoachMode.IDEA, "Помоги", {"project": {"name": "Test"}}))
-    assert result.summary == "Уточните проблему"
-    assert requests[0].url == "https://openrouter.ai/api/v1/chat/completions"
-    payload = json.loads(requests[0].content)
-    assert payload["model"].endswith(":free")
-    assert payload["provider"]["allow_fallbacks"] is False
-    assert payload["provider"]["max_price"] == {"prompt": 0, "completion": 0, "request": 0}
-    assert payload["response_format"] == {"type": "json_object"}
-    assert (
-        json.loads(payload["messages"][1]["content"])["project_context"]["project"]["name"]
-        == "Test"
+def test_provider_payload_and_structured_response(monkeypatch):
+    client, sdk = sdk_client(monkeypatch)
+    sdk.achat.return_value = SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                finish_reason="stop", message=SimpleNamespace(content='{"summary":"Test"}')
+            )
+        ]
     )
+    result = asyncio.run(client.generate_reply("system", json.dumps({"project": "test"})))
+    payload = sdk.achat.call_args.args[0]
+    assert payload.model == client.model
+    assert payload.messages[0].content == "system"
+    assert json.loads(payload.messages[1].content) == {"project": "test"}
+    assert json.loads(result.text)["summary"] == "Test"
 
 
-def test_timeout_and_paid_model_fail_closed():
-    requests = []
+def test_timeout_and_unconfirmed_quota_fail_closed(monkeypatch):
+    from backend.ai.client import AIClientError
+    from backend.ai.provider import GigaChatProvider
+    from backend.config import Settings
 
-    def handler(request):
-        requests.append(request)
-        raise httpx.ReadTimeout("Private details", request=request)
+    client, sdk = sdk_client(monkeypatch, timeout=0.01)
 
-    transport = httpx.MockTransport(handler)
-    provider = OpenRouterProvider(provider_settings(), transport)
-    with pytest.raises(DomainError) as error:
-        asyncio.run(provider.advise(CoachMode.IDEA, "Help", {}))
+    async def slow_reply(payload):
+        await asyncio.sleep(0.1)
+
+    sdk.achat.side_effect = slow_reply
+    with pytest.raises(AIClientError) as error:
+        asyncio.run(client.generate_reply("system", "question"))
     assert error.value.status == 504
-    assert "Private" not in error.value.message
-    count = len(requests)
-    paid = OpenRouterProvider(
-        Settings(openrouter_api_key="test", openrouter_model="paid/model"), transport
+    sdk.achat.reset_mock()
+    denied = GigaChatProvider(
+        Settings(hako_enabled=True, gigachat_free_quota_confirmed=False), client
     )
     with pytest.raises(DomainError) as error:
-        asyncio.run(paid.advise(CoachMode.IDEA, "Help", {}))
-    assert error.value.code == "ai_model_not_free"
-    assert len(requests) == count
+        asyncio.run(denied.analyze_case("question", None))
+    assert error.value.code == "ai_not_configured"
+    sdk.achat.assert_not_called()
+
+
+@pytest.mark.parametrize("legacy_flag", ["true", "false"])
+def test_legacy_generation_is_disabled_but_history_is_readable(settings, monkeypatch, legacy_flag):
+    from backend.ai.provider import GigaChatProvider
+    from backend.config import Settings
+
+    monkeypatch.setenv("LEGACY_COACH_DISABLED", legacy_flag)
+    monkeypatch.setenv("HAKO_ENABLED", "true")
+    monkeypatch.setenv("GIGACHAT_FREE_QUOTA_CONFIRMED", "true")
+    monkeypatch.setenv("HAKO_DAILY_REQUESTS", "0")
+    monkeypatch.setenv("DATABASE_PATH", settings.database_path)
+    outbound = AsyncMock(side_effect=AssertionError("A legacy request must not invoke a model"))
+    monkeypatch.setattr(GigaChatProvider, "_structured_reply", outbound)
+    app = create_app(Settings.from_env())
+    with authenticated_client(app) as client:
+        project = client.post("/api/v1/projects", json={"name": "History"}).json()
+        root = f"/api/v1/projects/{project['id']}"
+        historical = record_fake_advice(
+            app, project["id"], RecordingProvider(CoachAdvice(summary="History")), "progress", "Old"
+        )
+        denied = client.post(root + "/coach", json={"mode": "progress", "message": "New"})
+        assert denied.status_code == 503
+        assert denied.json()["error"]["code"] == "legacy_coach_disabled"
+        outbound.assert_not_called()
+        assert client.get(root + "/coach").json()[0]["id"] == historical["id"]
+        with app.state.projects.database.transaction() as repo:
+            assert repo.connection.execute("SELECT COUNT(*) FROM ai_usage").fetchone()[0] == 0
