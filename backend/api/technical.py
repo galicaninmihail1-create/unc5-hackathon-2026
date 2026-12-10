@@ -7,6 +7,7 @@ from fastapi import APIRouter, Depends, Request
 
 from backend.api.auth import CookieToken, CurrentUser, require_csrf
 from backend.api.hako import Key, Limit, Offset
+from backend.api.models import ErrorResponse
 from backend.api.planning import ERRORS, Planning, require_project_member
 from backend.api.technical_body import TechnicalBodyRoute
 from backend.api.technical_models import (
@@ -20,7 +21,7 @@ from backend.api.technical_models import (
     TechnicalRevision,
     TechnicalWrite,
 )
-from backend.services.technical_state import task_technical_basis
+from backend.services.technical_state import annotation_results, task_technical_basis
 from backend.services.technical_workspace import TechnicalService, digest, impact, resource_state
 
 router = APIRouter(
@@ -31,6 +32,7 @@ router = APIRouter(
     route_class=TechnicalBodyRoute,
 )
 BASE = "/technical-workspace"
+LIMIT_RESPONSE = {413: {"model": ErrorResponse, "description": "Лимит технических ресурсов"}}
 
 
 def technical(request: Request) -> TechnicalService:
@@ -63,7 +65,7 @@ def contracts(
     return service.overview(project_id, user.id, "contract", limit, offset)
 
 
-@router.post(BASE + "/resources", response_model=Receipt, status_code=201)
+@router.post(BASE + "/resources", response_model=Receipt, status_code=201, responses=LIMIT_RESPONSE)
 def register(
     project_id: str,
     service: Technical,
@@ -97,7 +99,12 @@ def history(
     return service.history(project_id, user.id, str(resource_id), limit, offset)
 
 
-@router.post(BASE + "/resources/{resource_id}/revisions", response_model=Receipt, status_code=201)
+@router.post(
+    BASE + "/resources/{resource_id}/revisions",
+    response_model=Receipt,
+    status_code=201,
+    responses=LIMIT_RESPONSE,
+)
 def revise(
     project_id: str,
     resource_id: UUID,
@@ -110,7 +117,9 @@ def revise(
     return service.mutate(project_id, user.id, key, token, body, str(resource_id))
 
 
-@router.post(BASE + "/resources/{resource_id}/approve", response_model=Receipt)
+@router.post(
+    BASE + "/resources/{resource_id}/approve", response_model=Receipt, responses=LIMIT_RESPONSE
+)
 def approve(
     project_id: str,
     resource_id: UUID,
@@ -146,11 +155,16 @@ def result_context(
     ):
         contracts, bindings = task_technical_basis(conn, project_id)
         binding, current = bindings.get(str(revision_id), ({}, True))
+        provenance = "review_basis" if binding else "none"
+        if str(revision_id) in annotation_results(conn, project_id):
+            provenance = "historical_annotation"
+            current = False
         required = contracts.get(task["id"], set())
         public = {
             field: binding.get(field, [])
             for field in ("component_revisions", "contract_revisions", "artifact_revisions")
         }
+        public["basis_provenance"] = provenance
         public["required_contract_revisions"] = sorted(required)
         public["current"] = current and required <= set(public["contract_revisions"])
         public["result_id"] = str(revision_id)

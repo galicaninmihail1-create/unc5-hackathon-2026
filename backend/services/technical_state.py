@@ -40,16 +40,30 @@ def current_resources(conn: Connection, project: str) -> list[dict]:
     return rows(conn, "WHERE project_id=? AND state='approved' ORDER BY rowid", (project,))
 
 
+def annotation_results(conn: Connection, project: str) -> set[str]:
+    return {
+        result
+        for (result,) in conn.execute(
+            """SELECT r.id FROM technical_revisions b JOIN task_result_revisions r
+               ON r.project_id=b.project_id AND r.id=json_extract(b.data,'$.result_id')
+               WHERE b.project_id=? AND b.kind='binding'
+               AND r.submitted_at IS NOT NULL AND b.created_at >= r.submitted_at""",
+            (project,),
+        )
+    }
+
+
 def task_technical_basis(conn: Connection, project: str) -> tuple[dict, dict]:
     approved = current_resources(conn, project)
     by_id = {item["id"]: item for item in approved}
     contracts = {}
     bindings = {}
+    annotated = annotation_results(conn, project)
     for item in approved:
         if item["kind"] == "contract":
             for task in item["data"]["task_ids"]:
                 contracts.setdefault(task, set()).add(item["id"])
-        elif item["kind"] == "binding":
+        elif item["kind"] == "binding" and item["data"]["result_id"] not in annotated:
             bindings[item["data"]["result_id"]] = (
                 item["data"],
                 version_links_current(item["data"], by_id),
@@ -140,6 +154,19 @@ def integration_runs(conn: Connection, project: str, point: str, tasks: dict) ->
     ]
     if not scenarios:
         raise DomainError("integration_evidence_required", "Нужны утверждённые сценарии точки.")
+    scope = conn.execute(
+        """SELECT json_extract(data,'$.integration_scope') FROM plan_milestones
+           WHERE project_id=? AND id=?""",
+        (project, point),
+    ).fetchone()
+    if (
+        scope
+        and scope[0] == "final"
+        and not any(item["data"]["purpose"] == "main_flow" for item in scenarios)
+    ):
+        raise DomainError(
+            "integration_main_flow_required", "Итоговая точка требует основной сценарий."
+        )
     result = []
     memo = {}
     for scenario in scenarios:

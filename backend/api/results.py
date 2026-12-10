@@ -10,6 +10,7 @@ from starlette.concurrency import run_in_threadpool
 from backend.api.auth import CookieToken, CurrentUser
 from backend.api.hako import Jobs, Key, Limit, Offset
 from backend.api.lobby_models import LobbyModel
+from backend.api.models import ErrorResponse
 from backend.api.plan_models import ExpectedVersion
 from backend.api.planning import Planning, require_project_member
 from backend.api.result_models import (
@@ -134,6 +135,10 @@ def add_evidence(
     REVISION + "/attachments",
     response_model=MutationReceipt,
     status_code=201,
+    responses={
+        413: {"model": ErrorResponse, "description": "Размер файла или квота хранения"},
+        415: {"model": ErrorResponse, "description": "Формат или сигнатура файла"},
+    },
     openapi_extra={
         "requestBody": {
             "required": True,

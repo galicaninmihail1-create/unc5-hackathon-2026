@@ -156,6 +156,7 @@ class MilestoneDecision(LobbyModel):
 
 
 class MilestoneVerification(LobbyModel):
+    integration_scope: Literal["intermediate", "final"] | None = None
     id: UUID
     plan_id: UUID
     version: Version
