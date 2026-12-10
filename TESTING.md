@@ -75,3 +75,19 @@ env -i PATH=/usr/bin:/bin PYTHONPATH=. .venv/bin/python tests/smoke_be0082.py --
 fake worker настоящий провайдер не вызывается. Сохраняются временные
 SQLite, логи, фактический OpenAPI и `measurement.json` по 20 изменениям.
 Замер включает интервал polling и применение снимка вторым клиентом.
+
+
+## HTTP-приёмка BE-008 Final
+
+```bash
+env -i PATH=/usr/bin:/bin PYTHONPATH=. .venv/bin/python tests/smoke_be0082.py --out /tmp/hakai-be008-final-http
+env -i PATH=/usr/bin:/bin PYTHONPATH=. .venv/bin/python tests/smoke_be008_final.py --out /tmp/hakai-be008-final-large
+```
+
+Команды запускают локальные Uvicorn в новых временных каталогах. Первый
+прогон сохраняет OpenAPI и измеряет 20 обновлений второго клиента с
+разной фазой относительно двухсекундного polling. Второй строит план
+из 100 задач и 99 зависимостей, измеряет чтения и записи, отдельно
+записывает длительность от получения SQLite write lock до commit и
+проверяет атомарное подтверждение и адресное устаревание. Рабочие
+пользовательские базы и реальный провайдер не используются.
