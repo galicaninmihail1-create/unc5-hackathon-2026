@@ -11,7 +11,8 @@ from uuid import uuid4
 import pytest
 from test_auth import browser, register
 from test_cases import draft, item, publish
-from test_hako import enabled, first_job, review, run
+from test_hako import enabled as hako_enabled
+from test_hako import first_job, review, run
 from test_launch import (
     LaunchFake,
     decide,
@@ -36,12 +37,27 @@ from backend.database.launch import LAUNCH_SCHEMA, migrate_hako
 from backend.database.lobby import LOBBY_SCHEMA
 from backend.database.membership import MEMBERSHIP_SCHEMA
 from backend.database.store import SCHEMA, Database
-from backend.main import create_app
+from backend.main import create_app as make_app
 from backend.services import planning
 from backend.services.hako_worker import Worker
 from backend.services.plan_validation import graph_report, validate_plan
 
 BEGIN = datetime(2026, 12, 10, 7, tzinfo=UTC)
+
+
+def before_event():
+    return BEGIN - timedelta(minutes=5)
+
+
+def create_app(settings, *, clock=before_event):
+    return make_app(settings, planning_clock=clock)
+
+
+def enabled(settings):
+    app, config = hako_enabled(settings)
+    app.state.hako_jobs.planning_clock = before_event
+    app.state.planning.clock = before_event
+    return app, config
 
 
 def minute(offset):
@@ -86,7 +102,13 @@ def content(member, req):
                 "window": window(start, start + 10),
                 "reason": kind,
             }
-            for start, kind in [(60, "integration"), (70, "testing"), (80, "submission")]
+            for start, kind in [
+                (60, "integration"),
+                (70, "testing"),
+                (80, "submission"),
+                (90, "demo_preparation"),
+                (100, "contingency"),
+            ]
         ],
         "milestones": [
             {
@@ -232,8 +254,8 @@ def test_resource_conflicts_even_with_a_short_cpm():
         "insufficient_scheduled_minutes",
     } <= codes(report)
     load = report["workload"][0]
-    assert load["estimated_minutes"] == 80 and load["reserved_minutes"] == 30
-    assert load["available_minutes"] == 60 and load["overload_minutes"] == 50
+    assert load["estimated_minutes"] == 80 and load["reserved_minutes"] == 50
+    assert load["available_minutes"] == 60 and load["overload_minutes"] == 70
 
 
 def test_split_windows_distinguish_unknown_empty_and_time_gaps():
@@ -244,12 +266,12 @@ def test_split_windows_distinguish_unknown_empty_and_time_gaps():
     data["tasks"][1]["work_intervals"] = [window(40, 60)]
     data["tasks"][1]["deadline"] = minute(60)
     data["milestones"][0]["due_at"] = minute(60)
-    report = validation(data, {owner: {"availability": [window(0, 10), window(20, 90)]}}, req)
+    report = validation(data, {owner: {"availability": [window(0, 10), window(20, 110)]}}, req)
     assert report["schedule_feasible"] and report["status"] == "valid", report["errors"]
     assert report["workload"][0]["remaining_minutes"] == 0
     data["tasks"][0]["work_intervals"] = [window(0, 40)]
     assert "outside_availability" in codes(
-        validation(data, {owner: {"availability": [window(0, 10), window(20, 90)]}}, req)
+        validation(data, {owner: {"availability": [window(0, 10), window(20, 110)]}}, req)
     )
     unknown = validation(data, {owner: {}}, req)
     assert unknown["workload"][0]["available_minutes"] is None

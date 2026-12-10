@@ -82,6 +82,15 @@ INSTRUCTION_VERSION = "case-analysis-1"
 SCHEMA_VERSION = "case-analysis-1"
 
 
+def authority_version(conn: Connection, project: str) -> str | None:
+    row = conn.execute(
+        """SELECT id FROM membership_events WHERE project_id=? AND kind='ownership_transferred'
+           ORDER BY rowid DESC LIMIT 1""",
+        (project,),
+    ).fetchone()
+    return row[0] if row else None
+
+
 def context_versions(conn: Connection, project: str) -> dict | None:
     row = conn.execute(
         """SELECT id, version, json_extract(extraction, '$.status') FROM case_versions
@@ -97,11 +106,6 @@ def context_versions(conn: Connection, project: str) -> dict | None:
             (project,),
         )
     )
-    authority = conn.execute(
-        """SELECT id FROM membership_events WHERE project_id=? AND kind='ownership_transferred'
-           ORDER BY rowid DESC LIMIT 1""",
-        (project,),
-    ).fetchone()
     return {
         "case_version_id": row[0],
         "case_version": row[1],
@@ -110,7 +114,7 @@ def context_versions(conn: Connection, project: str) -> dict | None:
         "approved_version": revisions.get("approved", 0),
         "instruction_version": INSTRUCTION_VERSION,
         "schema_version": SCHEMA_VERSION,
-        "authority_revision": authority[0] if authority else None,
+        "authority_revision": authority_version(conn, project),
     }
 
 

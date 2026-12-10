@@ -20,6 +20,7 @@ from backend.database.planning import basis as planning_basis
 from backend.database.store import Database, encode
 from backend.services.cases import _case, _current_case
 from backend.services.errors import DomainError, not_found
+from backend.services.plan_calendar import utc_now
 
 ACTIVE = ("queued", "running")
 RETRYABLE = {"ai_rate_limited", "ai_connect_failed", "ai_preflight_timeout"}
@@ -51,8 +52,8 @@ def _operation_input(conn: Connection, project: str, operation: str) -> dict | N
         return current | {
             "operation": operation,
             "target_version": head[0] if head else 0,
-            "instruction_version": "plan-1",
-            "schema_version": "plan-1",
+            "instruction_version": "plan-2.2",
+            "schema_version": "plan-2.2",
         }
     versions = operation_versions(conn, project, operation)
     if versions is not None and operation != "case_analysis":
@@ -172,8 +173,10 @@ class JobService:
         database: Database,
         settings: Settings,
         clock: Callable[[], float] = time,
+        planning_clock: Callable[[], datetime] = utc_now,
     ) -> None:
         self.database, self.settings, self.clock = database, settings, clock
+        self.planning_clock = planning_clock
         self.timeout = min(settings.ai_timeout_seconds, 120)
         self.lease_seconds = 2 * self.timeout + 30
 
@@ -446,6 +449,7 @@ class JobService:
                     row["project_id"],
                     row["operation"],
                     json.loads(row["input"]),
+                    self.planning_clock(),
                 )
             source = _current_case(conn, row["project_id"], row["case_version_id"])
             if source is None:

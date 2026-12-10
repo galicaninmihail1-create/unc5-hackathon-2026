@@ -7,7 +7,14 @@ from fastapi import APIRouter, Depends, Query, Request
 
 from backend.api.auth import Auth, CurrentUser, project_access, require_csrf
 from backend.api.hako import Jobs, Key, Start
-from backend.api.launch_models import ConceptsWrite, Decision, Feedback, PassportWrite, RolesWrite
+from backend.api.launch_models import (
+    ConceptDecision,
+    ConceptsWrite,
+    Decision,
+    Feedback,
+    PassportWrite,
+    RolesWrite,
+)
 from backend.services.errors import not_found
 from backend.services.launch import LaunchService
 from backend.services.lobby import LobbyService
@@ -51,6 +58,8 @@ def launch(project_id: str, user: CurrentUser, service: Lobby) -> dict:
         "missing_conditions": result["missing_conditions"],
         "confirmation_status": result["confirmation_status"],
         "requirements_status": result["requirements_status"],
+        "candidate_case_version_id": result["case_version_id"],
+        "effective_case_version_id": result["effective_case_version_id"],
     }
 
 
@@ -155,7 +164,7 @@ def choose_concept(
     project_id: str,
     concept_id: UUID,
     user: CurrentUser,
-    body: Decision,
+    body: ConceptDecision,
     service: Service,
     key: Key,
 ) -> dict:

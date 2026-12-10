@@ -36,7 +36,12 @@ def _event(project: dict) -> EventDetails:
 
 def _skill(raw: str | None, version: int | None, event: EventDetails) -> dict:
     data = SkillProfile.model_validate_json(raw) if raw else SkillProfile()
-    return {"data": data, "version": version or 0, "complete": data.complete(event)}
+    return {
+        "data": data,
+        "version": version or 0,
+        "complete": data.complete(event),
+        "incompatible_availability_indices": data.incompatible_availability(event),
+    }
 
 
 def _avatar(raw: str | None) -> AvatarProfile:
@@ -147,11 +152,7 @@ def _snapshot(conn: Connection, project: dict, role: str, settings: Settings) ->
         conditions.append("requirements_need_review")
     elif not case_state["has_approved_requirements"]:
         conditions.append("requirements_approval_required")
-    ready_for_roles = (
-        status == "confirmed"
-        and case_state["case_status"] == "ready"
-        and case_state["requirements_status"] == "approved"
-    )
+    ready_for_roles = status == "confirmed" and case_state["has_approved_requirements"]
     launch = launch_status(conn, project_id)
     launch["ai_operations"] = launch_ai_state(conn, project_id, settings)
     conditions.extend(launch["missing_conditions"])
@@ -194,8 +195,40 @@ class LobbyService:
             data = require(repo, "projects", project)
             version = data.get("event_version", 0)
             _check_version(body.expected_version, version)
-            if _event(data) == body.event:
+            previous = _event(data)
+            if previous == body.event:
                 return data
+            before = previous.model_dump(
+                mode="json", include={"starts_at", "submission_deadline", "defense_at"}
+            )
+            after = body.event.model_dump(mode="json", include=before.keys())
+            if before != after:
+                availability = [
+                    {
+                        "membership_id": member_id,
+                        "profile_version": version,
+                        "windows": json.loads(raw),
+                    }
+                    for member_id, version, raw in conn.execute(
+                        """SELECT m.id,s.version,json_extract(s.data,'$.availability')
+                           FROM project_memberships m JOIN skill_profiles s ON s.membership_id=m.id
+                           WHERE m.project_id=? AND m.state='active'
+                             AND json_type(s.data,'$.availability')='array'
+                           ORDER BY m.id""",
+                        (project,),
+                    )
+                ]
+                record_event(
+                    conn,
+                    project,
+                    user,
+                    "event_window_changed",
+                    previous=before,
+                    current=after,
+                    submitted_availability=availability,
+                    previous_event_version=version,
+                    event_version=version + 1,
+                )
             data.update(
                 event=body.event.model_dump(mode="json"),
                 event_version=version + 1,
@@ -276,6 +309,7 @@ class LobbyService:
                 "version": version + 1,
                 "data": body.data,
                 "complete": body.data.complete(event),
+                "incompatible_availability_indices": [],
             }
 
     def team_skills(self, project: str, user: str) -> list[dict]:

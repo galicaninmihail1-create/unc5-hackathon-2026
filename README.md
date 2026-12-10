@@ -55,9 +55,10 @@ AI_TIMEOUT_SECONDS=45
 После подтверждения квоты задайте локальные учётные данные, включите
 `GIGACHAT_FREE_QUOTA_CONFIRMED` и `HAKO_ENABLED`, затем запустите
 `python -m backend.services.hako_worker` с той же базой, что у API.
-`GIGACHAT_MODEL` выбирает модель. `AI_DISABLED=true` отключает и Hako,
-и синхронный legacy coach. `LEGACY_COACH_DISABLED=true` отключает только
-legacy coach. `.env` и БД исключены из Git.
+`GIGACHAT_MODEL` выбирает модель. `AI_DISABLED=true` отключает Hako
+и оставляет ручное планирование доступным. Синхронный `POST /coach`
+отключён независимо от настроек. Старая история доступна через
+`GET /coach`. `.env` и БД исключены из Git.
 
 Hako хранит предложения отдельно. Тимлид переносит выбранное предложение
 в черновик, проверяет его и утверждает отдельным запросом. Сценарий
@@ -78,6 +79,11 @@ ruff format --check backend tests
 CORS, AI-контекст, ошибки провайдера и запрет автоматического применения черновиков.
 
 ## Документы проекта
+
+Действует [ТЗ 2.2](docs/SPECIFICATION.md), редакция от 10 декабря 2026 года.
+[ТЗ 2.1.1](docs/SPECIFICATION_2.1.1.md) сохранено для истории.
+[Итог BE-006B](docs/BE-006B_REPORT.md) и
+[изменения для frontend и AI](docs/API_CONTRACT_BE-006B_DIFF.md).
 
 - [Правила разработки](AGENTS.md).
 - [Архитектура](ARCHITECTURE.md) — файл находится в корне, хотя старые документы

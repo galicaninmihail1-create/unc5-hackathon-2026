@@ -2,7 +2,9 @@
 
 import logging
 import sqlite3
+from collections.abc import Callable
 from contextlib import asynccontextmanager
+from datetime import datetime
 from pathlib import Path
 
 from fastapi import FastAPI, Request
@@ -14,7 +16,6 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 from starlette.exceptions import HTTPException
 
-from backend.ai.provider import CoachProvider, GigaChatProvider
 from backend.api.routes import router
 from backend.config import Settings
 from backend.database.store import Database
@@ -27,13 +28,16 @@ from backend.services.hako_proposals import ProposalService
 from backend.services.launch import LaunchService
 from backend.services.lobby import LobbyService
 from backend.services.memberships import MembershipService
+from backend.services.plan_calendar import utc_now
 from backend.services.planning import PlanningService
 from backend.services.projects import ProjectService
 
 logger = logging.getLogger(__name__)
 
 
-def create_app(settings: Settings | None = None, provider: CoachProvider | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None, *, planning_clock: Callable[[], datetime] = utc_now
+) -> FastAPI:
     settings = settings or Settings.from_env()
     if "*" in settings.cors_origins:
         raise ValueError("CORS_ORIGINS must contain explicit origins for cookie authentication")
@@ -46,12 +50,30 @@ def create_app(settings: Settings | None = None, provider: CoachProvider | None 
         yield
 
     app = FastAPI(
-        title="УНЦ-5 — ИИ-тренер",
+        title="hakai. — API",
         version="1.0.0",
         lifespan=lifespan,
         docs_url=None,
         redoc_url=None,
     )
+    default_openapi = app.openapi
+
+    def openapi() -> dict:
+        if app.openapi_schema is None:
+            schema = default_openapi()
+            for path in schema["paths"].values():
+                for method, operation in path.items():
+                    if method not in {"post", "put", "patch", "delete"}:
+                        continue
+                    for parameter in operation.get("parameters", []):
+                        if parameter["in"] == "header" and parameter["name"] == "X-Hakai-CSRF":
+                            parameter["required"] = True
+                            parameter["schema"] = {"type": "string", "const": "1"}
+                            parameter["description"] = "Для записи требуется X-Hakai-CSRF: 1."
+            app.openapi_schema = schema
+        return app.openapi_schema
+
+    app.openapi = openapi
     app.mount("/static", StaticFiles(directory=Path(__file__).parent / "static"), name="static")
 
     @app.get("/docs", include_in_schema=False)
@@ -75,16 +97,13 @@ def create_app(settings: Settings | None = None, provider: CoachProvider | None 
     app.state.secure_session_cookie = settings.secure_session_cookie
     app.state.projects = projects
     app.state.memberships = MembershipService(database)
-    app.state.hako_jobs = JobService(database, settings)
+    app.state.hako_jobs = JobService(database, settings, planning_clock=planning_clock)
     app.state.hako_proposals = ProposalService(app.state.hako_jobs)
     app.state.lobby = LobbyService(database, settings)
     app.state.launch = LaunchService(database)
-    app.state.planning = PlanningService(database)
+    app.state.planning = PlanningService(database, planning_clock)
     app.state.cases = CaseService(database, app.state.hako_jobs)
-    app.state.coach = CoachService(
-        projects, provider if provider and not settings.ai_disabled else GigaChatProvider(settings)
-    )
-    app.state.legacy_coach_disabled = settings.legacy_coach_disabled or settings.ai_disabled
+    app.state.coach = CoachService(projects)
 
     @app.exception_handler(DomainError)
     async def domain_error(request: Request, exc: DomainError) -> JSONResponse:

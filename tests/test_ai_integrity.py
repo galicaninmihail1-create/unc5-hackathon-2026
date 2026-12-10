@@ -1,15 +1,18 @@
 import asyncio
-import json
 
-import httpx
 import pytest
 from conftest import authenticated_client
+from test_auth import browser, register
+from test_cases import manual
+from test_coach import record_fake_advice
+from test_hako import Fake, enabled, first_job, run, start
+from test_memberships import create
 
-from backend.ai.provider import OpenRouterProvider
-from backend.api.models import CoachAdvice, CoachMode
+from backend.api.models import CoachAdvice
 from backend.config import Settings
 from backend.main import create_app
 from backend.services.errors import DomainError
+from backend.services.hako_worker import Worker
 
 
 def test_invalid_optional_settings_keep_the_backend_usable(monkeypatch, tmp_path):
@@ -46,15 +49,14 @@ def test_research_draft_preserves_recorded_evidence(settings):
                 draft={"hypotheses": [confirmed | {"evidence": "Ответ модели"}, revised]},
             )
 
-    with authenticated_client(create_app(settings, Provider())) as client:
+    app = create_app(settings)
+    with authenticated_client(app) as client:
         project = client.post("/api/v1/projects", json={"name": "Проверка"}).json()
         root = f"/api/v1/projects/{project['id']}"
         artifact = root + "/artifacts/research_plan"
         original = {"hypotheses": [confirmed, rejected, pending]}
         saved = client.put(artifact, json={"data": original, "expected_version": 0}).json()
-        reply = client.post(root + "/coach", json={"mode": "research_plan", "message": "Дополни"})
-        assert reply.status_code == 200, reply.text
-        reply = reply.json()
+        reply = record_fake_advice(app, project["id"], Provider(), "research_plan", "Дополни")
         draft = reply["advice"]["draft"]
         assert confirmed in draft["hypotheses"]
         assert rejected in draft["hypotheses"]
@@ -70,72 +72,43 @@ def test_research_draft_preserves_recorded_evidence(settings):
 
 
 @pytest.mark.parametrize(
-    "body, expected_status",
+    "failure,expected",
     [
-        ({"error": {"code": 429, "message": "Internal provider detail"}}, 429),
-        (
-            {
-                "choices": [
-                    {
-                        "error": {"code": 504},
-                        "finish_reason": "error",
-                        "message": {"content": '{"summary":"Partial"}'},
-                    }
-                ]
-            },
-            504,
-        ),
-        (
-            {
-                "choices": [
-                    {"finish_reason": "error", "message": {"content": '{"summary":"Partial"}'}}
-                ]
-            },
-            503,
-        ),
-        (
-            {
-                "choices": [
-                    {"finish_reason": "length", "message": {"content": '{"summary":"Partial"}'}}
-                ]
-            },
-            502,
-        ),
+        (DomainError("ai_rate_limited", "Private provider detail", 429), "ai_rate_limited"),
+        (DomainError("ai_timeout", "Private provider detail", 504), "ai_timeout"),
+        (DomainError("ai_unavailable", "Private provider detail", 503), "ai_unavailable"),
+        ("partial malformed data", "ai_response_invalid"),
     ],
 )
-def test_generation_failure_does_not_save_partial_advice(tmp_path, body, expected_status):
-    settings = Settings(
-        database_path=str(tmp_path / "ai.sqlite3"),
-        openrouter_api_key="test-key",
-        openrouter_model="example/model:free",
-    )
-    transport = httpx.MockTransport(lambda request: httpx.Response(200, json=body))
-    with authenticated_client(
-        create_app(settings, OpenRouterProvider(settings, transport))
-    ) as client:
-        project = client.post("/api/v1/projects", json={"name": "Проверка"}).json()
-        coach = f"/api/v1/projects/{project['id']}/coach"
-        result = client.post(coach, json={"mode": "progress", "message": "Итоги"})
-        assert result.status_code == expected_status, result.text
-        assert "Internal provider detail" not in result.text
-        assert client.get(coach).json() == []
+def test_generation_failure_does_not_save_partial_advice(settings, failure, expected):
+    app, _ = enabled(settings, hako_max_attempts=1)
+    with browser(app) as lead:
+        register(lead, "lead")
+        path = create(lead)
+        case = manual(lead, path)
+        start(lead, path, case).raise_for_status()
+        assert run(Worker(app.state.hako_jobs, Fake(failure, failure)))
+        result = first_job(lead, path)
+        assert result["state"] == "failed"
+        assert result["error_code"] == expected
+        proposals = lead.get(path + "/proposals").json()
+        assert all(proposal["result"] is None for proposal in proposals)
+        assert "Private provider detail" not in str(result) + str(proposals)
+        assert lead.get(path + "/coach").json() == []
 
 
-def test_provider_enforces_overall_deadline():
-    async def slow_generation(request):
-        await asyncio.sleep(0.1)
-        return httpx.Response(
-            200,
-            json={"choices": [{"message": {"content": json.dumps({"summary": "Поздний ответ"})}}]},
-        )
+def test_provider_enforces_overall_deadline(settings):
+    app, _ = enabled(settings, ai_timeout_seconds=0.01)
 
-    settings = Settings(
-        openrouter_api_key="test-key",
-        openrouter_model="example/model:free",
-        ai_timeout_seconds=0.01,
-    )
-    provider = OpenRouterProvider(settings, httpx.MockTransport(slow_generation))
-    with pytest.raises(DomainError) as error:
-        asyncio.run(provider.advise(CoachMode.DEMO, "Помоги", {}))
-    assert error.value.code == "ai_timeout"
-    assert error.value.status == 504
+    class Slow:
+        async def analyze_case(self, context, repair):
+            await asyncio.sleep(0.1)
+            raise AssertionError("Model timeout was not enforced")
+
+    with browser(app) as lead:
+        register(lead, "lead")
+        path = create(lead)
+        case = manual(lead, path)
+        start(lead, path, case).raise_for_status()
+        assert run(Worker(app.state.hako_jobs, Slow()))
+        assert first_job(lead, path)["error_code"] == "ai_timeout"

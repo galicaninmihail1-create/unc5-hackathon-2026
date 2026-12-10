@@ -5,6 +5,7 @@ from uuid import UUID
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
+from backend.api.coverage_models import AcceptedGapIDs, CoverageGaps
 from backend.api.lobby_models import Version
 
 Phase = Literal["preliminary", "refined"]
@@ -95,6 +96,7 @@ class Concept(LaunchModel):
     additional: Notes = Field(default_factory=list)
     distinctions: Notes = Field(default_factory=list)
     coverage: Annotated[list[Coverage], Field(max_length=100)] = Field(default_factory=list)
+    coverage_gaps: CoverageGaps = Field(default_factory=list)
     competencies: Names = Field(default_factory=list)
     technologies: Names = Field(default_factory=list)
     constraints: Notes = Field(default_factory=list)
@@ -129,6 +131,10 @@ class ConceptsProposal(LaunchModel):
 class Decision(LaunchModel):
     expected_version: Version
     reason: Text
+
+
+class ConceptDecision(Decision):
+    accepted_gap_ids: AcceptedGapIDs = Field(default_factory=list)
 
 
 class Criterion(LaunchModel):

@@ -263,28 +263,14 @@ def progress(project_id: str, service: Projects) -> dict:
     return service.progress(project_id)
 
 
-def require_legacy_coach(request: Request) -> None:
-    if request.app.state.legacy_coach_disabled:
-        raise DomainError("ai_not_configured", "Синхронный наставник отключён.", 503)
-
-
 @project_router.post(
     "/coach",
-    response_model=CoachReply,
+    status_code=503,
+    response_model=ErrorResponse,
     tags=["coach"],
-    dependencies=[Depends(require_legacy_coach)],
-    responses={
-        code: {"model": ErrorResponse, "description": description}
-        for code, description in {
-            413: "Слишком большой контекст",
-            429: "Лимит ИИ-сервиса",
-            502: "Некорректный ответ ИИ",
-            504: "Таймаут ИИ-сервиса",
-        }.items()
-    },
 )
-async def coach(project_id: str, body: CoachRequest, service: Coach) -> dict:
-    return await service.advise(project_id, body)
+def coach(project_id: str, body: CoachRequest) -> None:
+    raise DomainError("legacy_coach_disabled", "Синхронный наставник отключён.", 503)
 
 
 @project_router.get(

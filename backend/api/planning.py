@@ -7,11 +7,36 @@ from fastapi import APIRouter, Depends, Request
 
 from backend.api.auth import Auth, CurrentUser, project_access, require_csrf
 from backend.api.hako import Jobs, Key, Limit, Offset, Start
+from backend.api.models import ErrorResponse
 from backend.api.plan_models import ApprovePlan, DraftWrite, ExpectedVersion, PlannedTask
+from backend.api.plan_responses import (
+    GraphView,
+    PlanSnapshot,
+    PlanValidation,
+    PlanVersion,
+    PlanVersionDetail,
+    PlanVersionSummary,
+    WorkloadView,
+)
 from backend.services.planning import PlanningService
 
+ERRORS = {
+    code: {"model": ErrorResponse, "description": description}
+    for code, description in {
+        401: "Требуется сессия",
+        403: "Недостаточно полномочий или отклонён CSRF",
+        404: "Проект или объект недоступен",
+        409: "Конфликт версий, решений или состояния",
+        422: "Некорректный запрос или решение",
+        503: "Временно недоступна база данных",
+    }.items()
+}
+
 router = APIRouter(
-    prefix="/projects/{project_id}", dependencies=[Depends(require_csrf)], tags=["planning"]
+    prefix="/projects/{project_id}",
+    dependencies=[Depends(require_csrf)],
+    tags=["planning"],
+    responses=ERRORS,
 )
 plan = APIRouter(prefix="/plan", dependencies=[Depends(project_access)])
 
@@ -23,57 +48,63 @@ def planning_service(request: Request) -> PlanningService:
 Planning = Annotated[PlanningService, Depends(planning_service)]
 
 
-@plan.get("")
+@plan.get("", response_model=PlanSnapshot, response_model_exclude_unset=True)
 def get_plan(project_id: str, service: Planning, jobs: Jobs) -> dict:
     return service.state(project_id, jobs.settings)
 
 
-@plan.put("/draft")
+@plan.put("/draft", response_model=PlanVersion, response_model_exclude_unset=True)
 def save_plan(project_id: str, service: Planning, user: CurrentUser, body: DraftWrite) -> dict:
     return service.save(project_id, user.id, body)
 
 
-@plan.post("/generate", status_code=202)
+@plan.post(
+    "/generate",
+    status_code=202,
+    responses={429: {"model": ErrorResponse, "description": "Очередь Hako заполнена"}},
+)
 def generate_plan(project_id: str, service: Jobs, user: CurrentUser, body: Start, key: Key) -> dict:
     return service.request(
         project_id, user.id, str(body.case_version_id), key, body.force, "plan_generation"
     )
 
 
-@plan.post("/validate")
+@plan.post("/validate", response_model=PlanValidation, response_model_exclude_unset=True)
 def validate_plan(
     project_id: str, service: Planning, user: CurrentUser, body: ExpectedVersion
 ) -> dict:
     return service.validate(project_id, user.id, body.expected_version)
 
 
-@plan.post("/approve")
+@plan.post("/approve", response_model=PlanVersion, response_model_exclude_unset=True)
 def approve_plan(
     project_id: str, service: Planning, user: CurrentUser, body: ApprovePlan, key: Key
 ) -> dict:
     return service.approve(project_id, user.id, key, body)
 
 
-@plan.get("/versions")
+@plan.get("/versions", response_model=list[PlanVersionSummary], response_model_exclude_unset=True)
 def list_versions(
     project_id: str, service: Planning, limit: Limit = 30, offset: Offset = 0
 ) -> list[dict]:
     return service.versions(project_id, limit, offset)
 
 
-@plan.get("/versions/{version_id}")
+@plan.get(
+    "/versions/{version_id}", response_model=PlanVersionDetail, response_model_exclude_unset=True
+)
 def get_version(
     project_id: str, version_id: UUID, service: Planning, compare_to: UUID | None = None
 ) -> dict:
     return service.version(project_id, str(version_id), str(compare_to) if compare_to else None)
 
 
-@plan.get("/graph")
+@plan.get("/graph", response_model=GraphView, response_model_exclude_unset=True)
 def graph(project_id: str, service: Planning, jobs: Jobs) -> dict:
     return get_diagnostic(project_id, service, jobs, "graph")
 
 
-@plan.get("/workload")
+@plan.get("/workload", response_model=WorkloadView, response_model_exclude_unset=True)
 def workload(project_id: str, service: Planning, jobs: Jobs) -> dict:
     return get_diagnostic(project_id, service, jobs, "workload")
 
@@ -82,12 +113,15 @@ def get_diagnostic(project: str, service: Planning, jobs: Jobs, field: str) -> d
     state = service.state(project, jobs.settings)
     version = state["approved"] or state["draft"]
     report = state["validation"]
-    return {
+    diagnostic = {
         "version_id": version["id"] if version else None,
         "needs_review": state["needs_review"],
         field: report[field] if report else None,
         "schedule_feasible": report["schedule_feasible"] if report else None,
     }
+    if field == "graph" and report and "calendar" in report:
+        diagnostic["calendar"] = report["calendar"]
+    return diagnostic
 
 
 def require_project_member(project_id: str, user: CurrentUser, auth: Auth) -> None:
@@ -95,7 +129,10 @@ def require_project_member(project_id: str, user: CurrentUser, auth: Auth) -> No
 
 
 @router.get(
-    "/tasks/me", response_model=list[PlannedTask], dependencies=[Depends(require_project_member)]
+    "/tasks/me",
+    response_model=list[PlannedTask],
+    response_model_exclude_unset=True,
+    dependencies=[Depends(require_project_member)],
 )
 def my_tasks(project_id: str, service: Planning, user: CurrentUser) -> list[dict]:
     return service.my_tasks(project_id, user.id)
@@ -104,6 +141,7 @@ def my_tasks(project_id: str, service: Planning, user: CurrentUser) -> list[dict
 @router.post(
     "/plan/tasks/{task_id}/start",
     response_model=PlannedTask,
+    response_model_exclude_unset=True,
     dependencies=[Depends(require_project_member)],
 )
 def start_task(

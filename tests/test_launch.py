@@ -3,7 +3,6 @@ import json
 import sqlite3
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from dataclasses import replace
 from threading import Barrier, Event
 from uuid import uuid4
 
@@ -509,7 +508,7 @@ def test_launch_worker_drops_stale_or_canceled_result(settings, change):
 
 
 def test_competing_role_drafts_and_legacy_coach_off(settings):
-    app = create_app(replace(settings, legacy_coach_disabled=True))
+    app = create_app(settings)
     with browser(app) as lead:
         register(lead, "lead")
         path, _, req, members = initialize(lead)

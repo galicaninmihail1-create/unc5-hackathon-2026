@@ -6,6 +6,7 @@ from uuid import UUID
 
 from pydantic import Field, StringConstraints
 
+from backend.api.coverage_models import AcceptedGapIDs, CoverageGaps
 from backend.api.lobby_models import Availability, Instant, LobbyModel, Version
 
 Text = Annotated[str, StringConstraints(min_length=1, max_length=2000)]
@@ -24,7 +25,8 @@ Phase = Literal[
 ]
 Priority = Literal["critical", "high", "medium", "low"]
 PlanTaskStatus = Literal["todo", "in_progress", "blocked", "review", "done", "deferred", "canceled"]
-ReservationKind = Literal["integration", "testing", "submission"]
+ReservationKind = Literal["integration", "testing", "submission", "demo_preparation", "contingency"]
+Horizon = Literal["submission", "defense", "both"]
 Intervals = Annotated[list[Availability], Field(max_length=20)]
 RequirementIDs = Annotated[list[UUID], Field(max_length=100)]
 
@@ -41,6 +43,10 @@ class PlanTask(LobbyModel):
     required: Annotated[bool, Field(strict=True)] = True
     assignee_membership_id: UUID
     estimate_minutes: Annotated[int, Field(strict=True, gt=0, le=525600)] | None = None
+    autonomous_wait_minutes: Annotated[int, Field(strict=True, ge=0, le=525600)] | None = None
+    horizon: Horizon | None = None
+    planned_start: Instant | None = None
+    planned_end: Instant | None = None
     work_intervals: Intervals = Field(default_factory=list)
     deadline: Instant | None = None
     depends_on: Annotated[list[LocalID], Field(max_length=100)] = Field(default_factory=list)
@@ -66,12 +72,14 @@ class Milestone(LobbyModel):
     expected_artifacts: Texts
     verification_rules: Text
     due_at: Instant
+    horizon: Horizon | None = None
 
 
 class Reservation(LobbyModel):
     kind: ReservationKind
     membership_id: UUID
     window: Availability
+    horizon: Horizon | None = None
     reason: Text
 
 
@@ -79,6 +87,8 @@ class PlanContent(LobbyModel):
     tasks: Annotated[list[PlanTask], Field(max_length=100)]
     milestones: Annotated[list[Milestone], Field(max_length=30)] = Field(default_factory=list)
     reservations: Annotated[list[Reservation], Field(max_length=60)] = Field(default_factory=list)
+    coverage_gaps: CoverageGaps = Field(default_factory=list)
+    demo_not_applicable_reason: Text | None = None
 
 
 class DraftWrite(LobbyModel):
@@ -95,6 +105,18 @@ class ExpectedVersion(LobbyModel):
 class ApprovePlan(ExpectedVersion):
     reason: Text
     accepted_risk_reason: Text | None = None
+    accepted_gap_ids: AcceptedGapIDs = Field(default_factory=list)
+
+
+class ImpactReason(LobbyModel):
+    code: str
+    requirement_ids: list[UUID] = Field(default_factory=list)
+    dependency_id: UUID | None = None
+
+
+class TaskImpact(LobbyModel):
+    status: Literal["affected", "unknown", "unaffected"]
+    reasons: list[ImpactReason]
 
 
 class PlannedTask(PlanTask):
@@ -105,7 +127,7 @@ class PlannedTask(PlanTask):
     assignee_membership_id: UUID | None
     assignment_version: Version
     needs_assignment: bool
-    estimate_minutes: int
+    estimate_minutes: int | None
     planned_start: datetime
     planned_end: datetime
     deadline: datetime
@@ -116,3 +138,4 @@ class PlannedTask(PlanTask):
     created_at: datetime
     updated_at: datetime
     history: list[dict]
+    impact: TaskImpact
