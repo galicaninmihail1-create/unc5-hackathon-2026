@@ -18,12 +18,13 @@ from backend.database.launch import LAUNCH_SCHEMA, migrate_hako, migrate_plannin
 from backend.database.lobby import LOBBY_SCHEMA
 from backend.database.membership import MEMBERSHIP_SCHEMA, active_role
 from backend.database.planning import PLANNING_SCHEMA
+from backend.database.results import RESULT_SCHEMA
 from backend.services.errors import DomainError, not_found
 
 project_scope: ContextVar[tuple[str, str, str] | None] = ContextVar("project_scope", default=None)
 
 TABLES = frozenset({"projects", "tasks", "sprints", "ceremonies", "coach_replies"})
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS projects (
@@ -325,6 +326,11 @@ class Database:
                     connection.execute(statement)
                 if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
                     raise RuntimeError("Execution migration left broken foreign keys")
+            if version < 11:
+                for statement in RESULT_SCHEMA:
+                    connection.execute(statement)
+                if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                    raise RuntimeError("Result migration left broken foreign keys")
             if version != SCHEMA_VERSION:
                 connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 

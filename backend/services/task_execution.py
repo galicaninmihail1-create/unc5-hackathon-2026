@@ -9,6 +9,17 @@ from backend.api.execution_models import Action, BlockerWrite
 from backend.database.membership import record_event
 from backend.database.store import Repository
 from backend.services.errors import DomainError, not_found
+from backend.services.task_results import (
+    RESULT_ACTIONS,
+    RESULT_ERRORS,
+    allowed,
+    context_fingerprint,
+    criteria,
+    draft_is_supported,
+    latest_revisions,
+    result_denial,
+    summary,
+)
 
 WORKING = frozenset({"todo", "in_progress"})
 TRANSITIONS = {
@@ -18,11 +29,11 @@ TRANSITIONS = {
     "restore": frozenset({"deferred", "canceled"}),
 }
 LEAD_ACTIONS = frozenset({"defer", "cancel", "restore"})
-REVIEW_ACTIONS = ("submit_for_review", "request_changes", "complete", "reopen")
+REVIEW_ACTIONS = RESULT_ACTIONS
 MESSAGES = {
+    **RESULT_ERRORS,
     "forbidden": "Для действия нужны полномочия тимлида или назначенного исполнителя.",
     "invalid_transition": "Действие недоступно в текущем рабочем статусе.",
-    "review_workflow_unavailable": "Действие требует результатов и проверки BE-007.2.",
     "task_needs_assignment": "Для начала работы нужен действующий основной исполнитель.",
     "plan_task_needs_review": "Проверьте влияние изменений на задачу.",
     "unmet_dependencies": "Сначала завершите обязательные предпосылки.",
@@ -92,11 +103,23 @@ def effective_status(work_status: str, blockers: list[dict]) -> str:
     return "blocked" if work_status in WORKING and blockers else work_status
 
 
-def project_execution(conn: Connection, project: str, tasks: list[dict]) -> None:
+def project_execution(
+    conn: Connection,
+    project: str,
+    tasks: list[dict],
+    requirements: dict,
+    basis_ids: dict,
+) -> None:
     manual = defaultdict(list)
     for blocker in manual_blockers(conn, project):
         manual[blocker["task_id"]].append(blocker)
 
+    revisions = latest_revisions(conn, project)
+    people = conn.execute(
+        """SELECT count(*) FROM project_memberships
+           WHERE project_id=? AND state='active' AND role IN ('teamlead','member')""",
+        (project,),
+    ).fetchone()[0]
     by_id = {task["id"]: task for task in tasks}
     descendants = dependency_descendants(tasks)
     graph = TopologicalSorter({task["id"]: task["depends_on"] for task in tasks})
@@ -106,10 +129,10 @@ def project_execution(conn: Connection, project: str, tasks: list[dict]) -> None
         unmet = set()
         for parent_id in task["depends_on"]:
             parent = by_id[parent_id]
-            if parent["status"] == "done":
-                unmet.update(parent["unmet_dependency_ids"])
-            else:
+            if not (parent.get("result") or {}).get("confirmation_current"):
                 unmet.add(parent_id)
+                if parent["status"] == "done":
+                    unmet.update(parent["unmet_dependency_ids"])
         task["unmet_dependency_ids"] = sorted(unmet)
         blockers = manual[id_] + [
             _server_blocker(
@@ -141,6 +164,20 @@ def project_execution(conn: Connection, project: str, tasks: list[dict]) -> None
             if status in restore
             else None
         )
+        if status == "review":
+            reason = "Редакция результата передана на человеческую проверку."
+        task["criteria"] = criteria(task)
+        task["current_result"] = revisions.get(id_)
+        task["team_size_for_review"] = people
+        task["result_basis"] = basis_ids | {"plan_id": task["plan_id"]}
+        task["result_context"] = context_fingerprint(
+            task,
+            [
+                (parent_id, (by_id[parent_id].get("result") or {}).get("id"))
+                for parent_id in task["depends_on"]
+            ],
+            [requirements.get(ref) for ref in sorted(task["requirement_ids"])],
+        )
         task["status"] = effective_status(status, blockers)
         task["execution"] = {
             "work_status": status,
@@ -151,6 +188,12 @@ def project_execution(conn: Connection, project: str, tasks: list[dict]) -> None
             "downstream_task_ids": descendants[id_],
             "dependency_review_required": status in {"review", "done"} and bool(unmet),
         }
+        if revision := revisions.get(id_):
+            if status == "in_progress" and not revision["closed_at"]:
+                revision["supported"] = draft_is_supported(conn, task, revision)
+            task["result"] = summary(task, revision, revision["confirmed"])
+            if status in {"review", "done"} and task["result"]["needs_review"]:
+                task["execution"]["dependency_review_required"] |= bool(task["depends_on"])
 
 
 def can_execute(task: dict, member: str, role: str) -> bool:
@@ -166,10 +209,8 @@ def can_execute(task: dict, member: str, role: str) -> bool:
 def authorized_action(task: dict, member: str, role: str, action: str) -> bool:
     if action in LEAD_ACTIONS:
         return role == "teamlead"
-    if action in REVIEW_ACTIONS:
-        return can_execute(task, member, role) or (
-            action != "submit_for_review" and task.get("reviewer_membership_id") == member
-        )
+    if action in REVIEW_ACTIONS or action in {"create_result", "add_evidence", "record_review"}:
+        return allowed(task, member, role, action)
     return can_execute(task, member, role)
 
 
@@ -178,7 +219,7 @@ def action_denial(task: dict, member: str, role: str, action: str) -> str | None
     if not authorized_action(task, member, role, action):
         return "forbidden"
     if action in REVIEW_ACTIONS:
-        return "review_workflow_unavailable"
+        return result_denial(task, action)
     if action == "add_blocker":
         return None if work_status in WORKING else "invalid_transition"
     if action == "resolve_blocker":
@@ -212,8 +253,6 @@ def availability_actions(task: dict, member: str, role: str) -> dict:
 def transition(record: dict, action: Action, reason: str | None) -> str:
     """Apply a previously authorized status command to the canonical working record."""
     previous = record["status"]
-    if action in REVIEW_ACTIONS:
-        raise DomainError("review_workflow_unavailable", MESSAGES["review_workflow_unavailable"])
     if previous not in TRANSITIONS[action]:
         raise DomainError("invalid_transition", MESSAGES["invalid_transition"])
     if action in LEAD_ACTIONS and reason is None:

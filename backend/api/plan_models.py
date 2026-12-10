@@ -9,6 +9,7 @@ from pydantic import Field, StringConstraints
 from backend.api.coverage_models import AcceptedGapIDs, CoverageGaps
 from backend.api.execution_models import PlanTaskStatus, TaskExecution, TaskHistoryEntry
 from backend.api.lobby_models import Availability, Instant, LobbyModel, Version
+from backend.api.result_models import Criterion, ResultSummary
 
 Text = Annotated[str, StringConstraints(min_length=1, max_length=2000)]
 Title = Annotated[str, StringConstraints(min_length=1, max_length=200)]
@@ -144,3 +145,5 @@ class PlannedTask(PlanTask):
     execution: TaskExecution
     ended_additional_assignee_membership_ids: list[UUID]
     impact: TaskImpact
+    criteria: list[Criterion]
+    result: ResultSummary | None = None

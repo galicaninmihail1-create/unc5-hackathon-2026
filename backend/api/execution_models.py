@@ -28,6 +28,9 @@ class TransitionWrite(LobbyModel):
     expected_version: Version
     action: Action
     reason: Reason | None = None
+    result_id: UUID | None = None
+    result_version: Version | None = None
+    review_id: UUID | None = None
 
 
 class BlockerWrite(LobbyModel):
@@ -61,7 +64,9 @@ class TaskBlocker(LobbyModel):
 
 
 class HistoryLink(LobbyModel):
-    kind: Literal["blocker", "membership", "dependent_task", "related_task"]
+    kind: Literal[
+        "blocker", "membership", "dependent_task", "related_task", "result", "evidence", "review"
+    ]
     id: UUID
 
 

@@ -2,7 +2,8 @@
 
 import json
 from collections import defaultdict
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from datetime import datetime
 from sqlite3 import Connection
 from uuid import uuid4
@@ -10,11 +11,13 @@ from uuid import uuid4
 from backend.api.execution_models import BlockerWrite, ResolveBlocker, TransitionWrite
 from backend.api.lobby_models import EventDetails
 from backend.api.plan_models import ApprovePlan, DraftWrite, PlanContent, PlannedTask, PlanTask
+from backend.api.result_models import EvidenceWrite, ResultWrite, ReviewWrite
 from backend.config import Settings
 from backend.database.launch import candidate_case_id, effective_case_id, participants
 from backend.database.membership import active_role, record_event
 from backend.database.planning import basis, decode_plan, plan_version
 from backend.database.store import Database, Repository, encode
+from backend.services import task_results
 from backend.services.assignments import assign, assignment_view, assignments
 from backend.services.auth import unauthenticated, user_for_session
 from backend.services.coverage import accept_gaps
@@ -271,8 +274,30 @@ def _review_tasks(conn: Connection, project: str, approved: dict, current: dict 
     impact = task_impact(conn, project, approved, tasks, approved["basis"] != current)
     for task in tasks:
         task["impact"] = impact["tasks"][task["id"]]
-    project_execution(conn, project, tasks)
+    req_row = conn.execute(
+        """SELECT id,case_version_id FROM requirement_revisions
+           WHERE project_id=? AND kind='approved' ORDER BY draft_version DESC LIMIT 1""",
+        (project,),
+    ).fetchone()
+    req_id, case_id = req_row if req_row else (None, None)
+    basis_ids = {
+        "requirements_id": req_id,
+        "case_version_id": case_id,
+        "passport_id": (current or approved["basis"]).get("passport_id"),
+    }
+    project_execution(
+        conn,
+        project,
+        tasks,
+        requirements(conn, project, {"requirements_id": req_id}) if req_id else {},
+        basis_ids,
+    )
     return tasks, impact
+
+
+def _public_task(task: dict) -> dict:
+    internal = {"current_result", "team_size_for_review", "result_basis", "result_context"}
+    return {key: value for key, value in task.items() if key not in internal}
 
 
 def _working_milestones(conn: Connection, plan_id: str, tasks: list[dict]) -> list[dict]:
@@ -470,7 +495,7 @@ class PlanningService:
                 "task_count": len(tasks)
                 if approved
                 else (len(draft["data"]["tasks"]) if draft else 0),
-                "tasks": tasks,
+                "tasks": [_public_task(task) for task in tasks],
                 "milestones": _working_milestones(conn, approved["id"], tasks) if approved else [],
                 "validation": validation,
             }
@@ -488,7 +513,7 @@ class PlanningService:
                 return []
             tasks, _ = _review_tasks(conn, project, approved, basis(conn, project))
             return [
-                task
+                _public_task(task)
                 for task in tasks
                 if task["assignee_membership_id"] == member
                 or member in task["additional_assignee_membership_ids"]
@@ -499,7 +524,7 @@ class PlanningService:
             conn = repo.connection
             member, role = _acting_member(conn, project, actor)
             task = _require_working_task(conn, project, task_id)
-            return task | {"actions": availability_actions(task, member, role)}
+            return _public_task(task) | {"actions": availability_actions(task, member, role)}
 
     def blockers(self, project: str, actor: str, task_id: str) -> list[dict]:
         with self.database.transaction() as repo:
@@ -528,27 +553,145 @@ class PlanningService:
                 raise not_found("Задача рабочего плана")
             return list(reversed(json.loads(row[0])["history"]))[offset : offset + limit]
 
-    def change_task(
+    @contextmanager
+    def result_access(
+        self,
+        project: str,
+        actor: str,
+        *,
+        task_id: str | None = None,
+        revision_id: str | None = None,
+    ) -> Iterator[tuple]:
+        with self.database.transaction() as repo:
+            conn = repo.connection
+            member, role = _acting_member(conn, project, actor)
+            revision = (
+                task_results.revision_for(conn, project, revision_id) if revision_id else None
+            )
+            task = _require_working_task(conn, project, task_id or revision["task_id"])
+            if role == "mentor" and task["reviewer_membership_id"] != member:
+                raise not_found("Редакция результата")
+            yield conn, task, revision, member, role
+
+    def result_revisions(
         self,
         project: str,
         actor: str,
         task_id: str,
-        command: TransitionWrite | BlockerWrite | ResolveBlocker,
+        limit: int,
+        offset: int,
+    ) -> list[dict]:
+        with self.result_access(project, actor, task_id=task_id) as (conn, task, _, _, _):
+            items = task_results.rows(
+                conn,
+                """SELECT * FROM task_result_revisions WHERE project_id=? AND task_id=?
+                         ORDER BY version DESC LIMIT ? OFFSET ?""",
+                (project, task_id, limit, offset),
+            )
+            return [task_results.detail_with_reviews(conn, task, item) for item in items]
+
+    def result_revision(self, project: str, actor: str, revision_id: str) -> dict:
+        with self.result_access(project, actor, revision_id=revision_id) as (
+            conn,
+            task,
+            item,
+            _,
+            _,
+        ):
+            return task_results.detail_with_reviews(conn, task, item)
+
+    def result_reviews(
+        self,
+        project: str,
+        actor: str,
+        revision_id: str,
+        limit: int,
+        offset: int,
+    ) -> list[dict]:
+        with self.result_access(project, actor, revision_id=revision_id) as (
+            conn,
+            task,
+            item,
+            _,
+            _,
+        ):
+            return task_results.review_views(conn, task, item, limit, offset)
+
+    def result_evidence(
+        self,
+        project: str,
+        actor: str,
+        revision_id: str,
+        limit: int,
+        offset: int,
+    ) -> list[dict]:
+        with self.result_access(project, actor, revision_id=revision_id) as (
+            conn,
+            task,
+            item,
+            _,
+            _,
+        ):
+            return task_results.evidence_views(conn, task, item, limit, offset)
+
+    def result_file(self, project: str, actor: str, revision_id: str, evidence_id: str) -> tuple:
+        with self.result_access(project, actor, revision_id=revision_id) as (conn, _, _, _, _):
+            row = conn.execute(
+                """SELECT material,content FROM task_result_evidence
+                   WHERE project_id=? AND revision_id=? AND id=? AND content IS NOT NULL""",
+                (project, revision_id, evidence_id),
+            ).fetchone()
+            if row is None:
+                raise not_found("Вложение")
+            return json.loads(row[0]), row[1]
+
+    def check_result_upload(self, project: str, actor: str, revision_id: str) -> None:
+        with self.result_access(project, actor, revision_id=revision_id) as (
+            _,
+            task,
+            _,
+            member,
+            role,
+        ):
+            if not authorized_action(task, member, role, "add_evidence"):
+                raise DomainError("forbidden", MESSAGES["forbidden"], 403)
+
+    def change_task(
+        self,
+        project: str,
+        actor: str,
+        task_id: str | None,
+        command: TransitionWrite
+        | BlockerWrite
+        | ResolveBlocker
+        | ResultWrite
+        | EvidenceWrite
+        | ReviewWrite,
         key: str | None,
         token: str | None,
         *,
         blocker_id: str | None = None,
+        revision_id: str | None = None,
+        file: tuple[dict, bytes] | None = None,
     ) -> dict:
         if isinstance(command, TransitionWrite):
             action = command.action
         elif isinstance(command, BlockerWrite):
             action = "add_blocker"
-        else:
+        elif isinstance(command, ResolveBlocker):
             action = "resolve_blocker"
+        elif isinstance(command, ResultWrite):
+            action = "create_result"
+        elif isinstance(command, EvidenceWrite):
+            action = "add_evidence"
+        else:
+            action = "record_review"
         payload = encode(
             {
                 "action": action,
                 "blocker_id": blocker_id,
+                **({"revision_id": revision_id} if revision_id else {}),
+                **({"file": file[0]} if file else {}),
                 **command.model_dump(mode="json", exclude={"action"}, exclude_none=True),
             }
         )
@@ -557,7 +700,13 @@ class PlanningService:
             if user_for_session(conn, token).id != actor:
                 raise unauthenticated()
             member, role = _acting_member(conn, project, actor)
+            revision = (
+                task_results.revision_for(conn, project, revision_id) if revision_id else None
+            )
+            task_id = task_id or revision["task_id"]
             task = _require_working_task(conn, project, task_id)
+            if revision and revision["task_id"] != task_id:
+                raise not_found("Редакция результата")
             if not authorized_action(task, member, role, action):
                 raise DomainError("forbidden", MESSAGES["forbidden"], 403)
             if key:
@@ -574,9 +723,12 @@ class PlanningService:
                     return json.loads(replay[3])
             if task["version"] != command.expected_version:
                 raise DomainError("version_conflict", "Обновите версию задачи.")
-            if action != "resolve_blocker" and (
-                denial := action_denial(task, member, role, action)
-            ):
+            if action not in {
+                "resolve_blocker",
+                "create_result",
+                "add_evidence",
+                "record_review",
+            } and (denial := action_denial(task, member, role, action)):
                 raise DomainError(denial, MESSAGES[denial])
 
             record = repo.get("tasks", task_id)
@@ -585,9 +737,20 @@ class PlanningService:
             blockers = task["execution"]["blockers"]
             links = []
             if isinstance(command, TransitionWrite):
-                kind, reason = transition(record, command.action, command.reason), command.reason
-                if action != "start":
-                    links = [
+                reason = command.reason
+                if action in task_results.RESULT_ACTIONS:
+                    links, reason = task_results.apply_result_transition(
+                        conn, task, record, command, at
+                    )
+                    kind = action
+                else:
+                    if command.result_id or command.result_version is not None or command.review_id:
+                        raise DomainError(
+                            "invalid_result_argument", "Команда не принимает результат.", 422
+                        )
+                    kind = transition(record, command.action, command.reason)
+                if action not in {"start", "submit_for_review"}:
+                    links += [
                         {"kind": "dependent_task", "id": dependent}
                         for dependent in task["execution"]["downstream_task_ids"]
                     ]
@@ -600,6 +763,20 @@ class PlanningService:
                 blockers = manual_blockers(conn, project, task_id=task_id) + [
                     item for item in blockers if item["source"] == "server"
                 ]
+            elif isinstance(command, ResultWrite):
+                kind, reason = "result_created", None
+                id_ = task_results.create_revision(conn, task, member, actor, at, command)
+                links = [{"kind": "result", "id": id_}]
+            elif isinstance(command, EvidenceWrite):
+                kind, reason = "evidence_added", None
+                id_ = task_results.add_evidence(
+                    conn, task, revision, actor, member, role, at, command, file
+                )
+                links = [{"kind": "evidence", "id": id_}, {"kind": "result", "id": revision_id}]
+            elif isinstance(command, ReviewWrite):
+                kind, reason = "criterion_reviewed", command.reason
+                id_ = task_results.record_review(conn, task, revision, actor, member, at, command)
+                links = [{"kind": "review", "id": id_}, {"kind": "result", "id": revision_id}]
             else:
                 kind, reason = "blocker_resolved", command.reason
                 resolve_blocker(conn, task, blocker_id, actor, reason, at)
@@ -619,7 +796,7 @@ class PlanningService:
                 new_status=effective_status(record["status"], blockers),
             )
             result = PlannedTask.model_validate(
-                _require_working_task(conn, project, task_id)
+                _public_task(_require_working_task(conn, project, task_id))
             ).model_dump(mode="json", exclude_unset=True)
             if key:
                 conn.execute(
