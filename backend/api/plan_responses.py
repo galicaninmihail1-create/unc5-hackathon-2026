@@ -7,7 +7,7 @@ from uuid import UUID
 from pydantic import BaseModel, Field
 
 from backend.api.coverage_models import EvaluatedGap
-from backend.api.lobby_models import EventDetails
+from backend.api.lobby_models import EventDetails, Version
 from backend.api.plan_models import Horizon, Milestone, PlanContent, PlannedTask, TaskImpact
 
 
@@ -180,6 +180,8 @@ class PlanVersionDetail(PlanVersion):
 class WorkingMilestone(Milestone):
     id: UUID
     task_ids: list[UUID]
+    verification_state: Literal["waiting", "ready_for_review", "confirmed", "needs_review"]
+    verification_version: Version
 
 
 class Generation(BaseModel):

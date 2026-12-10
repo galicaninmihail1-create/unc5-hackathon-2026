@@ -90,6 +90,11 @@ def _rebuild_hako(
         "ALTER TABLE ai_proposals ADD COLUMN applied_launch_id TEXT "
         "REFERENCES launch_versions(id) ON DELETE SET NULL"
     )
+    if applied_plan:
+        conn.execute(
+            "ALTER TABLE ai_proposals ADD COLUMN applied_plan_id TEXT "
+            "REFERENCES plan_versions(id) ON DELETE SET NULL"
+        )
     for table in HAKO_TABLES:
         columns = ", ".join(
             column[1] for column in conn.execute(f"PRAGMA table_info({table}{suffix})")
@@ -97,11 +102,6 @@ def _rebuild_hako(
         conn.execute(f"INSERT INTO {table} ({columns}) SELECT {columns} FROM {table}{suffix}")
     for table in reversed(HAKO_TABLES):
         conn.execute(f"DROP TABLE {table}{suffix}")
-    if applied_plan:
-        conn.execute(
-            "ALTER TABLE ai_proposals ADD COLUMN applied_plan_id TEXT "
-            "REFERENCES plan_versions(id) ON DELETE SET NULL"
-        )
 
 
 def migrate_hako(conn: Connection) -> None:

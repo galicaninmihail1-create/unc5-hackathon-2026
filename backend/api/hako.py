@@ -12,6 +12,7 @@ from backend.api.case_models import CaseModel, Version
 from backend.api.models import ErrorResponse
 from backend.api.plan_models import PlanContent
 from backend.api.plan_responses import PlanValidation
+from backend.api.verification_models import HakoResultReview
 from backend.services.hako_jobs import JobService
 from backend.services.hako_proposals import ProposalService
 
@@ -72,7 +73,12 @@ class OtherProposal(ProposalMetadata):
     result: dict | None
 
 
-Proposal = Annotated[PlanProposal | OtherProposal, Field(discriminator="type")]
+class CriticalProposal(ProposalMetadata):
+    type: Literal["result_review"]
+    result: HakoResultReview | None
+
+
+Proposal = Annotated[PlanProposal | OtherProposal | CriticalProposal, Field(discriminator="type")]
 PROPOSAL_ERRORS = {code: {"model": ErrorResponse} for code in (401, 403, 404, 409, 422, 503)}
 
 

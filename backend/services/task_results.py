@@ -23,9 +23,9 @@ RESULT_ERRORS = {
     "independent_review_required": "Назначьте независимого проверяющего в рабочем плане.",
     "criterion_not_confirmed": "Подтвердите каждый обязательный критерий.",
     "criterion_evidence_required": "Приложите пригодный материал по каждому указанному критерию.",
-    "critical_review_required": "Обязательная интеллектуальная проверка доступна с BE-007.2B.",
-    "milestone_review_required": "Подтверждение контрольной точки доступно с BE-007.2B.",
-    "review_reason_required": "Укажите отрицательное решение по критерию или причину переоткрытия.",
+    "critical_review_required": "Завершите критическую проверку текущей редакции.",
+    "milestone_review_required": "Подтвердите результат вместе с его контрольной точкой.",
+    "review_reason_required": "Укажите решение по критерию или причину возврата либо переоткрытия.",
 }
 FILE_LIMIT = 2 * 1024 * 1024
 PROJECT_FILE_LIMIT = 20 * 1024 * 1024
@@ -50,6 +50,7 @@ def criteria(task: dict) -> list[dict]:
 def executor_ids(task: dict) -> set[str]:
     return {
         task["assignee_membership_id"],
+        task.get("original_assignee_membership_id"),
         *task["additional_assignee_membership_ids"],
         *task["ended_additional_assignee_membership_ids"],
     }
@@ -59,7 +60,20 @@ def independent_reviewer(task: dict, member: str, revision: dict | None) -> bool
     return (
         task["reviewer_membership_id"] == member
         and member not in executor_ids(task)
+        and member not in task.get("result_contributors", set())
         and (not revision or revision["author_membership_id"] != member)
+    )
+
+
+def approved_solo(task: dict) -> bool:
+    return (
+        task.get("approved_team_size") == 1
+        and task["team_size_for_review"] == 1
+        and task["confirmation_policy"] == "evidence"
+        and bool(task["review_limitation"])
+        and not task["reviewer_membership_id"]
+        and not task["additional_assignee_membership_ids"]
+        and not task["ended_additional_assignee_membership_ids"]
     )
 
 
@@ -73,6 +87,12 @@ def allowed(task: dict, member: str, role: str, action: str) -> bool:
     reviewer = independent_reviewer(task, member, revision)
     if action in {"create_result", "submit_for_review"}:
         return assigned or role == "teamlead"
+    if action == "request_changes" and (
+        revision
+        and completion_context_denial(task, revision)
+        and (assigned or role == "teamlead" or reviewer)
+    ):
+        return True
     if action == "add_evidence":
         return assigned or role == "teamlead" or reviewer
     if (
@@ -91,7 +111,7 @@ def allowed(task: dict, member: str, role: str, action: str) -> bool:
         or task["priority"] in {"critical", "high"}
         or task["reviewer_membership_id"]
     ):
-        return reviewer
+        return reviewer or (role == "teamlead" and assigned and approved_solo(task))
     if policy == "self":
         return assigned
     # Evidence and criteria require a human decision. With no named reviewer,
@@ -274,6 +294,10 @@ def add_evidence(
     state = task["execution"]["work_status"]
     if state not in {"in_progress", "review"}:
         raise DomainError("invalid_transition", "Редакция закрыта для этих материалов.")
+    if body.source == "human_check" and state != "review":
+        raise DomainError(
+            "human_check_requires_reviewer", "Свидетельство проверки добавляет проверяющий.", 403
+        )
     if state == "review" and not allowed(task, member, role, "record_review"):
         raise DomainError("forbidden", "Материалы проверки добавляет проверяющий.", 403)
     if state == "review" and file is None and body.source != "human_check":
@@ -341,6 +365,34 @@ def evidence_usable(material: dict) -> bool:
     )
 
 
+def criterion_context(conn: Connection, task: dict, revision: str, criterion: str) -> str:
+    evidence_ids = [
+        id_
+        for (id_,) in conn.execute(
+            """SELECT id FROM task_result_evidence WHERE revision_id=? AND criterion_id=?
+               ORDER BY rowid""",
+            (revision, criterion),
+        )
+    ]
+    return sha256(encode([task["result_context"], evidence_ids]).encode()).hexdigest()
+
+
+def review_context_current(conn: Connection, task: dict, review: dict) -> bool:
+    current = criterion_context(conn, task, review["revision_id"], review["criterion_id"])
+    if review["context"] == current:
+        return True
+    # v11 saved the task context alone. Preserve legacy reviews when their
+    # criterion evidence has remained unchanged since the decision.
+    return (
+        review["context"] == task["result_context"]
+        and not conn.execute(
+            """SELECT 1 FROM task_result_evidence WHERE revision_id=? AND criterion_id=?
+           AND created_at>? LIMIT 1""",
+            (review["revision_id"], review["criterion_id"], review["created_at"]),
+        ).fetchone()
+    )
+
+
 def record_review(
     conn: Connection,
     task: dict,
@@ -405,7 +457,7 @@ def record_review(
             member,
             at,
             encode(decision),
-            task["result_context"],
+            criterion_context(conn, task, revision["id"], str(body.criterion_id)),
         ),
     )
     return review_id
@@ -456,11 +508,13 @@ def result_denial(task: dict, action: str) -> str | None:
         if not current["supported"]:
             return "criterion_evidence_required"
     if action == "complete":
-        if task["priority"] == "critical":
-            return "critical_review_required"
         if task["confirmation_policy"] == "milestone":
             return "milestone_review_required"
-        if task["priority"] == "high" and not task["reviewer_membership_id"]:
+        if (
+            task["priority"] == "high"
+            and not task["reviewer_membership_id"]
+            and not approved_solo(task)
+        ):
             return "independent_review_required"
         if completion_context_denial(task, current):
             return "result_context_stale"
@@ -492,17 +546,7 @@ def apply_result_transition(
         )
         record["status"] = "review"
     elif action == "complete":
-        decisions = effective_reviews(review_rows(conn, revision_id))
-        for criterion in task["criteria"]:
-            review = decisions.get(criterion["id"])
-            if not review or not current_positive(conn, task, review):
-                raise DomainError(
-                    "criterion_not_confirmed", RESULT_ERRORS["criterion_not_confirmed"]
-                )
-        conn.execute(
-            "UPDATE task_result_revisions SET completed_at=? WHERE id=?", (at, revision_id)
-        )
-        record["status"] = "done"
+        complete_result(conn, task, record, revision, at)
     else:
         if action == "request_changes":
             decisions = effective_reviews(review_rows(conn, revision_id))
@@ -516,12 +560,16 @@ def apply_result_transition(
                 ),
                 None,
             )
-            if negative is None:
+            stale_return = (
+                not command.review_id and bool(reason) and completion_context_denial(task, revision)
+            )
+            if negative is None and not stale_return:
                 raise DomainError(
                     "review_reason_required", RESULT_ERRORS["review_reason_required"], 422
                 )
-            links.append({"kind": "review", "id": negative["id"]})
-            reason = reason or negative["reason"]
+            if negative:
+                links.append({"kind": "review", "id": negative["id"]})
+                reason = reason or negative["reason"]
         elif not command.reason:
             raise DomainError(
                 "review_reason_required", RESULT_ERRORS["review_reason_required"], 422
@@ -531,8 +579,24 @@ def apply_result_transition(
     return links, reason
 
 
+def complete_result(
+    conn: Connection,
+    task: dict,
+    record: dict,
+    revision: dict,
+    at: str,
+) -> None:
+    decisions = effective_reviews(review_rows(conn, revision["id"]))
+    for criterion in task["criteria"]:
+        review = decisions.get(criterion["id"])
+        if not review or not current_positive(conn, task, review):
+            raise DomainError("criterion_not_confirmed", RESULT_ERRORS["criterion_not_confirmed"])
+    conn.execute("UPDATE task_result_revisions SET completed_at=? WHERE id=?", (at, revision["id"]))
+    record["status"] = "done"
+
+
 def current_positive(conn: Connection, task: dict, review: dict) -> bool:
-    if review["context"] != task["result_context"] or review["decision"] != "confirmed":
+    if review["decision"] != "confirmed" or not review_context_current(conn, task, review):
         return False
     row = conn.execute(
         "SELECT role FROM project_memberships WHERE id=? AND project_id=? AND state='active'",
@@ -566,7 +630,11 @@ def review_views(
     for row in page:
         row = row | json.loads(row["decision"])
         effective = latest.get(row["criterion_id"], {})
-        current = bool(valid_context and effective.get("id") == row["id"])
+        current = bool(
+            valid_context
+            and effective.get("id") == row["id"]
+            and review_context_current(conn, task, row)
+        )
         results.append(
             {key: value for key, value in row.items() if key != "context"}
             | {

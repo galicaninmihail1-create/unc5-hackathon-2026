@@ -379,7 +379,7 @@ def test_v10_rollback_and_repeated_initialization(settings, monkeypatch):
     db.initialize()
     db.initialize()
     with db.transaction() as repo:
-        assert repo.connection.execute("PRAGMA user_version").fetchone() == (11,)
+        assert repo.connection.execute("PRAGMA user_version").fetchone() == (12,)
         assert repo.connection.execute("PRAGMA foreign_key_check").fetchall() == []
         assert before == {
             table: repo.connection.execute(f'SELECT * FROM "{table}" ORDER BY rowid').fetchall()

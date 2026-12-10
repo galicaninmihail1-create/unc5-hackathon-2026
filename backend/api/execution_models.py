@@ -7,6 +7,7 @@ from uuid import UUID
 from pydantic import Field
 
 from backend.api.lobby_models import LobbyModel, Version
+from backend.api.verification_models import CriticalHumanReview
 
 WorkflowStatus = Literal["todo", "in_progress", "review", "done", "deferred", "canceled"]
 PlanTaskStatus = Literal["todo", "in_progress", "blocked", "review", "done", "deferred", "canceled"]
@@ -31,6 +32,7 @@ class TransitionWrite(LobbyModel):
     result_id: UUID | None = None
     result_version: Version | None = None
     review_id: UUID | None = None
+    critical_review: CriticalHumanReview | None = None
 
 
 class BlockerWrite(LobbyModel):
@@ -65,7 +67,14 @@ class TaskBlocker(LobbyModel):
 
 class HistoryLink(LobbyModel):
     kind: Literal[
-        "blocker", "membership", "dependent_task", "related_task", "result", "evidence", "review"
+        "blocker",
+        "membership",
+        "dependent_task",
+        "related_task",
+        "result",
+        "evidence",
+        "review",
+        "critical_review",
     ]
     id: UUID
 

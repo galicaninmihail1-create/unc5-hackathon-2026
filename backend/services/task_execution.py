@@ -8,16 +8,21 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 from backend.api.execution_models import Action, BlockerWrite
 from backend.database.membership import record_event
 from backend.database.store import Repository
+from backend.services.critical_review import signed_is_current
 from backend.services.errors import DomainError, not_found
 from backend.services.task_results import (
     RESULT_ACTIONS,
     RESULT_ERRORS,
     allowed,
+    completion_context_denial,
     context_fingerprint,
     criteria,
+    current_positive,
     draft_is_supported,
+    effective_reviews,
     latest_revisions,
     result_denial,
+    review_rows,
     summary,
 )
 
@@ -120,6 +125,15 @@ def project_execution(
            WHERE project_id=? AND state='active' AND role IN ('teamlead','member')""",
         (project,),
     ).fetchone()[0]
+    contributors = defaultdict(set)
+    for result, member in conn.execute(
+        """SELECT e.revision_id,m.id FROM task_result_evidence e
+           JOIN task_result_revisions r ON r.id=e.revision_id
+           JOIN project_memberships m ON m.project_id=e.project_id AND m.user_id=e.author_id
+           WHERE e.project_id=? AND (r.submitted_at IS NULL OR e.created_at<r.submitted_at)""",
+        (project,),
+    ):
+        contributors[result].add(member)
     by_id = {task["id"]: task for task in tasks}
     descendants = dependency_descendants(tasks)
     graph = TopologicalSorter({task["id"]: task["depends_on"] for task in tasks})
@@ -129,7 +143,13 @@ def project_execution(
         unmet = set()
         for parent_id in task["depends_on"]:
             parent = by_id[parent_id]
-            if not (parent.get("result") or {}).get("confirmation_current"):
+            joint_ready = (
+                task["confirmation_policy"] == "milestone"
+                and task["milestone_id"]
+                and task["milestone_id"] == parent["milestone_id"]
+                and parent.get("joint_milestone_ready")
+            )
+            if not joint_ready and not (parent.get("result") or {}).get("confirmation_current"):
                 unmet.add(parent_id)
                 if parent["status"] == "done":
                     unmet.update(parent["unmet_dependency_ids"])
@@ -169,14 +189,20 @@ def project_execution(
         task["criteria"] = criteria(task)
         task["current_result"] = revisions.get(id_)
         task["team_size_for_review"] = people
+        task["result_contributors"] = contributors[(task["current_result"] or {}).get("id")]
         task["result_basis"] = basis_ids | {"plan_id": task["plan_id"]}
+        task["result_parent_versions"] = [
+            (parent_id, (by_id[parent_id].get("result") or {}).get("id"))
+            for parent_id in task["depends_on"]
+        ]
+        local_requirements = [requirements.get(ref) for ref in sorted(task["requirement_ids"])]
+        task["result_requirement_basis"] = [
+            {key: item[key] for key in ("id", "description", "mandatory", "category")}
+            for item in local_requirements
+            if item
+        ]
         task["result_context"] = context_fingerprint(
-            task,
-            [
-                (parent_id, (by_id[parent_id].get("result") or {}).get("id"))
-                for parent_id in task["depends_on"]
-            ],
-            [requirements.get(ref) for ref in sorted(task["requirement_ids"])],
+            task, task["result_parent_versions"], local_requirements
         )
         task["status"] = effective_status(status, blockers)
         task["execution"] = {
@@ -191,7 +217,23 @@ def project_execution(
         if revision := revisions.get(id_):
             if status == "in_progress" and not revision["closed_at"]:
                 revision["supported"] = draft_is_supported(conn, task, revision)
+            checked = {}
+            if status == "review" and not revision["closed_at"]:
+                checked = effective_reviews(review_rows(conn, revision["id"]))
+                revision["confirmed"] = sum(
+                    current_positive(conn, task, decision) for decision in checked.values()
+                )
             task["result"] = summary(task, revision, revision["confirmed"])
+            if (
+                status == "review"
+                and task["confirmation_policy"] == "milestone"
+                and not revision["closed_at"]
+                and revision["confirmed"] == len(task["criteria"])
+                and not completion_context_denial(task, revision)
+            ):
+                task["joint_milestone_ready"] = task["priority"] != "critical" or signed_is_current(
+                    conn, task, revision["id"]
+                )
             if status in {"review", "done"} and task["result"]["needs_review"]:
                 task["execution"]["dependency_review_required"] |= bool(task["depends_on"])
 
@@ -209,6 +251,8 @@ def can_execute(task: dict, member: str, role: str) -> bool:
 def authorized_action(task: dict, member: str, role: str, action: str) -> bool:
     if action in LEAD_ACTIONS:
         return role == "teamlead"
+    if action == "record_critical_review":
+        return task["priority"] == "critical" and allowed(task, member, role, "record_review")
     if action in REVIEW_ACTIONS or action in {"create_result", "add_evidence", "record_review"}:
         return allowed(task, member, role, action)
     return can_execute(task, member, role)

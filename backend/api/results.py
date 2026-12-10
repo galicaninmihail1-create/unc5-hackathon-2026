@@ -8,8 +8,9 @@ from fastapi import APIRouter, Depends, Query, Request, Response
 from starlette.concurrency import run_in_threadpool
 
 from backend.api.auth import CookieToken, CurrentUser
-from backend.api.hako import Key, Limit, Offset
+from backend.api.hako import Jobs, Key, Limit, Offset
 from backend.api.lobby_models import LobbyModel
+from backend.api.plan_models import ExpectedVersion
 from backend.api.planning import Planning, require_project_member
 from backend.api.result_models import (
     CriterionReview,
@@ -19,6 +20,7 @@ from backend.api.result_models import (
     ResultWrite,
     ReviewWrite,
 )
+from backend.api.verification_models import CriticalDecisionWrite, CriticalReviewState
 from backend.services.errors import DomainError
 from backend.services.result_files import checked_file
 from backend.services.task_results import FILE_LIMIT
@@ -214,3 +216,52 @@ def download(
             "Cache-Control": "private, no-store",
         },
     )
+
+
+@router.get(REVISION + "/critical-review", response_model=CriticalReviewState)
+def critical_state(
+    project_id: str,
+    revision_id: UUID,
+    service: Planning,
+    user: CurrentUser,
+) -> dict:
+    return service.critical_review_state(project_id, user.id, str(revision_id))
+
+
+@router.post(REVISION + "/critical-review", status_code=202)
+def start_critical_review(
+    project_id: str,
+    revision_id: UUID,
+    user: CurrentUser,
+    jobs: Jobs,
+    key: Key,
+    token: CookieToken,
+    body: ExpectedVersion,
+) -> dict:
+    return jobs.request_result_review(
+        project_id, user.id, str(revision_id), body.expected_version, key, token
+    )
+
+
+@router.post(
+    REVISION + "/critical-review/decisions", response_model=MutationReceipt, status_code=201
+)
+def sign_critical(
+    project_id: str,
+    revision_id: UUID,
+    user: CurrentUser,
+    service: Planning,
+    key: Key,
+    token: CookieToken,
+    body: CriticalDecisionWrite,
+) -> dict:
+    receipt = service.change_task(
+        project_id,
+        user.id,
+        None,
+        body,
+        key,
+        token,
+        revision_id=str(revision_id),
+    )
+    return receipt_link(receipt, "critical_review")

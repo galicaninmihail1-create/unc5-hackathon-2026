@@ -6,12 +6,14 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from datetime import datetime
 from sqlite3 import Connection
+from time import time
 from uuid import uuid4
 
 from backend.api.execution_models import BlockerWrite, ResolveBlocker, TransitionWrite
 from backend.api.lobby_models import EventDetails
 from backend.api.plan_models import ApprovePlan, DraftWrite, PlanContent, PlannedTask, PlanTask
 from backend.api.result_models import EvidenceWrite, ResultWrite, ReviewWrite
+from backend.api.verification_models import CriticalDecisionWrite
 from backend.config import Settings
 from backend.database.launch import candidate_case_id, effective_case_id, participants
 from backend.database.membership import active_role, record_event
@@ -21,6 +23,12 @@ from backend.services import task_results
 from backend.services.assignments import assign, assignment_view, assignments
 from backend.services.auth import unauthenticated, user_for_session
 from backend.services.coverage import accept_gaps
+from backend.services.critical_review import (
+    lookup_state,
+    sign_review,
+    signed_review,
+    validate_signed,
+)
 from backend.services.errors import DomainError, not_found
 from backend.services.hako_jobs import operation_state
 from backend.services.launch import check_version, requirements
@@ -259,6 +267,7 @@ def _working_tasks(conn: Connection, project: str) -> list[dict]:
             "local_id": local_id,
             "plan_id": plan_id,
             "milestone_id": point,
+            "original_assignee_membership_id": (links.get(task["id"]) or (None,))[0],
             "depends_on": dependencies[task["id"]],
             "additional_assignee_membership_ids": collaborators[task["id"]],
             "ended_additional_assignee_membership_ids": ended_collaborators[task["id"]],
@@ -285,6 +294,8 @@ def _review_tasks(conn: Connection, project: str, approved: dict, current: dict 
         "case_version_id": case_id,
         "passport_id": (current or approved["basis"]).get("passport_id"),
     }
+    for task in tasks:
+        task["approved_team_size"] = len(approved["basis"].get("skill_revisions", {}))
     project_execution(
         conn,
         project,
@@ -295,24 +306,64 @@ def _review_tasks(conn: Connection, project: str, approved: dict, current: dict 
     return tasks, impact
 
 
-def _public_task(task: dict) -> dict:
-    internal = {"current_result", "team_size_for_review", "result_basis", "result_context"}
-    return {key: value for key, value in task.items() if key not in internal}
+def _public_task(task: dict, restricted: bool = False) -> dict:
+    internal = {
+        "current_result",
+        "team_size_for_review",
+        "result_basis",
+        "result_context",
+        "approved_team_size",
+        "result_parent_versions",
+        "result_requirement_basis",
+        "joint_milestone_ready",
+        "result_contributors",
+        "original_assignee_membership_id",
+    }
+    public = {key: value for key, value in task.items() if key not in internal}
+    if restricted:
+        public.pop("result", None)
+        public["history"] = _visible_history(task["history"], restricted=True)
+    return public
 
 
-def _working_milestones(conn: Connection, plan_id: str, tasks: list[dict]) -> list[dict]:
+def _visible_history(history: list[dict], *, restricted: bool) -> list[dict]:
+    if not restricted:
+        return history
     return [
-        json.loads(raw)
-        | {
-            "id": id_,
-            "local_id": local_id,
-            "task_ids": [task["id"] for task in tasks if task["milestone_id"] == id_],
-        }
-        for id_, local_id, raw in conn.execute(
-            "SELECT id,local_id,data FROM plan_milestones WHERE plan_id=? ORDER BY rowid",
-            (plan_id,),
+        event
+        for event in history
+        if not any(
+            link["kind"] in {"result", "review", "evidence", "critical_review"}
+            for link in event.get("links", [])
         )
     ]
+
+
+def _working_milestones(
+    conn: Connection, project: str, plan_id: str, tasks: list[dict]
+) -> list[dict]:
+    from backend.services.milestone_verification import latest_requirements, point_state
+    from backend.services.verification import requirements_for_verification
+
+    _, reqs = requirements_for_verification(conn, project)
+    by_id = {task["id"]: task for task in tasks}
+    latest = latest_requirements(conn, project)
+    points = []
+    for id_, local_id, raw in conn.execute(
+        "SELECT id,local_id,data FROM plan_milestones WHERE plan_id=? ORDER BY rowid",
+        (plan_id,),
+    ):
+        point = json.loads(raw) | {"id": id_, "local_id": local_id}
+        view = point_state(conn, project, point | {"plan_id": plan_id}, reqs, by_id, latest)
+        points.append(
+            point
+            | {
+                "task_ids": [task["id"] for task in tasks if task["milestone_id"] == id_],
+                "verification_state": view["state"],
+                "verification_version": view["version"],
+            }
+        )
+    return points
 
 
 def _compare(base: dict, target: dict) -> dict:
@@ -348,7 +399,14 @@ def _compare(base: dict, target: dict) -> dict:
 
 
 class PlanningService:
-    def __init__(self, database: Database, clock: Callable[[], datetime] = utc_now) -> None:
+    def __init__(
+        self,
+        database: Database,
+        clock: Callable[[], datetime] = utc_now,
+        *,
+        settings: Settings,
+    ) -> None:
+        self.settings = settings
         self.database, self.clock = database, clock
 
     def save(self, project: str, actor: str, body: DraftWrite) -> dict:
@@ -466,9 +524,10 @@ class PlanningService:
                 result["comparison"] = _compare(base, result)
             return result
 
-    def state(self, project: str, settings: Settings) -> dict:
+    def state(self, project: str, settings: Settings, actor: str | None = None) -> dict:
         with self.database.transaction() as repo:
             conn = repo.connection
+            member, role = _acting_member(conn, project, actor) if actor else (None, None)
             current = basis(conn, project)
             draft = plan_version(conn, project, state="draft")
             approved = plan_version(conn, project, state="approved")
@@ -495,8 +554,15 @@ class PlanningService:
                 "task_count": len(tasks)
                 if approved
                 else (len(draft["data"]["tasks"]) if draft else 0),
-                "tasks": [_public_task(task) for task in tasks],
-                "milestones": _working_milestones(conn, approved["id"], tasks) if approved else [],
+                "tasks": [
+                    _public_task(
+                        task, role == "mentor" and task["reviewer_membership_id"] != member
+                    )
+                    for task in tasks
+                ],
+                "milestones": _working_milestones(conn, project, approved["id"], tasks)
+                if approved
+                else [],
                 "validation": validation,
             }
 
@@ -524,7 +590,15 @@ class PlanningService:
             conn = repo.connection
             member, role = _acting_member(conn, project, actor)
             task = _require_working_task(conn, project, task_id)
-            return _public_task(task) | {"actions": availability_actions(task, member, role)}
+            actions = availability_actions(task, member, role)
+            current = task["current_result"]
+            if task["priority"] == "critical" and current and actions["complete"]["allowed"]:
+                state = lookup_state(conn, project, current["id"], self.settings, time())
+                if state["state"] not in {"completed", "unavailable", "invalid"}:
+                    actions["complete"] = {"allowed": False, "code": "critical_review_required"}
+            return _public_task(
+                task, role == "mentor" and task["reviewer_membership_id"] != member
+            ) | {"actions": actions}
 
     def blockers(self, project: str, actor: str, task_id: str) -> list[dict]:
         with self.database.transaction() as repo:
@@ -543,7 +617,7 @@ class PlanningService:
     ) -> list[dict]:
         with self.database.transaction() as repo:
             conn = repo.connection
-            _acting_member(conn, project, actor)
+            member, role = _acting_member(conn, project, actor)
             row = conn.execute(
                 """SELECT t.data FROM plan_tasks p JOIN tasks t ON t.id=p.task_id
                    WHERE p.project_id=? AND p.task_id=?""",
@@ -551,7 +625,12 @@ class PlanningService:
             ).fetchone()
             if row is None:
                 raise not_found("Задача рабочего плана")
-            return list(reversed(json.loads(row[0])["history"]))[offset : offset + limit]
+            task = json.loads(row[0])
+            history = _visible_history(
+                task["history"],
+                restricted=role == "mentor" and task["reviewer_membership_id"] != member,
+            )
+            return list(reversed(history))[offset : offset + limit]
 
     @contextmanager
     def result_access(
@@ -645,6 +724,17 @@ class PlanningService:
                 raise not_found("Вложение")
             return json.loads(row[0]), row[1]
 
+    def critical_review_state(self, project: str, actor: str, revision_id: str) -> dict:
+        with self.result_access(project, actor, revision_id=revision_id) as (conn, card, _, _, _):
+            if card["priority"] != "critical":
+                raise not_found("Критическая редакция результата")
+            state = lookup_state(conn, project, revision_id, self.settings, time())
+            if signed := signed_review(conn, project, revision_id):
+                state["human_decision"] = {
+                    key: value for key, value in signed.items() if key != "membership_id"
+                }
+            return state
+
     def check_result_upload(self, project: str, actor: str, revision_id: str) -> None:
         with self.result_access(project, actor, revision_id=revision_id) as (
             _,
@@ -666,7 +756,8 @@ class PlanningService:
         | ResolveBlocker
         | ResultWrite
         | EvidenceWrite
-        | ReviewWrite,
+        | ReviewWrite
+        | CriticalDecisionWrite,
         key: str | None,
         token: str | None,
         *,
@@ -684,8 +775,10 @@ class PlanningService:
             action = "create_result"
         elif isinstance(command, EvidenceWrite):
             action = "add_evidence"
-        else:
+        elif isinstance(command, ReviewWrite):
             action = "record_review"
+        else:
+            action = "record_critical_review"
         payload = encode(
             {
                 "action": action,
@@ -723,11 +816,23 @@ class PlanningService:
                     return json.loads(replay[3])
             if task["version"] != command.expected_version:
                 raise DomainError("version_conflict", "Обновите версию задачи.")
+            if (
+                action == "complete"
+                and task["priority"] == "critical"
+                and task["execution"]["work_status"] == "review"
+                and task["confirmation_policy"] != "milestone"
+                and command.critical_review is None
+                and not signed_review(conn, project, str(command.result_id))
+            ):
+                raise DomainError(
+                    "critical_review_required", "Укажите основание критической проверки."
+                )
             if action not in {
                 "resolve_blocker",
                 "create_result",
                 "add_evidence",
                 "record_review",
+                "record_critical_review",
             } and (denial := action_denial(task, member, role, action)):
                 raise DomainError(denial, MESSAGES[denial])
 
@@ -738,7 +843,30 @@ class PlanningService:
             links = []
             if isinstance(command, TransitionWrite):
                 reason = command.reason
+                if command.critical_review is not None and (
+                    action != "complete" or task["priority"] != "critical"
+                ):
+                    raise DomainError(
+                        "invalid_result_argument", "Команда не принимает проверку.", 422
+                    )
                 if action in task_results.RESULT_ACTIONS:
+                    if action == "complete" and task["priority"] == "critical":
+                        current = task_results.revision_for(conn, project, str(command.result_id))
+                        task_results.require_current(task, current)
+                        if command.critical_review:
+                            sign_review(
+                                conn,
+                                task,
+                                current,
+                                actor,
+                                member,
+                                at,
+                                command.critical_review,
+                                self.settings,
+                                time(),
+                            )
+                        else:
+                            validate_signed(conn, task, current)
                     links, reason = task_results.apply_result_transition(
                         conn, task, record, command, at
                     )
@@ -777,6 +905,20 @@ class PlanningService:
                 kind, reason = "criterion_reviewed", command.reason
                 id_ = task_results.record_review(conn, task, revision, actor, member, at, command)
                 links = [{"kind": "review", "id": id_}, {"kind": "result", "id": revision_id}]
+            elif isinstance(command, CriticalDecisionWrite):
+                kind, reason = "critical_review_recorded", None
+                task_results.require_current(task, revision)
+                if previous != "review" or task_results.completion_context_denial(task, revision):
+                    raise DomainError(
+                        "result_context_stale", "Нужна актуальная редакция на проверке."
+                    )
+                id_ = sign_review(
+                    conn, task, revision, actor, member, at, command, self.settings, time()
+                )
+                links = [
+                    {"kind": "critical_review", "id": id_},
+                    {"kind": "result", "id": revision_id},
+                ]
             else:
                 kind, reason = "blocker_resolved", command.reason
                 resolve_blocker(conn, task, blocker_id, actor, reason, at)

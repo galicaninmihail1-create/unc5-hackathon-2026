@@ -6,6 +6,7 @@ import hashlib
 import json
 from collections.abc import Callable
 from datetime import UTC, datetime
+from itertools import islice
 from sqlite3 import Connection, Row
 from time import time
 from uuid import uuid4
@@ -17,8 +18,9 @@ from backend.database.hako import context_versions
 from backend.database.launch import operation_versions
 from backend.database.membership import active_role
 from backend.database.planning import basis as planning_basis
-from backend.database.store import Database, encode
+from backend.database.store import Database, encode, project_scope
 from backend.services.cases import _case, _current_case
+from backend.services.critical_review import input_for, prompt_context
 from backend.services.errors import DomainError, not_found
 from backend.services.plan_calendar import utc_now
 
@@ -62,11 +64,31 @@ def _operation_input(conn: Connection, project: str, operation: str) -> dict | N
 
 
 def fresh(conn: Connection, job: Row, settings: Settings) -> bool:
-    current = _operation_input(conn, job["project_id"], job["operation"])
+    payload = json.loads(job["input"])
+    if job["operation"] == "result_review":
+        built = input_for(conn, job["project_id"], payload["result_id"], job["actor_id"])
+        current = built[0] if built else None
+    else:
+        current = _operation_input(conn, job["project_id"], job["operation"])
     return (
         current is not None
         and current | {"model": settings.hako_model} == json.loads(job["input"])
         and active_role(conn, job["project_id"], job["actor_id"]) == "teamlead"
+    )
+
+
+def visible_job(conn: Connection, job: Row) -> bool:
+    scope = project_scope.get()
+    if not scope or scope[2] != "mentor" or job["operation"] != "result_review":
+        return True
+    return (
+        conn.execute(
+            """SELECT 1 FROM tasks t JOIN project_memberships m ON m.project_id=t.project_id
+           WHERE t.id=? AND t.project_id=? AND m.user_id=? AND m.state='active'
+           AND m.id=json_extract(t.data,'$.reviewer_membership_id')""",
+            (json.loads(job["input"])["task_id"], job["project_id"], scope[1]),
+        ).fetchone()
+        is not None
     )
 
 
@@ -190,8 +212,17 @@ class JobService:
         key: str | None = None,
         force: bool = False,
         operation: str = "case_analysis",
+        result_id: str | None = None,
     ) -> dict:
         conn.row_factory = Row
+        if result_id:
+            built = input_for(conn, project, result_id, actor)
+            if built is None:
+                raise DomainError("result_context_stale", "Нужна актуальная критическая редакция.")
+            versions = built[0]
+            case_id = versions["case_version_id"]
+        else:
+            versions = _operation_input(conn, project, operation)
         if key:
             replay = conn.execute(
                 """SELECT j.*, r.request_force FROM ai_job_requests r
@@ -204,13 +235,14 @@ class JobService:
                     replay["case_version_id"] == case_id
                     and replay["operation"] == operation
                     and bool(replay["request_force"]) == force
+                    and json.loads(replay["input"]).get("result_id") == result_id
+                    and (not result_id or replay["actor_id"] == actor)
                 )
                 if not same:
                     raise DomainError(
                         "idempotency_conflict", "Ключ уже использован для другого запроса."
                     )
                 return job_view(conn, replay, self.settings)
-        versions = _operation_input(conn, project, operation)
         if not versions and operation != "case_analysis":
             raise DomainError("launch_prerequisites", "Подтвердите актуальные данные запуска.")
         if not versions or versions["case_version_id"] != case_id:
@@ -315,24 +347,70 @@ class JobService:
                 operation=operation,
             )
 
+    def request_result_review(
+        self,
+        project: str,
+        actor: str,
+        result: str,
+        expected: int,
+        key: str,
+        token: str | None,
+    ) -> dict:
+        from backend.services.auth import unauthenticated, user_for_session
+        from backend.services.planning import _require_working_task
+        from backend.services.task_results import revision_for
+
+        with self.database.transaction(write=True) as repo:
+            conn = repo.connection
+            if user_for_session(conn, token).id != actor:
+                raise unauthenticated()
+            if active_role(conn, project, actor) != "teamlead":
+                raise DomainError("forbidden", "Требуются полномочия тимлида.", 403)
+            replay = conn.execute(
+                """SELECT revision_id,expected_version,actor_id,job_id
+                   FROM critical_review_requests WHERE project_id=? AND request_key=?""",
+                (project, key),
+            ).fetchone()
+            if replay:
+                if replay[:3] != (result, expected, actor):
+                    raise DomainError("idempotency_conflict", "Ключ связан с другим запросом.")
+                conn.row_factory = Row
+                return job_view(conn, self._get(conn, replay[3], project), self.settings)
+            revision = revision_for(conn, project, result)
+            task = _require_working_task(conn, project, revision["task_id"])
+            if task["version"] != expected:
+                raise DomainError("version_conflict", "Обновите версию задачи.")
+            if task["execution"]["work_status"] != "review":
+                raise DomainError("invalid_transition", "Редакция должна быть на проверке.")
+            view = self.enqueue(
+                conn, project, actor, "", operation="result_review", result_id=result
+            )
+            conn.execute(
+                """INSERT INTO critical_review_requests
+                   (project_id,request_key,revision_id,expected_version,actor_id,job_id)
+                   VALUES (?,?,?,?,?,?)""",
+                (project, key, result, expected, actor, view["id"]),
+            )
+            return view
+
     def list(self, project: str, limit: int, offset: int) -> list[dict]:
         with self.database.transaction() as repo:
             conn = repo.connection
             conn.row_factory = Row
-            return [
-                job_view(conn, row, self.settings)
-                for row in conn.execute(
-                    "SELECT * FROM ai_jobs WHERE project_id=? ORDER BY rowid DESC LIMIT ? OFFSET ?",
-                    (project, limit, offset),
-                )
-            ]
+            collection = conn.execute(
+                "SELECT * FROM ai_jobs WHERE project_id=? ORDER BY rowid DESC", (project,)
+            )
+            page = islice(
+                (row for row in collection if visible_job(conn, row)), offset, offset + limit
+            )
+            return [job_view(conn, row, self.settings) for row in page]
 
     def get(self, project: str, job: str) -> dict:
         with self.database.transaction() as repo:
             conn = repo.connection
             conn.row_factory = Row
             row = self._get(conn, job, project)
-            if row is None:
+            if row is None or not visible_job(conn, row):
                 raise not_found("Задание")
             return job_view(conn, row, self.settings)
 
@@ -441,6 +519,12 @@ class JobService:
             row = self._get(conn, job)
             if not row or row["attempt_token"] != token:
                 return None
+            if row["operation"] == "result_review":
+                payload = json.loads(row["input"])
+                built = input_for(conn, row["project_id"], payload["result_id"], row["actor_id"])
+                if not built:
+                    raise DomainError("context_changed", "Основания проверки изменились.")
+                return prompt_context(built[1])
             if row["operation"] != "case_analysis":
                 if not fresh(conn, row, self.settings):
                     raise DomainError("context_changed", "Данные запуска изменились.")

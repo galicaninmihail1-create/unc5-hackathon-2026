@@ -75,6 +75,7 @@ class Milestone(LobbyModel):
     readiness_criteria: Texts
     expected_artifacts: Texts
     verification_rules: Text
+    requires_integration_evidence: bool = False
     due_at: Instant
     horizon: Horizon | None = None
 

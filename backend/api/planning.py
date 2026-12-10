@@ -57,8 +57,8 @@ Planning = Annotated[PlanningService, Depends(planning_service)]
 
 
 @plan.get("", response_model=PlanSnapshot, response_model_exclude_unset=True)
-def get_plan(project_id: str, service: Planning, jobs: Jobs) -> dict:
-    return service.state(project_id, jobs.settings)
+def get_plan(project_id: str, service: Planning, jobs: Jobs, user: CurrentUser) -> dict:
+    return service.state(project_id, jobs.settings, user.id)
 
 
 @plan.put("/draft", response_model=PlanVersion, response_model_exclude_unset=True)

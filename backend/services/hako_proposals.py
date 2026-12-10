@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from itertools import islice
 from sqlite3 import Connection, Row
 
 from backend.ai.case_analysis import evidence_key
@@ -11,7 +12,7 @@ from backend.api.plan_models import DraftWrite
 from backend.database.store import encode
 from backend.services.cases import CaseService, _latest, _version
 from backend.services.errors import DomainError, not_found
-from backend.services.hako_jobs import JobService, fresh, iso
+from backend.services.hako_jobs import JobService, fresh, iso, visible_job
 from backend.services.launch import apply_launch
 from backend.services.planning import write_draft
 
@@ -61,20 +62,28 @@ class ProposalService:
         with self.jobs.database.transaction() as repo:
             conn = repo.connection
             conn.row_factory = Row
-            return [
-                self._view(conn, row)
-                for row in conn.execute(
-                    "SELECT * FROM ai_proposals WHERE project_id=? "
-                    "ORDER BY rowid DESC LIMIT ? OFFSET ?",
-                    (project, limit, offset),
-                )
-            ]
+            collection = conn.execute(
+                "SELECT * FROM ai_proposals WHERE project_id=? ORDER BY rowid DESC", (project,)
+            )
+            page = islice(
+                (
+                    row
+                    for row in collection
+                    if visible_job(conn, self.jobs._get(conn, row["job_id"]))
+                ),
+                offset,
+                offset + limit,
+            )
+            return [self._view(conn, row) for row in page]
 
     def get(self, project: str, proposal: str) -> dict:
         with self.jobs.database.transaction() as repo:
             conn = repo.connection
             conn.row_factory = Row
-            return self._view(conn, self._row(conn, project, proposal))
+            row = self._row(conn, project, proposal)
+            if not visible_job(conn, self.jobs._get(conn, row["job_id"])):
+                raise not_found("Предложение")
+            return self._view(conn, row)
 
     def review(
         self,
@@ -89,6 +98,10 @@ class ProposalService:
             conn = repo.connection
             conn.row_factory = Row
             row = self._row(conn, project, proposal)
+            if self.jobs._get(conn, row["job_id"])["operation"] == "result_review":
+                raise DomainError(
+                    "use_result_review", "Рассмотрите замечания в команде завершения задачи."
+                )
             payload = encode({"action": action} | body)
             replay = conn.execute(
                 "SELECT * FROM ai_proposals WHERE project_id=? AND review_key=?",

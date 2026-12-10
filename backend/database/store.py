@@ -14,17 +14,24 @@ from backend.database.cases import CASE_SCHEMA
 from backend.database.execution import EXECUTION_SCHEMA
 from backend.database.hako import HAKO_SCHEMA
 from backend.database.identity import IDENTITY_SCHEMA
-from backend.database.launch import LAUNCH_SCHEMA, migrate_hako, migrate_planning_jobs
+from backend.database.launch import (
+    LAUNCH_SCHEMA,
+    OPERATIONS,
+    _rebuild_hako,
+    migrate_hako,
+    migrate_planning_jobs,
+)
 from backend.database.lobby import LOBBY_SCHEMA
 from backend.database.membership import MEMBERSHIP_SCHEMA, active_role
 from backend.database.planning import PLANNING_SCHEMA
 from backend.database.results import RESULT_SCHEMA
+from backend.database.verification import VERIFICATION_SCHEMA
 from backend.services.errors import DomainError, not_found
 
 project_scope: ContextVar[tuple[str, str, str] | None] = ContextVar("project_scope", default=None)
 
 TABLES = frozenset({"projects", "tasks", "sprints", "ceremonies", "coach_replies"})
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS projects (
@@ -331,6 +338,21 @@ class Database:
                     connection.execute(statement)
                 if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
                     raise RuntimeError("Result migration left broken foreign keys")
+            if version < 12:
+                job_ddl = connection.execute(
+                    "SELECT sql FROM sqlite_master WHERE name='ai_jobs'"
+                ).fetchone()[0]
+                if "result_review" not in job_ddl:
+                    _rebuild_hako(
+                        connection,
+                        11,
+                        (*OPERATIONS, "plan_generation", "result_review"),
+                        applied_plan=True,
+                    )
+                for statement in VERIFICATION_SCHEMA:
+                    connection.execute(statement)
+                if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                    raise RuntimeError("Verification migration left broken foreign keys")
             if version != SCHEMA_VERSION:
                 connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
