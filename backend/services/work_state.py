@@ -136,7 +136,13 @@ def _kanban(
     settings: Settings,
 ) -> dict:
     selected = str(filters.membership_id) if filters.membership_id else None
-    if selected and selected not in roster:
+    visible_tasks = {task["id"] for task in tasks}
+    visible_members = (
+        {member} | {assignee for task in tasks for assignee in _assignees(task)}
+        if role == "mentor"
+        else roster
+    )
+    if selected and selected not in visible_members:
         raise not_found("Участник проекта")
     columns = {status: [] for status in STATUSES}
     cards = []
@@ -162,6 +168,16 @@ def _kanban(
             reviewer if reviewer in roster else None,
             working_actions(conn, project, task, member, role, settings),
         )
+        if role == "mentor":
+            card["depends_on"] = [ref for ref in card["depends_on"] if ref in visible_tasks]
+            card["milestone_id"] = None
+            for blocker in card["blockers"]:
+                if blocker["related_task_id"] not in visible_tasks:
+                    blocker["related_task_id"] = None
+            for action in card["actions"].values():
+                action.pop("requirement_ids", None)
+                if action.get("dependency_id") not in visible_tasks:
+                    action.pop("dependency_id", None)
         columns[card["status"]].append(card["id"])
         cards.append(card)
     return {"columns": columns, "cards": cards}
@@ -206,7 +222,9 @@ def _last_milestones(conn: Connection, project: str, points: list[dict], tasks: 
     return result
 
 
-def _placement(working, selected, published, milestone, planned) -> dict:
+def _placement(
+    working, selected, published, milestone, planned, *, waiting_for_review=False
+) -> dict:
     primary = selected or published or (working[0] if len(working) == 1 else None)
     if primary:
         location = "active_task"
@@ -221,6 +239,8 @@ def _placement(working, selected, published, milestone, planned) -> dict:
             location, reason = "waiting", "published_task_blocked"
     elif working:
         location, reason = "active_tasks", "multiple_active_tasks"
+    elif waiting_for_review:
+        location, reason = "waiting", "task_awaiting_review"
     elif milestone:
         location, reason = "milestone", "last_confirmed_milestone"
     elif planned:
@@ -314,6 +334,7 @@ def _participants(
             key=lambda task: (priorities[task["priority"]], task["deadline"], task["id"]),
             default=None,
         )
+        submitted = [task["id"] for task in cards if task["execution"]["work_status"] == "review"]
         result.append(
             {
                 "membership_id": membership,
@@ -324,14 +345,19 @@ def _participants(
                 "additional_roles": assignment.get("additional", []),
                 "assigned_task_ids": [task["id"] for task in cards],
                 "working_task_ids": working,
-                **_placement(working, selected, effective, milestones.get(membership), planned),
+                **_placement(
+                    working,
+                    selected,
+                    effective,
+                    milestones.get(membership),
+                    planned,
+                    waiting_for_review=bool(submitted or review_queue[membership]),
+                ),
                 "published_focus": saved,
                 "next_task": {"task_id": recommendation["id"]} if recommendation else None,
                 "available_task_ids": [task["id"] for task in cards if task["status"] == "todo"],
                 "blocked_task_ids": [task["id"] for task in cards if task["status"] == "blocked"],
-                "submitted_task_ids": [
-                    task["id"] for task in cards if task["execution"]["work_status"] == "review"
-                ],
+                "submitted_task_ids": submitted,
                 "review_queue_task_ids": review_queue[membership],
                 "reviewed_task_ids": sorted(reviewed[membership]),
                 "confirmed_task_ids": [task["id"] for task in cards if confirmation_current(task)],
@@ -427,6 +453,9 @@ def _world(
         for chapter in chapters
         if chapter["accessible"] and chapter["state"] in actionable
     ]
+    if restricted:
+        focus_chapters = []
+        roster = {member: roster[member]}
     active_work = Counter(task["phase"] for task in tasks if task["status"] == "in_progress")
     primary = max(focus_chapters, key=active_work.__getitem__, default=None)
     return {
@@ -571,6 +600,10 @@ def project_work_state(
     chapters = chapters_view(
         lobby, work_basis, draft, tasks, points, req_views, restricted=restricted
     )
+    if restricted:
+        chapters = [
+            chapter | {"active_membership_ids": []} for chapter in chapters if chapter["task_ids"]
+        ]
     return {
         "project_id": project,
         "scope": "assigned_reviews" if restricted else "team",

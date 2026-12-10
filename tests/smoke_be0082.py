@@ -224,7 +224,10 @@ def measure(directory):
             next_poll = time.monotonic() + period
             timings, page_sizes = [], []
             membership = snapshot(lead, path)["access"]["membership_id"]
+            phases = (0.10, 0.50, 0.90, 1.30, 1.65)
             for index in range(20):
+                write_at = next_poll - period + phases[index % len(phases)]
+                time.sleep(max(0, write_at - time.monotonic()))
                 expected_focus = None
                 if index < 10:
                     expected_focus = tasks[index % 2]["id"]
@@ -241,8 +244,8 @@ def measure(directory):
                     changed = require(resolve(lead, route(path, tasks[0]), blocker, version), 200)
                     blocker = None
                     version = changed["version"]
-                committed = time.monotonic()
-                time.sleep(max(0, next_poll - committed))
+                responded_at = time.monotonic()
+                time.sleep(max(0, next_poll - responded_at))
                 response = peer.get(path + "/events", params={"after": cursor})
                 event_page = require(response, 200)
                 assert event_page["events"] and not event_page["has_more"]
@@ -257,7 +260,7 @@ def measure(directory):
                         "blocked" if blocker else "in_progress"
                     )
                 cursor = current["cursor"]
-                timings.append(round((time.monotonic() - committed) * 1000, 2))
+                timings.append(round((time.monotonic() - responded_at) * 1000, 2))
                 page_sizes.append(len(response.content))
                 next_poll += period
             measured = {
@@ -267,6 +270,9 @@ def measure(directory):
                 "measurements": len(timings),
                 "median_ms": round(median(timings), 2),
                 "maximum_ms": max(timings),
+                "p95_nearest_rank_ms": sorted(timings)[18],
+                "write_phase_seconds": phases,
+                "errors": 0,
                 "within_5s": sum(n <= 5000 for n in timings),
                 "over_5s": sum(n > 5000 for n in timings),
                 "snapshot_bytes": len(initial.content),

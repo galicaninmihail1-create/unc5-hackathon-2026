@@ -80,11 +80,11 @@ def observe(server, consumer_version, log, *, expected=200):
     return line
 
 
-def start(db, port, ai_enabled, log):
+def start(db, port, ai_enabled, log, *, boot=BOOT):
     base = f"http://127.0.0.1:{port}"
     with log.open("a") as output:
         process = subprocess.Popen(
-            [sys.executable, "-c", BOOT, str(port)],
+            [sys.executable, "-c", boot, str(port)],
             env={
                 "PATH": os.defpath,
                 "DATABASE_PATH": str(db),

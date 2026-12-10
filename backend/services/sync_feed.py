@@ -70,7 +70,9 @@ def _positions(conn: Connection, project: str, channels: tuple[str, str]) -> lis
 
 
 def _feed_cursor(conn, project, scope, positions):
-    return encode_cursor(conn, "project-events", [1, project, *scope, *positions])
+    return encode_cursor(
+        conn, "project-events", [2 if scope[1] == "mentor" else 1, project, *scope, *positions]
+    )
 
 
 def feed(conn: Connection, project: str, actor: str, after: str | None, limit: int) -> dict:
@@ -84,9 +86,9 @@ def feed(conn: Connection, project: str, actor: str, after: str | None, limit: i
         )
     except (DomainError, ValueError):
         return _resync("cursor_invalid")
-    if version != 1 or source != project or member != scope[0]:
+    if version not in {1, 2} or source != project or member != scope[0]:
         return _resync("cursor_invalid")
-    if (member, role, epoch) != scope:
+    if (member, role, epoch) != scope or role == "mentor" and version != 2:
         return _resync("scope_changed")
     positions = [first, second]
     heads = _positions(conn, project, channels)

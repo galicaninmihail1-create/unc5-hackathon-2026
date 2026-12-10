@@ -149,9 +149,10 @@ def chapters_view(
             started = False
         if phase == "testing" and (cards or checks):
             mandatory = [item["state"] for item in requirements.values() if item["mandatory"]]
-            criteria["mandatory_requirements_current"] = all(
-                state == "confirmed" for state in mandatory
-            )
+            if mandatory:
+                criteria["mandatory_requirements_current"] = all(
+                    state == "confirmed" for state in mandatory
+                )
             stale |= "needs_review" in mandatory and bool(required) and confirmed == len(required)
         if phase == "defense" and (basis["defense_at"] or cards or checks):
             accessible |= bool(basis["plan_id"] and basis["defense_at"])

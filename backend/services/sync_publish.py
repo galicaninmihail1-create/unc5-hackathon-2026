@@ -15,7 +15,6 @@ COMMON = {
     "requirements_draft",
     "team_confirmed",
     "skills_changed",
-    "avatar_changed",
     "membership_approved",
     "membership_left",
     "membership_removed",
@@ -63,6 +62,15 @@ NOTIFICATION_KINDS = frozenset(
 )
 GROUPABLE = {"task_completed", "task_started", "milestone_confirmed", "blocker_resolved"}
 REVIEW_EVENTS = {
+    "assignment_changed",
+    "plan_task_started",
+    "plan_task_blocker_added",
+    "plan_task_blocker_resolved",
+    "plan_task_canceled",
+    "plan_task_deferred",
+    "plan_task_restored",
+    "task_available",
+    "review_context_changed",
     "plan_task_submit_for_review",
     "plan_task_request_changes",
     "plan_task_complete",
@@ -112,6 +120,10 @@ def personal(membership: str) -> str:
 
 
 def areas(kind: str) -> list[str]:
+    if kind == "review_context_changed":
+        return ["work", "world"]
+    if kind == "review_basis_changed":
+        return ["lobby", "work"]
     if kind == "notifications_changed":
         return ["notifications"]
     if kind == "work_focus_changed" or kind == "avatar_changed":
@@ -367,6 +379,8 @@ def _transitions(conn, project):
             changes.append(("milestone_needs_review", key, None, None, None, None))
     for key, (state, fresh) in current.get("tasks", {}).items():
         old_state, old_fresh = previous.get("tasks", {}).get(key, (None, False))
+        if old_state and (state != old_state or fresh != old_fresh):
+            changes.append(("review_context_changed", key, None, None, None, None))
         if state == "todo" and old_state == "blocked":
             changes.append(("task_available", key, None, None, None, None))
         if state == "done" and old_fresh and not fresh:
@@ -376,23 +390,23 @@ def _transitions(conn, project):
 
 def _contract_impact(conn, project, revision):
     row = conn.execute(
-        "SELECT resource_id,data FROM technical_revisions WHERE id=? AND project_id=?",
+        "SELECT resource_id,data,version FROM technical_revisions WHERE id=? AND project_id=?",
         (revision, project),
     ).fetchone()
     if not row:
         return set(), set(), []
-    resource, raw = row
+    resource, raw, version = row
     contract = json.loads(raw)
     tasks = set(contract["task_ids"])
     owners, scenarios = {contract["owner_id"]}, []
     components = set(contract["providers"] + contract["consumers"])
-    superseded = {
-        old
-        for (old,) in conn.execute(
-            "SELECT id FROM technical_revisions WHERE project_id=? AND resource_id=? AND id<>?",
-            (project, resource, revision),
-        )
-    }
+    previous = conn.execute(
+        """SELECT id FROM technical_revisions WHERE project_id=? AND resource_id=?
+           AND state='superseded' AND approved_at IS NOT NULL AND version<?
+           ORDER BY version DESC LIMIT 1""",
+        (project, resource, version),
+    ).fetchone()
+    replaced = previous[0] if previous else None
 
     for kind, identifier, data in conn.execute(
         """SELECT kind,resource_id,data FROM technical_revisions
@@ -402,7 +416,7 @@ def _contract_impact(conn, project, revision):
         item = json.loads(data)
         if kind == "component" and identifier in components:
             owners.add(item["owner_id"])
-        elif kind == "scenario" and superseded.intersection(item["contract_revisions"]):
+        elif kind == "scenario" and replaced in item["contract_revisions"]:
             tasks.update(item["task_ids"])
             owners.add(item["owner_id"])
             scenarios.append(identifier)
@@ -459,6 +473,10 @@ def _emit(conn, project, change, people, links, dependents):
 
     event_id, at = str(uuid4()), stamp()
     audience = set()
+    if kind == "review_context_changed":
+        if reviewer in people and people[reviewer][1] == "mentor":
+            publish(conn, project, personal(reviewer), kind, obj, None, None, event_id, at)
+        return
     if kind in LEAD_ONLY:
         audience.update(personal(ref) for ref in lead)
     elif kind == "notifications_changed":
@@ -466,13 +484,21 @@ def _emit(conn, project, change, people, links, dependents):
     else:
         audience.add("team")
         if kind in COMMON:
-            audience.add("mentor")
+            publish(conn, project, "mentor", "review_basis_changed", None, None, None, event_id, at)
+        if kind == "avatar_changed" and obj in people and people[obj][1] == "mentor":
+            audience.add(personal(obj))
         if reviewer in people and people[reviewer][1] == "mentor" and kind in REVIEW_EVENTS:
             audience.add(personal(reviewer))
     position = 0
     for channel in sorted(audience):
+        event_actor = (
+            None
+            if channel.startswith("member:")
+            and people.get(channel[7:], (None, None))[1] == "mentor"
+            else actor
+        )
         position = max(
-            position, publish(conn, project, channel, kind, obj, version, actor, event_id, at)
+            position, publish(conn, project, channel, kind, obj, version, event_actor, event_id, at)
         )
 
     alert = TASK_ALERTS.get(kind) or PROJECT_ALERTS.get(kind)

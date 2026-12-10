@@ -1,5 +1,7 @@
 # Byte-compiled / optimized / DLL files
 # Local SQLite project data (including sidecar files)
+*.sqlite
+*.sqlite-*
 *.sqlite3
 *.sqlite3-*
 __pycache__/
@@ -154,7 +156,10 @@ activemq-data/
 
 # Environments
 .env
+.env.*
+!.env.example
 .envrc
+.DS_Store
 .venv
 env/
 venv/
