@@ -81,8 +81,10 @@ CORS, AI-контекст, ошибки провайдера и запрет а�
 
 ## Документы проекта
 
-Действует [ТЗ 2.2](docs/SPECIFICATION.md), редакция от 10 декабря 2026 года.
-[ТЗ 2.1.1](docs/SPECIFICATION_2.1.1.md) сохранено для истории.
+Действует [ТЗ 2.3](docs/SPECIFICATION.md) и Feature Freeze.
+[ТЗ 2.2](docs/SPECIFICATION_2.2.md) и [ТЗ 2.1.1](docs/SPECIFICATION_2.1.1.md) сохранены для истории.
+[Правила поведения Hako](docs/AI_BEHAVIOR.md) · [архитектура ядра](docs/HAKO_CORE_ARCHITECTURE.md) ·
+[план BE-009](docs/BE-009_IMPLEMENTATION_PLAN.md) · [состояние backend](docs/BACKEND_STATE.md).
 [Итог BE-006B](docs/BE-006B_REPORT.md) и
 [изменения для frontend и AI](docs/API_CONTRACT_BE-006B_DIFF.md).
 
