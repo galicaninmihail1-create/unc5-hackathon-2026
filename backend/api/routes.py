@@ -47,6 +47,7 @@ from backend.api.results import router as results_router
 from backend.api.technical import router as technical_router
 from backend.api.verification import milestones as milestone_router
 from backend.api.verification import router as verification_router
+from backend.api.work import router as work_router
 from backend.services.coach import CoachService
 from backend.services.errors import DomainError
 from backend.services.projects import ProjectService
@@ -301,3 +302,4 @@ router.include_router(planning_router)
 router.include_router(verification_router)
 router.include_router(milestone_router)
 router.include_router(technical_router)
+router.include_router(work_router)

@@ -106,7 +106,14 @@ def _composition_conditions(event: EventDetails, roster: list[dict]) -> list[str
     return conditions
 
 
-def _snapshot(conn: Connection, project: dict, role: str, settings: Settings) -> dict:
+def _snapshot(
+    conn: Connection,
+    project: dict,
+    role: str,
+    settings: Settings,
+    *,
+    include_launch_ai: bool = True,
+) -> dict:
     project_id = project["id"]
     event = _event(project)
     roster = [
@@ -154,7 +161,8 @@ def _snapshot(conn: Connection, project: dict, role: str, settings: Settings) ->
         conditions.append("requirements_approval_required")
     ready_for_roles = status == "confirmed" and case_state["has_approved_requirements"]
     launch = launch_status(conn, project_id)
-    launch["ai_operations"] = launch_ai_state(conn, project_id, settings)
+    if include_launch_ai:
+        launch["ai_operations"] = launch_ai_state(conn, project_id, settings)
     conditions.extend(launch["missing_conditions"])
     return {
         "project": project,

@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from collections import defaultdict
 from sqlite3 import Connection
 from uuid import uuid4
 
@@ -156,6 +157,46 @@ def check_proof(conn: Connection, tasks: dict, requirement: str | None, proof: d
         raise DomainError("invalid_evidence", "Укажите доказательства этой задачи и критерия.", 422)
 
 
+def latest_decisions(conn: Connection, project: str) -> dict:
+    latest = {}
+    for record in matches(conn, project):
+        latest.setdefault(record["requirement_id"], record)
+    return latest
+
+
+def requirement_states(
+    conn: Connection, reqs: dict, tasks: dict, latest: dict, selected: list[str] | None = None
+) -> dict:
+    linked = defaultdict(list)
+    for task in tasks.values():
+        for requirement in task["requirement_ids"]:
+            linked[requirement].append(task)
+    items = {}
+    for requirement in reqs if selected is None else selected:
+        item, related = reqs[requirement], linked[requirement]
+        record = latest.get(requirement)
+        if record and decision_current(conn, record, item, tasks):
+            state = json.loads(record["input"])["decision"]
+        elif record or any(
+            task["execution"]["work_status"] in {"done", "review"} for task in related
+        ):
+            state = "needs_review"
+        elif any(task["execution"]["work_status"] == "in_progress" for task in related):
+            state = "in_progress"
+        else:
+            state = "planned" if related else "unplanned"
+        items[requirement] = {
+            "requirement_id": requirement,
+            "description": item["description"],
+            "mandatory": item["mandatory"],
+            "state": state,
+            "version": record["version"] if record else 0,
+            "task_ids": [task["id"] for task in related],
+            "decision_id": record["id"] if record else None,
+        }
+    return items
+
+
 class VerificationService:
     def __init__(self, database: Database) -> None:
         self.database = database
@@ -165,38 +206,17 @@ class VerificationService:
             conn = repo.connection
             self._require_role(conn, project, actor)
             revision, reqs, tasks = verification_context(conn, project)
-            latest = {}
-            for record in matches(conn, project):
-                latest.setdefault(record["requirement_id"], record)
-            items = []
-            for requirement, item in list(reqs.items())[offset : offset + limit]:
-                related = [
-                    task for task in tasks.values() if requirement in task["requirement_ids"]
-                ]
-                record = latest.get(requirement)
-                if record and decision_current(conn, record, item, tasks):
-                    state = json.loads(record["input"])["decision"]
-                elif record or any(
-                    task["execution"]["work_status"] in {"done", "review"} for task in related
-                ):
-                    state = "needs_review"
-                elif any(task["execution"]["work_status"] == "in_progress" for task in related):
-                    state = "in_progress"
-                else:
-                    state = "planned" if related else "unplanned"
-                items.append(
-                    {
-                        "requirement_id": requirement,
-                        "revision_id": revision,
-                        "description": item["description"],
-                        "mandatory": item["mandatory"],
-                        "state": state,
-                        "version": record["version"] if record else 0,
-                        "task_ids": [task["id"] for task in related],
-                        "decision_id": record["id"] if record else None,
-                    }
-                )
-            return {"revision_id": revision, "items": items}
+            items = requirement_states(
+                conn,
+                reqs,
+                tasks,
+                latest_decisions(conn, project),
+                list(reqs)[offset : offset + limit],
+            )
+            return {
+                "revision_id": revision,
+                "items": [item | {"revision_id": revision} for item in items.values()],
+            }
 
     def history(self, project: str, actor: str, requirement: str, limit: int, offset: int) -> list:
         with self.database.transaction() as repo:

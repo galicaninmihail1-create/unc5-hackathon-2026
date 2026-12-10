@@ -342,12 +342,12 @@ def _visible_history(history: list[dict], *, restricted: bool) -> list[dict]:
 def _working_milestones(
     conn: Connection, project: str, plan_id: str, tasks: list[dict]
 ) -> list[dict]:
-    from backend.services.milestone_verification import latest_requirements, point_state
-    from backend.services.verification import requirements_for_verification
+    from backend.services.milestone_verification import point_state
+    from backend.services.verification import latest_decisions, requirements_for_verification
 
     _, reqs = requirements_for_verification(conn, project)
     by_id = {task["id"]: task for task in tasks}
-    latest = latest_requirements(conn, project)
+    latest = latest_decisions(conn, project)
     points = []
     for id_, local_id, raw in conn.execute(
         "SELECT id,local_id,data FROM plan_milestones WHERE plan_id=? ORDER BY rowid",
@@ -590,12 +590,7 @@ class PlanningService:
             conn = repo.connection
             member, role = _acting_member(conn, project, actor)
             task = _require_working_task(conn, project, task_id)
-            actions = availability_actions(task, member, role)
-            current = task["current_result"]
-            if task["priority"] == "critical" and current and actions["complete"]["allowed"]:
-                state = lookup_state(conn, project, current["id"], self.settings, time())
-                if state["state"] not in {"completed", "unavailable", "invalid"}:
-                    actions["complete"] = {"allowed": False, "code": "critical_review_required"}
+            actions = working_actions(conn, project, task, member, role, self.settings)
             return _public_task(
                 task, role == "mentor" and task["reviewer_membership_id"] != member
             ) | {"actions": actions}
@@ -948,6 +943,18 @@ class PlanningService:
                     (project, key, task["plan_id"], task_id, actor, payload, encode(result)),
                 )
             return result
+
+
+def working_actions(
+    conn: Connection, project: str, task: dict, member: str, role: str, settings: Settings
+) -> dict:
+    actions = availability_actions(task, member, role)
+    current = task["current_result"]
+    if task["priority"] == "critical" and current and actions["complete"]["allowed"]:
+        state = lookup_state(conn, project, current["id"], settings, time(), task=task)
+        if state["state"] not in {"completed", "unavailable", "invalid"}:
+            actions["complete"] = {"allowed": False, "code": "critical_review_required"}
+    return actions
 
 
 def _require_working_task(conn: Connection, project: str, task_id: str) -> dict:
