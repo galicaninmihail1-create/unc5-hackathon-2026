@@ -388,21 +388,21 @@ Unicode-нормализации. При извлечении CRLF и CR зам�
 анализа. Ручной POST используют для повтора или для кейса, созданного до
 BE-005. Он возвращает существующее активное задание с тем же контекстом.
 Для явного повторного анализа уже обработанного контекста передайте
-`force: true` и новый ключ. При выключенном ИИ намерение сохраняется со
-статусом `failed` и кодом `ai_disabled`; ручной сценарий доступен.
-Полная очередь даёт ручному POST `429 ai_queue_full`. Автоматическое
-намерение сохраняется с этим же кодом в состоянии `failed`.
+`force: true` и новый ключ. Если запрос уже записан и Hako недоступен,
+`Job` возвращает `state: failed` и `error_code: ai_unavailable`. Если запрос
+нельзя принять, POST возвращает HTTP 503 с тем же публичным кодом.
+Ручной сценарий остаётся доступен.
 
 `Job` содержит `id`, `project_id`, `actor_id`, `case_version_id`,
-`operation`, `state`, `attempts`, `max_attempts`, `input` (версии кейса,
-черновика, утверждения, полномочий, инструкций, схемы и настройка модели),
-`created_at`, `started_at`, `finished_at`, `next_attempt_at`, `error_code`,
-`proposal_id`. Время возвращается в ISO 8601 UTC. Состояния: `queued`,
-`running`, `succeeded`, `failed`, `canceled`, `stale`. Протухший контекст,
-смена прав или исходных данных лишают незавершённое задание возможности
+`operation`, `state`, `error_code`, `proposal_id`, `created_at`,
+`started_at`, `finished_at` и `basis` с идентификаторами и версиями
+связанных проектных данных. Время возвращается в ISO 8601 UTC.
+Состояния: `queued`, `running`, `succeeded`, `failed`, `canceled`, `stale`.
+При смене прав или исходных данных незавершённое задание теряет возможность
 сохранить результат. Завершившийся позже ответ отменённого задания
 игнорируется. Для обработки подходит polling GET. У списков `limit=30`
 по умолчанию, максимум 50, `offset=0`.
+[Изменения для клиента и примеры](API_CONTRACT_BE-009.1B.1_DIFF.md).
 
 Лобби выдаёт `case_analysis_status`, `case_analysis_job_id` и
 `has_case_proposals`. Кроме состояний очереди, статус может принимать
@@ -413,10 +413,11 @@ BE-005. Он возвращает существующее активное за
 `validation_status` (`valid|invalid`), `review_status`
 (`pending|accepted|rejected`), `stale`, `result`, `notices`,
 `provenance`, `created_at`, `reviewer_id`, `reviewed_at`,
-`review_reason` и `applied_revision_id`. В `result` есть выделенные из
-кейса цель, аудитория, компетенции, риски, рекомендации и пункты
-для черновика требований. Невалидный ответ даёт `result: null` и коды в
-`notices`. Произвольный ответ и системные инструкции не выдаются.
+`review_reason` и идентификаторы применённых редакций. В `result` есть
+выделенные из кейса цель, аудитория, компетенции, риски, рекомендации
+и пункты для черновика требований. Невалидный ответ даёт `result: null`.
+`notices` содержит разрешённые проектные предупреждения. `provenance`
+указывает `source: hako` и доступную привязку к проектным редакциям.
 
 При принятии передайте текущий `draft_version` как `expected_version`.
 Принимаются только свежие валидные предложения. Сервер повторно сверяет
@@ -1310,19 +1311,16 @@ CSRF и формата возвращает `503 legacy_coach_disabled` без �
 |---|---|
 | 404 | `not_found` (нет сущности или она принадлежит другому проекту), `http_error` (нет маршрута) |
 | 409 | `version_conflict`, `daily_outside_plan`, `duplicate_story`, `story_in_use`, `task_in_sprint`, `task_already_planned`, `task_already_done`, `sprint_locked`, `invalid_transition`, `empty_sprint`, `active_sprint_exists`, `missing_story_map`, `data_conflict` |
-| 413 | `ai_context_too_large` |
 | 422 | `validation_error`, `duplicate_member`, `unknown_assignee`, `unknown_story`, `outside_sprint` |
-| 429 | `ai_rate_limited` |
 | 500 | `internal_error` |
-| 502 | `ai_invalid_response` |
-| 503 | `ai_not_configured`, `legacy_coach_disabled`, `ai_unavailable`, `database_unavailable` |
-| 504 | `ai_timeout` |
+| 503 | `legacy_coach_disabled`, `ai_unavailable`, `database_unavailable` |
 
-У плановых операций 413 не объявлен в OpenAPI. Слишком большой кейс защищён
-лимитами собственного маршрута, превышение контекста Hako отображается
-ошибкой задания. `POST /plan/generate` может вернуть 429, если очередь
-заполнена. Исчерпанный бюджет воркера фиксируется в состоянии задания.
-Текущая схема доступна на `GET /openapi.json`. [Снимок BE-007 Final](OPENAPI_BE-007_FINAL.json) · [Изменения от BE-006B](API_CONTRACT_BE-007_DIFF.md) · [Архив BE-006B](OPENAPI_BE-006B_FINAL.json).
+Слишком большой кейс защищён лимитами собственного маршрута, превышение
+допустимого контекста Hako отображается как `Job.error_code: ai_context_unavailable`.
+Если `POST /plan/generate` не может принять запрос, он возвращает
+`503 ai_unavailable`. Текущая схема доступна на `GET /openapi.json`.
+[Машинный контракт BE-009.1B.1](OPENAPI_BE-009.1B.1.json) ·
+[Исторический BE-008 Final](OPENAPI_BE-008_FINAL.json).
 
 
 ## Рабочее состояние проекта
@@ -1391,7 +1389,7 @@ GET /api/v1/projects/{project_id}/work-state?phase=testing&mine=true
   Недавние события
   передают только тип и время. Hako показывает реальные IDs и состояния
   ограниченной выборки задач очереди, включая `needs_review` для валидного
-  ожидающего решения и `unavailable` при отключённом сервисе. Чтение
+  ожидающего решения и `unavailable` при недоступности Hako. Чтение
   представления не запускает новые задания.
 - У ментора Kanban и сведения о работе относятся к назначенным ему ревью.
   `progress=null`, общие точки, Hako и события скрыты. Результат и доказательства
