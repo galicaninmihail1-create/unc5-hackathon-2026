@@ -62,3 +62,16 @@ env -i PATH=/usr/bin:/bin PYTHONPATH=. .venv/bin/python tests/smoke_be007.py --w
 Сохраняются NDJSON по этапам, OpenAPI работающего сервера и исходные
 SQLite. Отдельный локальный замер использует 100 задач, 99 зависимостей,
 один прогрев и 20 последовательных запросов на loopback.
+
+
+## HTTP-приёмка BE-008.2
+
+```bash
+env -i PATH=/usr/bin:/bin PYTHONPATH=. .venv/bin/python tests/smoke_be0082.py --out /tmp/hakai-be0082-acceptance
+```
+
+Укажите новую временную директорию. Прогон поднимает локальный Uvicorn,
+реальные loopback-компоненты и независимые cookie-сессии. В режиме с
+fake worker настоящий провайдер не вызывается. Сохраняются временные
+SQLite, логи, фактический OpenAPI и `measurement.json` по 20 изменениям.
+Замер включает интервал polling и применение снимка вторым клиентом.
