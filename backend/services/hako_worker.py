@@ -29,24 +29,30 @@ class Worker:
 
     async def run(self, job: str, token: str) -> None:
         try:
-            built = await asyncio.to_thread(self.jobs.context, job, token)
+            prepared = await asyncio.to_thread(self.jobs.context, job, token)
         except DomainError as exc:
             await asyncio.to_thread(self.jobs.complete, job, token, error=exc.code)
             return
-        if built is None:
+        if prepared is None:
             return
-        context, case = built
+        case = prepared.validation
         repair_code = None
         for repair in (False, True):
             reserved = await asyncio.to_thread(self.jobs.reserve, job, token, repair)
             if reserved is None:
                 return
+            if not await asyncio.to_thread(
+                self.jobs.authorize_dispatch, job, token, reserved, prepared, repair=repair
+            ):
+                return
             try:
                 async with asyncio.timeout(self.jobs.timeout):
-                    if operation := case.get("operation"):
-                        reply = await self.provider.analyze_launch(operation, context, repair_code)
+                    if prepared.operation == "case_analysis":
+                        reply = await self.provider.analyze_case(prepared.text, repair_code)
                     else:
-                        reply = await self.provider.analyze_case(context, repair_code)
+                        reply = await self.provider.analyze_launch(
+                            prepared.operation, prepared.text, repair_code
+                        )
             except TimeoutError:
                 await self._failure(job, token, reserved, "ai_timeout", repair)
                 return
@@ -59,9 +65,9 @@ class Worker:
                 return
             try:
                 result, notes = (
-                    validate_launch(reply, case)
-                    if operation
-                    else validate_analysis(reply, case, case["project_id"])
+                    validate_analysis(reply, case, prepared.project_id)
+                    if prepared.operation == "case_analysis"
+                    else validate_launch(reply, case)
                 )
             except InvalidAnalysis as error:
                 repair_code = str(error)
@@ -73,10 +79,13 @@ class Worker:
                         token,
                         error="ai_response_invalid",
                         notes=[repair_code],
+                        prepared=prepared,
                     )
             else:
                 await asyncio.to_thread(self.jobs.usage, reserved, reply, "received")
-                await asyncio.to_thread(self.jobs.complete, job, token, result=result, notes=notes)
+                await asyncio.to_thread(
+                    self.jobs.complete, job, token, result=result, notes=notes, prepared=prepared
+                )
                 return
 
     async def _failure(self, job: str, token: str, call: str, error: str, repair: bool) -> None:

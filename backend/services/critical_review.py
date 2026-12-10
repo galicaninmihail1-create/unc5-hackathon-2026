@@ -2,13 +2,14 @@
 
 import hashlib
 import json
-import re
 from sqlite3 import Connection
 from uuid import uuid4
 
 from backend.ai.case_analysis import MAX_CONTEXT
+from backend.ai.hako_context import restricted_text, select_fields
 from backend.api.verification_models import CriticalHumanReview
 from backend.config import Settings
+from backend.database.hako import authority_version
 from backend.database.membership import active_role
 from backend.database.store import encode
 from backend.services.errors import DomainError
@@ -22,14 +23,9 @@ from backend.services.task_results import (
     review_rows,
 )
 
-SECRET_LINE = re.compile(
-    r"(?i)(?:api[_ -]?key|token|password|passwd|secret|authorization|пароль|токен)"
-    r"\s*[:=]|bearer\s+|-----BEGIN .*PRIVATE KEY-----"
-)
-
 
 def safe_excerpt(value: str, limit: int) -> str:
-    if SECRET_LINE.search(value):
+    if restricted_text(value):
         return ""
     return value[:limit]
 
@@ -47,7 +43,6 @@ def review_material(conn: Connection, revision: str) -> list[dict]:
                 "id": row["id"],
                 "criterion_id": row["criterion_id"],
                 "kind": material["kind"],
-                "source": material["source"],
                 "text_excerpt": fragment or None,
                 "availability": "text_excerpt"
                 if fragment
@@ -98,7 +93,9 @@ def input_for(
         "result_id": result,
         "result_version": revision["version"],
         "criteria": [
-            item | {"text": safe_excerpt(item["text"], 2000)} for item in task["criteria"]
+            select_fields(item, ("id", "requirement_id", "goal"))
+            | {"text": safe_excerpt(item["text"], 2000)}
+            for item in task["criteria"]
         ],
         "requirements": requirements,
         "materials": materials,
@@ -126,6 +123,7 @@ def input_for(
         "context": hashlib.sha256(
             encode([task["result_context"], material_ids, payload_text]).encode()
         ).hexdigest(),
+        "authority_revision": authority_version(conn, project),
         "instruction_version": "critical-result-2.2.1",
         "schema_version": "critical-result-2.2.1",
     }

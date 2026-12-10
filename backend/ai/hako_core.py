@@ -1,4 +1,4 @@
-"""Offline composition for the Hako core. The live worker still uses its existing prompts."""
+"""Trusted composition for the six active Hako operations."""
 
 import json
 from dataclasses import dataclass, field
@@ -12,7 +12,7 @@ from backend.ai.hako_policies import PERSONA, PERSONA_VERSION, POLICIES, POLICY_
 from backend.ai.launch_analysis import INSTRUCTIONS, SCHEMAS
 from backend.database.hako import INSTRUCTION_VERSION, SCHEMA_VERSION
 
-COMPOSITION_VERSION = "hako-compose-1"
+COMPOSITION_VERSION = "hako-compose-2"
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,7 +76,21 @@ class ComposedPrompt:
     versions: PromptVersions
 
 
-def compose_prompt(operation: str, *, context: str, request: str | None = None) -> ComposedPrompt:
+def prompt_versions(operation: str) -> PromptVersions:
+    spec = OPERATIONS[operation]
+    return PromptVersions(
+        operation,
+        COMPOSITION_VERSION,
+        PERSONA_VERSION,
+        POLICY_VERSION,
+        spec.instruction_version,
+        spec.result_version,
+    )
+
+
+def compose_prompt(
+    operation: str, *, context: str, request: str | None = None, repair_code: str | None = None
+) -> ComposedPrompt:
     """Compose fixed instructions and a separate data message; callers must authorize context."""
     spec = OPERATIONS.get(operation)
     if spec is None:
@@ -88,28 +102,21 @@ def compose_prompt(operation: str, *, context: str, request: str | None = None) 
 
     policies = "\n".join(f"{name}\n{text}" for name, text in POLICIES)
     schema = json.dumps(spec.result_model.model_json_schema(), ensure_ascii=False, sort_keys=True)
+    operation_instructions = spec.instructions
+    data = {"untrusted_context": context, "untrusted_request": request}
+    if repair_code is not None:
+        operation_instructions += (
+            "\nИсправь предыдущую ошибку проверки, указанную в repair_reason. Верни весь JSON."
+        )
+        data["repair_reason"] = repair_code
     system = "\n\n".join(
         (
             PERSONA,
             "Обязательные политики\n" + policies,
-            "Инструкция операции\n" + spec.instructions,
+            "Инструкция операции\n" + operation_instructions,
             "Формат результата\nВерни один JSON-объект по схеме, без текста за его пределами.\n"
             + schema,
         )
     )
-    user = json.dumps(
-        {"untrusted_context": context, "untrusted_request": request},
-        ensure_ascii=False,
-    )
-    return ComposedPrompt(
-        system,
-        user,
-        PromptVersions(
-            operation,
-            COMPOSITION_VERSION,
-            PERSONA_VERSION,
-            POLICY_VERSION,
-            spec.instruction_version,
-            spec.result_version,
-        ),
-    )
+    user = json.dumps(data, ensure_ascii=False)
+    return ComposedPrompt(system, user, prompt_versions(operation))

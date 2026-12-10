@@ -94,12 +94,12 @@ def evidence_key(item: dict) -> tuple[str, str, str]:
     return item["category"], item["origin"], " ".join(item["description"].casefold().split())
 
 
-def make_context(project: str, versions: dict, case: dict) -> str:
+def make_context(project: str, case: dict) -> str:
     payload = json.dumps(
         {
             "project_id": project,
             "operation": "case_analysis",
-            "versions": versions,
+            "case_version_id": case["id"],
             "untrusted_case": {"text": case["text"], "unreadable_pages": case["unreadable_pages"]},
         },
         ensure_ascii=False,

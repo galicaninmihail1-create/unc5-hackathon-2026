@@ -589,7 +589,18 @@ def test_hako_plan_repair_context_draft_and_human_approval(settings):
         public_context = json.dumps(context)
         assert all(
             term not in public_context
-            for term in ("PRIVATE", "LEAD ONLY", "private_constraints", "planning_constraints")
+            for term in (
+                "PRIVATE",
+                "LEAD ONLY",
+                "private_constraints",
+                "planning_constraints",
+                "skill_revisions",
+                "authority_revision",
+                "instruction_version",
+                "prompt_versions",
+                "project_name",
+                "team_name",
+            )
         )
         proposal = plan_job["proposal_id"]
         suggestion = lead.get(path + f"/proposals/{proposal}").json()

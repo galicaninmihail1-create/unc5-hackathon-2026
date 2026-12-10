@@ -13,12 +13,14 @@ from backend.ai.case_analysis import (
     InvalidAnalysis,
     _unique_pairs,
 )
-from backend.api.launch_models import ConceptsProposal, RolesContent
+from backend.ai.hako_context import select_fields
+from backend.api.launch_models import Assignment, Concept, ConceptsProposal, Criterion, RolesContent
 from backend.api.lobby_models import EventDetails
 from backend.api.plan_models import PlanContent
 from backend.api.verification_models import HakoResultReview
 from backend.database.launch import participants, stages
 from backend.services.errors import DomainError
+from backend.services.hako_public import public_basis
 from backend.services.launch import (
     compare_concept,
     event_data,
@@ -101,36 +103,55 @@ def build_launch_context(
     context = {
         "project_id": project,
         "operation": operation,
-        "versions": versions,
+        "versions": public_basis(versions["case_version_id"], versions),
         "requirements": {
             id_: {k: item[k] for k in ("description", "category", "mandatory", "origin")}
             for id_, item in reqs.items()
         },
         "participants": people,
-        "event": event,
+        "event": select_fields(
+            event,
+            (
+                "expected_participants",
+                "starts_at",
+                "submission_deadline",
+                "defense_at",
+                "timezone",
+                "constraints",
+                "post_submission_preparation",
+            ),
+        ),
     }
     if operation in {"concept_generation", "role_refinement"} and pre:
-        context["preliminary_roles"] = pre["data"]["assignments"]
+        context["preliminary_roles"] = [
+            select_fields(item, Assignment.model_fields) for item in pre["data"]["assignments"]
+        ]
     if operation == "role_refinement" and selected:
-        context["selected_concept"] = next(
+        selected_option = next(
             option
             for option in selected["data"]["concepts"]
             if option["id"] == selected["data"]["selected_id"]
         )
+        context["selected_concept"] = select_fields(selected_option, Concept.model_fields)
     if operation == "plan_generation":
         context["earliest_work_at"] = as_of.isoformat()
         context["mentor_reviewer_ids"] = versions["mentor_reviewer_ids"]
+        data = passport["data"]
+        roles = data["working_roles"]
         context["passport"] = {
-            field: passport["data"][field]
-            for field in (
-                "project_name",
-                "concept",
-                "working_roles",
-                "goals",
-                "success_criteria",
-                "mandatory_deliverables",
-                "confirmed_roster",
-            )
+            "concept": select_fields(data["concept"], Concept.model_fields),
+            "working_roles": {
+                "assignments": [
+                    select_fields(item, Assignment.model_fields) for item in roles["assignments"]
+                ],
+                "gaps": roles["gaps"],
+            },
+            "goals": data["goals"],
+            "success_criteria": [
+                select_fields(item, Criterion.model_fields) for item in data["success_criteria"]
+            ],
+            "mandatory_deliverables": data["mandatory_deliverables"],
+            "confirmed_roster": data["confirmed_roster"],
         }
     payload = json.dumps({"untrusted_project": context}, ensure_ascii=False, separators=(",", ":"))
     if len(payload) + len(prompt(operation)) + 200 > MAX_CONTEXT:

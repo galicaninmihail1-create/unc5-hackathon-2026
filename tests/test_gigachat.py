@@ -8,6 +8,8 @@ import pytest
 
 from backend.ai.case_analysis import AnalysisReply
 from backend.ai.client import AIClientError, GigaChatClient
+from backend.ai.hako_core import OPERATIONS
+from backend.ai.hako_policies import PERSONA
 from backend.ai.provider import GigaChatProvider
 from backend.api.models import CoachAdvice
 from backend.config import Settings
@@ -23,6 +25,7 @@ from backend.services.errors import DomainError
         "concept_generation",
         "role_refinement",
         "plan_generation",
+        "result_review",
     ],
 )
 def test_all_hako_operations(operation):
@@ -36,7 +39,13 @@ def test_all_hako_operations(operation):
     else:
         result = asyncio.run(provider.analyze_launch(operation, context, None))
     assert json.loads(result.text) == {"answer": "Test"}
-    assert client.generate_reply.call_args.args[1] == context
+    system, user = client.generate_reply.call_args.args
+    assert system.startswith(PERSONA)
+    assert OPERATIONS[operation].instructions in system
+    assert "Обязательные политики" in system
+    assert "Формат результата" in system
+    assert json.loads(user)["untrusted_context"] == context
+    assert context not in system
 
 
 def test_startup_without_key(monkeypatch, tmp_path):

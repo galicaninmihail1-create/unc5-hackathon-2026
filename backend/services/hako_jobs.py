@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from itertools import islice
 from sqlite3 import Connection, Row
@@ -12,6 +13,8 @@ from time import time
 from uuid import uuid4
 
 from backend.ai.case_analysis import AnalysisReply, make_context
+from backend.ai.hako_context import check_material
+from backend.ai.hako_core import prompt_versions
 from backend.ai.launch_analysis import build_launch_context
 from backend.config import Settings
 from backend.database.hako import context_versions
@@ -64,6 +67,23 @@ def _operation_input(conn: Connection, project: str, operation: str) -> dict | N
     return versions
 
 
+def _versioned_input(versions: dict, operation: str, settings: Settings) -> dict:
+    return versions | {
+        "model": settings.hako_model,
+        "prompt_versions": asdict(prompt_versions(operation)),
+    }
+
+
+@dataclass(frozen=True, slots=True)
+class PreparedContext:
+    project_id: str
+    actor_id: str
+    operation: str
+    as_of: datetime
+    text: str = field(repr=False)
+    validation: dict = field(repr=False)
+
+
 def fresh(conn: Connection, job: Row, settings: Settings, *, task: dict | None = None) -> bool:
     payload = json.loads(job["input"])
     if job["operation"] == "result_review":
@@ -73,7 +93,7 @@ def fresh(conn: Connection, job: Row, settings: Settings, *, task: dict | None =
         current = _operation_input(conn, job["project_id"], job["operation"])
     return (
         current is not None
-        and current | {"model": settings.hako_model} == json.loads(job["input"])
+        and _versioned_input(current, job["operation"], settings) == payload
         and active_role(conn, job["project_id"], job["actor_id"]) == "teamlead"
     )
 
@@ -145,7 +165,7 @@ def lobby_analysis(conn: Connection, project: str, case_id: str | None, settings
     else:
         status = "not_requested" if settings.case_ai_available() else "unavailable"
     versions = context_versions(conn, project)
-    payload = encode(versions | {"model": settings.hako_model}) if versions else None
+    payload = encode(_versioned_input(versions, "case_analysis", settings)) if versions else None
     proposal = conn.execute(
         """SELECT 1 FROM ai_proposals p JOIN ai_jobs j ON j.id=p.job_id
            JOIN project_memberships m ON m.project_id=j.project_id AND m.user_id=j.actor_id
@@ -246,7 +266,7 @@ class JobService:
             raise DomainError("stale_case_version", "Выберите текущую редакцию кейса.")
         if operation == "case_analysis" and versions["extraction_status"] != "ready":
             raise DomainError("case_text_unavailable", "Добавьте читаемый текст кейса.")
-        payload = encode(versions | {"model": self.settings.hako_model})
+        payload = encode(_versioned_input(versions, operation, self.settings))
         fingerprint = hashlib.sha256(payload.encode()).hexdigest()
         now = self.clock()
         conn.execute(
@@ -438,7 +458,8 @@ class JobService:
             (now,),
         ).fetchall():
             attempted = conn.execute(
-                "SELECT 1 FROM ai_usage WHERE job_id=? AND attempt_token=? LIMIT 1",
+                "SELECT 1 FROM ai_usage WHERE job_id=? AND attempt_token=? "
+                "AND outcome IS NOT 'not_sent' LIMIT 1",
                 (j["id"], j["attempt_token"]),
             ).fetchone()
             if not fresh(conn, j, self.settings):
@@ -509,34 +530,88 @@ class JobService:
             return None
         return row
 
-    def context(self, job: str, token: str) -> tuple[str, dict] | None:
+    def _project_context(self, conn: Connection, row: Row, as_of: datetime) -> tuple[str, dict]:
+        project, actor, operation = row["project_id"], row["actor_id"], row["operation"]
+        versions = json.loads(row["input"])
+        if operation == "result_review":
+            built = input_for(conn, project, versions["result_id"], actor)
+            if built:
+                return prompt_context(built[1])
+        elif operation != "case_analysis":
+            return build_launch_context(conn, project, operation, versions, as_of)
+        else:
+            source = _current_case(conn, project, row["case_version_id"])
+            if source:
+                case = _case(source, details=True)
+                return make_context(project, case), case
+        raise DomainError("context_changed", "Основания анализа изменились.")
+
+    def context(self, job: str, token: str) -> PreparedContext | None:
         with self.database.transaction() as repo:
             conn = repo.connection
             conn.row_factory = Row
             row = self._get(conn, job)
-            if not row or row["attempt_token"] != token:
+            if (
+                row is None
+                or row["state"] != "running"
+                or row["attempt_token"] != token
+                or row["lease_until"] <= self.clock()
+            ):
                 return None
-            if row["operation"] == "result_review":
-                payload = json.loads(row["input"])
-                built = input_for(conn, row["project_id"], payload["result_id"], row["actor_id"])
-                if not built:
-                    raise DomainError("context_changed", "Основания проверки изменились.")
-                return prompt_context(built[1])
-            if row["operation"] != "case_analysis":
-                if not fresh(conn, row, self.settings):
-                    raise DomainError("context_changed", "Данные запуска изменились.")
-                return build_launch_context(
-                    conn,
-                    row["project_id"],
-                    row["operation"],
-                    json.loads(row["input"]),
-                    self.planning_clock(),
+            if not fresh(conn, row, self.settings):
+                raise DomainError("context_changed", "Основания анализа изменились.")
+            as_of = self.planning_clock()
+            text, validation = self._project_context(conn, row, as_of)
+            check_material(json.loads(text))
+            return PreparedContext(
+                row["project_id"], row["actor_id"], row["operation"], as_of, text, validation
+            )
+
+    def _matches_projection(self, conn: Connection, row: Row, prepared: PreparedContext) -> bool:
+        if (row["project_id"], row["actor_id"], row["operation"]) != (
+            prepared.project_id,
+            prepared.actor_id,
+            prepared.operation,
+        ):
+            return False
+        try:
+            projected, _ = self._project_context(conn, row, prepared.as_of)
+        except DomainError:
+            return False
+        return projected == prepared.text
+
+    def authorize_dispatch(
+        self, job: str, token: str, call: str, prepared: PreparedContext, *, repair: bool
+    ) -> bool:
+        """Consume a reservation's single local send authorization in a short transaction."""
+        with self.database.transaction(write=True) as repo:
+            conn = repo.connection
+            conn.row_factory = Row
+            purpose = "repair" if repair else "generate"
+            eligible = conn.execute(
+                """SELECT 1 FROM ai_usage WHERE id=? AND job_id=? AND attempt_token=?
+                   AND purpose=? AND outcome IS NULL AND completed_at IS NULL""",
+                (call, job, token, purpose),
+            ).fetchone()
+            if eligible is None:
+                return False
+            now = self.clock()
+            row = self._live(conn, job, token, now)
+            if row is not None and not self.settings.case_ai_available():
+                self._end(conn, job, "failed", "ai_disabled", now)
+                row = None
+            if row is not None and not self._matches_projection(conn, row, prepared):
+                self._end(conn, job, "stale", "context_changed", now)
+                row = None
+            now = self.clock()
+            if row is None or row["lease_until"] <= now:
+                conn.execute(
+                    "UPDATE ai_usage SET completed_at=?, outcome='not_sent' WHERE id=?",
+                    (now, call),
                 )
-            source = _current_case(conn, row["project_id"], row["case_version_id"])
-            if source is None:
-                return None
-            case = _case(source, details=True)
-            return make_context(row["project_id"], json.loads(row["input"]), case), case
+                return False
+            conn.execute("UPDATE ai_usage SET outcome='dispatch_authorized' WHERE id=?", (call,))
+            return True
 
     def reserve(self, job: str, token: str, repair: bool) -> str | None:
         with self.database.transaction(write=True) as repo:
@@ -549,7 +624,13 @@ class JobService:
             if not self.settings.case_ai_available():
                 self._end(conn, job, "failed", "ai_disabled", now)
                 return None
+            purpose = "repair" if repair else "generate"
             if repair and row["repair_used"]:
+                return None
+            if conn.execute(
+                "SELECT 1 FROM ai_usage WHERE job_id=? AND attempt_token=? AND purpose=?",
+                (job, token, purpose),
+            ).fetchone():
                 return None
             used = conn.execute(
                 "SELECT count(*) FROM ai_usage WHERE reserved_at>=?",
@@ -564,7 +645,7 @@ class JobService:
             conn.execute(
                 """INSERT INTO ai_usage (id, job_id, attempt_token, purpose, reserved_at)
                    VALUES (?, ?, ?, ?, ?)""",
-                (call_id, job, token, "repair" if repair else "generate", now),
+                (call_id, job, token, purpose, now),
             )
             if repair:
                 conn.execute("UPDATE ai_jobs SET repair_used=1 WHERE id=?", (job,))
@@ -611,6 +692,7 @@ class JobService:
         result: dict | None = None,
         notes: list[str] | None = None,
         retry: bool = False,
+        prepared: PreparedContext | None = None,
     ) -> bool:
         with self.database.transaction(write=True) as repo:
             conn = repo.connection
@@ -618,6 +700,11 @@ class JobService:
             now = self.clock()
             row = self._live(conn, job, token, now)
             if row is None:
+                return False
+            if prepared is not None and not self._matches_projection(conn, row, prepared):
+                self._end(conn, job, "stale", "context_changed", now)
+                return False
+            if row["lease_until"] <= self.clock():
                 return False
             if retry and error in RETRYABLE and row["attempts"] < row["max_attempts"]:
                 self._retry(conn, row, error, now)

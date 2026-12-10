@@ -1,6 +1,7 @@
 """GigaChat adapter used by the persistent Hako worker."""
 
-from backend.ai.case_analysis import MAX_CONTEXT, MAX_RESPONSE, SYSTEM, AnalysisReply
+from backend.ai.case_analysis import MAX_CONTEXT, MAX_RESPONSE, AnalysisReply
+from backend.ai.hako_core import compose_prompt
 from backend.config import Settings
 from backend.services.errors import DomainError
 
@@ -13,10 +14,8 @@ class GigaChatProvider:
         self.client = client
 
     async def analyze_case(self, context: str, repair_code: str | None) -> AnalysisReply:
-        system = SYSTEM
-        if repair_code:
-            system += f" Исправь предыдущую ошибку проверки {repair_code}; верни весь JSON."
-        return await self._structured_reply(system, context)
+        prompt = compose_prompt("case_analysis", context=context, repair_code=repair_code)
+        return await self._structured_reply(prompt.system, prompt.user)
 
     async def analyze_launch(
         self,
@@ -24,9 +23,8 @@ class GigaChatProvider:
         context: str,
         repair_code: str | None,
     ) -> AnalysisReply:
-        from backend.ai.launch_analysis import prompt
-
-        return await self._structured_reply(prompt(operation, repair_code), context)
+        prompt = compose_prompt(operation, context=context, repair_code=repair_code)
+        return await self._structured_reply(prompt.system, prompt.user)
 
     async def _structured_reply(self, system: str, context: str) -> AnalysisReply:
         from backend.ai.client import AIClientError, GigaChatClient

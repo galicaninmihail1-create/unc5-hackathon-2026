@@ -64,7 +64,7 @@ def test_composition_order_versions_and_original_contract(operation):
     assert json.loads(output.split("\n", 2)[2]) == model.model_json_schema()
     assert prompt.versions == PromptVersions(
         operation,
-        "hako-compose-1",
+        "hako-compose-2",
         "hako-persona-1",
         "hako-policy-1",
         instruction_version,

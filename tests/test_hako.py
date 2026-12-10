@@ -453,7 +453,8 @@ def test_stale_proposal_preserves_manual_work_and_context_does_not_leak(settings
         assert warning in context["untrusted_case"]["text"]
         assert "PRIVATE-REASON" not in json.dumps(context)
         assert "Handwritten requirement" not in json.dumps(context)
-        assert set(context) == {"project_id", "operation", "versions", "untrusted_case"}
+        assert set(context) == {"project_id", "operation", "case_version_id", "untrusted_case"}
+        assert context["case_version_id"] == case["id"]
         stored = c.get(path + "/requirements").json()
         assert (
             stored["approved"] is None and stored["draft"]["items"][0]["origin"] == "team_decision"
