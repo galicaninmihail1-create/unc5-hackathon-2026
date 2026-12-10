@@ -138,6 +138,7 @@ class MilestoneWrite(LobbyModel):
     requirement_decisions: Annotated[
         dict[UUID, RequirementDecisionWrite], Field(max_length=100)
     ] = Field(default_factory=dict)
+    integration_run_ids: Annotated[list[UUID], Field(max_length=50)] = Field(default_factory=list)
     limitations: TextList = Field(default_factory=list)
 
 

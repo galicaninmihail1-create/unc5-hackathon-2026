@@ -44,6 +44,7 @@ from backend.api.models import (
 )
 from backend.api.planning import router as planning_router
 from backend.api.results import router as results_router
+from backend.api.technical import router as technical_router
 from backend.api.verification import milestones as milestone_router
 from backend.api.verification import router as verification_router
 from backend.services.coach import CoachService
@@ -299,3 +300,4 @@ router.include_router(planning_router)
 
 router.include_router(verification_router)
 router.include_router(milestone_router)
+router.include_router(technical_router)

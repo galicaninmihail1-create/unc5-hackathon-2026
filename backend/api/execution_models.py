@@ -51,7 +51,14 @@ class TaskBlocker(LobbyModel):
     id: UUID
     task_id: UUID
     kind: Literal[
-        "technical", "coordination", "external", "other", "dependency", "assignment", "plan_review"
+        "technical",
+        "coordination",
+        "external",
+        "other",
+        "dependency",
+        "assignment",
+        "plan_review",
+        "technical_context",
     ]
     source: Literal["manual", "server"]
     description: str

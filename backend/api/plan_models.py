@@ -41,6 +41,7 @@ class PlanTask(LobbyModel):
     phase: Phase
     stage: Title | None = None
     priority: Priority = "medium"
+    integration: bool = False
     required: Annotated[bool, Field(strict=True)] = True
     assignee_membership_id: UUID
     additional_assignee_membership_ids: Annotated[list[UUID], Field(max_length=49)] = Field(

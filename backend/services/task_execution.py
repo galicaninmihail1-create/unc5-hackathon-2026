@@ -25,6 +25,7 @@ from backend.services.task_results import (
     review_rows,
     summary,
 )
+from backend.services.technical_state import task_technical_basis
 
 WORKING = frozenset({"todo", "in_progress"})
 TRANSITIONS = {
@@ -120,6 +121,7 @@ def project_execution(
         manual[blocker["task_id"]].append(blocker)
 
     revisions = latest_revisions(conn, project)
+    technical_contracts, bindings = task_technical_basis(conn, project)
     people = conn.execute(
         """SELECT count(*) FROM project_memberships
            WHERE project_id=? AND state='active' AND role IN ('teamlead','member')""",
@@ -164,6 +166,17 @@ def project_execution(
             )
             for parent in sorted(unmet)
         ]
+        if (result := revisions.get(id_)) and not result["closed_at"]:
+            bound, current = bindings.get(result["id"], ({}, True))
+            required = technical_contracts.get(id_, set())
+            if not current or not required <= set(bound.get("contract_revisions", [])):
+                blockers.append(
+                    _server_blocker(
+                        id_,
+                        "technical_context",
+                        "Свяжите результат с действующим техническим контекстом.",
+                    )
+                )
         if task["needs_assignment"]:
             blockers.append(_server_blocker(id_, "assignment", MESSAGES["task_needs_assignment"]))
         if task["impact"]["status"] != "unaffected":

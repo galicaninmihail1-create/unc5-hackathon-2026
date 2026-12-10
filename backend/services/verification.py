@@ -22,6 +22,7 @@ from backend.services.task_results import (
     review_rows,
     rows,
 )
+from backend.services.technical_state import integration_runs
 
 
 def requirements_for_verification(conn: Connection, project: str) -> tuple[str | None, dict]:
@@ -77,10 +78,16 @@ def proof_is_current(task: dict | None, proof: dict) -> bool:
     )
 
 
-def decision_current(record: dict, item: dict | None, tasks: dict) -> bool:
+def decision_current(conn: Connection, record: dict, item: dict | None, tasks: dict) -> bool:
     if item is None:
         return False
     saved = json.loads(record["basis"])
+    for point, run_ids in saved.get("integration_runs", {}).items():
+        try:
+            if integration_runs(conn, record["project_id"], point, tasks) != run_ids:
+                return False
+        except DomainError:
+            return False
     return saved["requirement"] == requirement_fingerprint(item) and all(
         proof_is_current(tasks.get(proof["task_id"]), proof) for proof in saved["proofs"]
     )
@@ -167,7 +174,7 @@ class VerificationService:
                     task for task in tasks.values() if requirement in task["requirement_ids"]
                 ]
                 record = latest.get(requirement)
-                if record and decision_current(record, item, tasks):
+                if record and decision_current(conn, record, item, tasks):
                     state = json.loads(record["input"])["decision"]
                 elif record or any(
                     task["execution"]["work_status"] in {"done", "review"} for task in related
@@ -205,7 +212,7 @@ class VerificationService:
                     record,
                     index == 0
                     and offset == 0
-                    and decision_current(record, reqs.get(requirement), tasks),
+                    and decision_current(conn, record, reqs.get(requirement), tasks),
                 )
                 for index, record in enumerate(
                     requirement_history(conn, project, requirement, limit, offset)
@@ -265,7 +272,7 @@ def decide_requirement(
         return decision_view(
             record,
             record["id"] == existing[0]["id"]
-            and decision_current(record, reqs.get(requirement), tasks),
+            and decision_current(conn, record, reqs.get(requirement), tasks),
         )
     if str(body.revision_id) != revision:
         raise DomainError("requirement_revision_stale", "Укажите действующую редакцию.")
@@ -279,7 +286,25 @@ def decide_requirement(
         raise DomainError("requirement_proof_required", "Приложите доказательства.", 422)
     for proof in proofs:
         check_proof(conn, tasks, requirement, proof)
-    snapshot = {"requirement": requirement_fingerprint(reqs[requirement]), "proofs": proofs}
+    linked_points = {}
+    if body.decision == "confirmed":
+        for proof in proofs:
+            point = tasks[proof["task_id"]]["milestone_id"]
+            if (
+                point
+                and point not in linked_points
+                and conn.execute(
+                    """SELECT 1 FROM plan_milestones WHERE project_id=? AND id=?
+                   AND json_extract(data,'$.requires_integration_evidence')=1""",
+                    (project, point),
+                ).fetchone()
+            ):
+                linked_points[point] = integration_runs(conn, project, point, tasks)
+    snapshot = {
+        "requirement": requirement_fingerprint(reqs[requirement]),
+        "proofs": proofs,
+        "integration_runs": linked_points,
+    }
     id_, at = str(uuid4()), now()
     conn.execute(
         """INSERT INTO requirement_confirmations
