@@ -47,10 +47,24 @@ def project(client):
     return response.json()
 
 
+def drop_chat_schema(conn):
+    """Remove v15 objects to simulate an older on-disk database."""
+    for name in (
+        "chat_admit_new_member",
+        "chat_readmit_member",
+        "chat_task_insert",
+        "chat_task_update",
+    ):
+        conn.execute(f"DROP TRIGGER IF EXISTS {name}")
+    for name in ("chat_messages", "chat_threads", "chat_admissions"):
+        conn.execute(f"DROP TABLE IF EXISTS {name}")
+
+
 def drop_sync_schema(conn):
     """Remove v14 objects when a test deliberately simulates a pre-v14 schema."""
     from backend.database.sync import SYNC_SCHEMA
 
+    drop_chat_schema(conn)
     for (name,) in conn.execute(
         "SELECT name FROM sqlite_master WHERE type='trigger' AND name GLOB 'sync_*'"
     ).fetchall():

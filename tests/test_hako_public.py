@@ -200,8 +200,9 @@ def test_capacity_http_error_and_safe_openapi(settings):
         }
         assert "Retry-After" not in overloaded.headers
         schema = require(lead.get("/openapi.json"), 200)
-    artifact = Path(__file__).resolve().parents[1] / "docs" / "OPENAPI_BE-009.1B.1.json"
-    assert schema == json.loads(artifact.read_text())
+    docs = Path(__file__).resolve().parents[1] / "docs"
+    assert schema == json.loads((docs / "OPENAPI_BE-009.2B.json").read_text())
+    historical = json.loads((docs / "OPENAPI_BE-009.1B.1.json").read_text())
     models = schema["components"]["schemas"]
     for name in (
         "JobView",
@@ -211,6 +212,7 @@ def test_capacity_http_error_and_safe_openapi(settings):
         "PublicCriticalDecision",
     ):
         assert not models[name]["properties"].keys() & INTERNAL_FIELDS
+        assert models[name] == historical["components"]["schemas"][name]
     operation = schema["paths"]["/api/v1/projects/{project_id}/case/analysis"]["post"]
     assert "429" not in operation["responses"] and "503" in operation["responses"]
     assert not any(

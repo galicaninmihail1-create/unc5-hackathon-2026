@@ -1,0 +1,281 @@
+"""Project conversations, scoped history and atomic append."""
+
+import hashlib
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+from sqlite3 import Connection, Row
+from uuid import UUID, uuid4, uuid5
+
+from backend.ai.hako_conversation import (
+    AuthorKind,
+    Member,
+    Message,
+    MessageInput,
+    SourceRef,
+    Thread,
+    ThreadKind,
+    participant_message,
+)
+from backend.database.store import encode
+from backend.services import sync_feed, sync_publish
+from backend.services.errors import DomainError, not_found
+
+THREAD_NAMESPACE = UUID("cad74ec9-4cca-4dcf-aa60-da31adb28719")
+RATE_WINDOW = 60
+RATE_LIMIT = 20
+
+# Same project and current approved working plan. Chat is restricted to team roles.
+APPROVED_TASK = """FROM plan_tasks pt JOIN plan_versions pv
+    ON pv.id=pt.plan_id AND pv.project_id=pt.project_id
+    WHERE pv.state='approved'"""
+
+
+@dataclass(frozen=True, slots=True)
+class ChatAccess:
+    thread_id: str
+    thread: Thread
+    member: Member
+    role: str
+    epoch: int
+    floor: int
+
+
+def _thread_id(thread: Thread) -> str:
+    return str(uuid5(THREAD_NAMESPACE, f"{thread.project_id}/{thread.kind}/{thread.subject_id}"))
+
+
+def _spaces(conn: Connection, project: str, actor: str) -> tuple[ChatAccess, ChatAccess]:
+    membership, role, epoch = sync_feed.scope_for(conn, project, actor)
+    admission = conn.execute(
+        "SELECT team_floor,private_floor FROM chat_admissions WHERE membership_id=?",
+        (membership,),
+    ).fetchone()
+    if role not in {"member", "teamlead"} or admission is None:
+        raise DomainError("forbidden", "Чаты доступны действующим участникам команды.", 403)
+    member = Member(UUID(project), UUID(membership))
+    team = Thread(member.project_id, ThreadKind.TEAM)
+    private = Thread.private(member.project_id, member.membership_id)
+    return (
+        ChatAccess(_thread_id(team), team, member, role, epoch, admission[0]),
+        ChatAccess(_thread_id(private), private, member, role, epoch, admission[1]),
+    )
+
+
+def list_spaces(conn: Connection, project: str, actor: str) -> list[dict]:
+    return [
+        {"id": access.thread_id, "project_id": project, "kind": access.thread.kind}
+        for access in _spaces(conn, project, actor)
+    ]
+
+
+def _access(conn: Connection, project: str, actor: str, thread_id: str) -> ChatAccess:
+    for access in _spaces(conn, project, actor):
+        if access.thread_id == thread_id:
+            return access
+    raise not_found("Чат")
+
+
+def _task(conn: Connection, access: ChatAccess, task_id: UUID | None) -> SourceRef | None:
+    if task_id is None:
+        return None
+    if access.thread.kind is not ThreadKind.PRIVATE:
+        raise DomainError("chat_task_requires_private", "Выберите личный чат.", 422)
+    project = str(access.thread.project_id)
+    row = conn.execute(
+        f"SELECT pv.version {APPROVED_TASK} AND pt.project_id=? AND pt.task_id=?",
+        (project, str(task_id)),
+    ).fetchone()
+    if row is None:
+        raise not_found("Задача рабочего плана")
+    return SourceRef(access.thread.project_id, task_id, row[0])
+
+
+def _scope_tag(conn: Connection, access: ChatAccess, task_id: UUID | None) -> str:
+    # The digest of a signed scope is opaque and unforgeable without sync_secret.
+    scope = [
+        str(access.thread.project_id),
+        access.thread_id,
+        str(access.member.membership_id),
+        access.role,
+        access.epoch,
+        access.floor,
+        str(task_id) if task_id else None,
+    ]
+    signed = sync_feed.encode_cursor(conn, "chat-history-scope", scope)
+    return hashlib.sha256(signed.encode()).hexdigest()
+
+
+# Resolve historical links against today's working plan and the reader's history floor.
+MESSAGE_SELECT = f"""SELECT m.*,
+    CASE WHEN EXISTS (SELECT 1 {APPROVED_TASK}
+        AND pt.project_id=m.project_id AND pt.task_id=m.task_id) THEN m.task_id END AS visible_task,
+    (SELECT p.sequence FROM chat_messages p
+     WHERE p.thread_id=m.thread_id AND p.id=m.reply_to) AS parent_sequence
+    FROM chat_messages m"""
+
+
+def _public(row: Row, floor: int) -> dict:
+    return {
+        "id": row["id"],
+        "thread_id": row["thread_id"],
+        "author_id": row["author_id"],
+        "author_kind": row["author_kind"],
+        "created_at": row["created_at"],
+        "body": row["body"],
+        "task_id": row["visible_task"],
+        "reply_to": row["reply_to"] if (row["parent_sequence"] or 0) > floor else None,
+    }
+
+
+def history(
+    conn: Connection,
+    project: str,
+    actor: str,
+    thread_id: str,
+    task_id: UUID | None,
+    cursor: str | None,
+    limit: int,
+) -> dict:
+    conn.row_factory = Row
+    access = _access(conn, project, actor, thread_id)
+    _task(conn, access, task_id)
+    task_filter = "" if task_id is None else " AND m.task_id=?"
+    params = (thread_id, access.floor, *((str(task_id),) if task_id else ()))
+    scope = _scope_tag(conn, access, task_id)
+    if cursor:
+        data = sync_feed.decode_cursor(conn, "chat-history", cursor)
+        if len(data) != 2 or data[0] != scope or not isinstance(data[1], str):
+            raise DomainError("cursor_invalid", "Откройте историю чата заново.", 409)
+        boundary = conn.execute(
+            "SELECT m.sequence FROM chat_messages m "
+            "WHERE m.thread_id=? AND m.sequence>?" + task_filter + " AND m.history_key=?",
+            (*params, data[1]),
+        ).fetchone()
+        if boundary is None:
+            raise DomainError("cursor_invalid", "Откройте историю чата заново.", 409)
+        task_filter += " AND m.sequence<?"
+        params = (*params, boundary[0])
+    rows = conn.execute(
+        MESSAGE_SELECT
+        + " WHERE m.thread_id=? AND m.sequence>?"
+        + task_filter
+        + " ORDER BY m.sequence DESC LIMIT ?",
+        (*params, limit + 1),
+    ).fetchall()
+    page = rows[:limit]
+    return {
+        "messages": [_public(row, access.floor) for row in page],
+        "next_cursor": sync_feed.encode_cursor(
+            conn, "chat-history", [scope, page[-1]["history_key"]]
+        )
+        if len(rows) > limit
+        else None,
+    }
+
+
+def _parent(conn: Connection, access: ChatAccess, reply_to: UUID | None) -> Message | None:
+    if reply_to is None:
+        return None
+    row = conn.execute(
+        "SELECT * FROM chat_messages WHERE thread_id=? AND sequence>? AND id=?",
+        (access.thread_id, access.floor, str(reply_to)),
+    ).fetchone()
+    if row is None:
+        raise not_found("Сообщение")
+    return Message(
+        UUID(row["id"]),
+        access.thread,
+        row["sequence"],
+        datetime.fromisoformat(row["created_at"]),
+        row["body"],
+        AuthorKind(row["author_kind"]),
+        UUID(row["author_id"]) if row["author_id"] else None,
+    )
+
+
+def append(
+    conn: Connection, project: str, actor: str, thread_id: str, body: MessageInput, key: str
+) -> dict:
+    conn.row_factory = Row
+    access = _access(conn, project, actor, thread_id)
+    task = _task(conn, access, body.task_id)
+    parent = _parent(conn, access, body.reply_to)
+    member_id = str(access.member.membership_id)
+    digest = hashlib.sha256(encode(body.model_dump(mode="json")).encode()).hexdigest()
+    prior = conn.execute(
+        MESSAGE_SELECT + " WHERE m.thread_id=? AND m.author_id=? AND m.request_key=?",
+        (thread_id, member_id, key),
+    ).fetchone()
+    if prior:
+        if prior["request_hash"] != digest or prior["sequence"] <= access.floor:
+            raise DomainError("idempotency_conflict", "Ключ связан с другим запросом.")
+        return _public(prior, access.floor)
+
+    now = datetime.now(UTC)
+    cutoff = (now - timedelta(seconds=RATE_WINDOW)).isoformat()
+    recent = conn.execute(
+        """SELECT count(*) FROM chat_messages WHERE thread_id=? AND author_id=? AND created_at>?""",
+        (thread_id, member_id, cutoff),
+    ).fetchone()[0]
+    if recent >= RATE_LIMIT:
+        raise DomainError(
+            "chat_rate_limited",
+            "Слишком много сообщений. Повторите позже.",
+            429,
+            retry_after=RATE_WINDOW,
+        )
+    private = access.thread.kind is ThreadKind.PRIVATE
+    conn.execute(
+        """INSERT INTO chat_threads (id,project_id,kind,owner_id) VALUES (?,?,?,?)
+           ON CONFLICT(id) DO NOTHING""",
+        (thread_id, project, access.thread.kind, member_id if private else None),
+    )
+    sequence = conn.execute(
+        "UPDATE chat_threads SET last_sequence=last_sequence+1 WHERE id=? RETURNING last_sequence",
+        (thread_id,),
+    ).fetchone()[0]
+    message = participant_message(
+        body,
+        thread=access.thread,
+        author=access.member,
+        message_id=uuid4(),
+        sequence=sequence,
+        created_at=now,
+        task=task,
+        parent=parent,
+    )
+    conn.execute(
+        """INSERT INTO chat_messages
+           (id,project_id,thread_id,sequence,author_kind,author_id,created_at,body,
+            task_id,reply_to,history_key,request_key,request_hash)
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)""",
+        (
+            str(message.id),
+            project,
+            thread_id,
+            message.sequence,
+            message.author_kind,
+            member_id,
+            message.created_at.isoformat(),
+            message.body,
+            str(message.task_id) if task else None,
+            str(message.reply_to) if parent else None,
+            uuid4().hex,
+            key,
+            digest,
+        ),
+    )
+    sync_publish.publish(
+        conn,
+        project,
+        sync_publish.personal(member_id) if private else "team",
+        "chat_changed",
+        None,
+        None,
+        None,
+        str(uuid4()),
+        message.created_at.isoformat(),
+    )
+    return _public(
+        conn.execute(MESSAGE_SELECT + " WHERE m.id=?", (str(message.id),)).fetchone(), access.floor
+    )

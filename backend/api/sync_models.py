@@ -25,7 +25,9 @@ class ProjectEvent(LobbyModel):
     object_id: str | None
     object_version: int | None
     visibility: Visibility
-    areas: list[Literal["lobby", "work", "world", "progress", "technical", "hako", "notifications"]]
+    areas: list[
+        Literal["lobby", "work", "world", "progress", "technical", "hako", "notifications", "chat"]
+    ]
 
 
 class EventPage(LobbyModel):

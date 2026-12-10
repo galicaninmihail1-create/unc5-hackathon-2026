@@ -120,6 +120,8 @@ def personal(membership: str) -> str:
 
 
 def areas(kind: str) -> list[str]:
+    if kind == "chat_changed":
+        return ["chat"]
     if kind == "review_context_changed":
         return ["work", "world"]
     if kind == "review_basis_changed":
