@@ -219,7 +219,7 @@ def test_legacy_generation_is_disabled_but_history_is_readable(settings, monkeyp
     monkeypatch.setenv("HAKO_DAILY_REQUESTS", "0")
     monkeypatch.setenv("DATABASE_PATH", settings.database_path)
     outbound = AsyncMock(side_effect=AssertionError("A legacy request must not invoke a model"))
-    monkeypatch.setattr(GigaChatProvider, "_structured_reply", outbound)
+    monkeypatch.setattr(GigaChatProvider, "send_prompt", outbound)
     app = create_app(Settings.from_env())
     with authenticated_client(app) as client:
         project = client.post("/api/v1/projects", json={"name": "History"}).json()
