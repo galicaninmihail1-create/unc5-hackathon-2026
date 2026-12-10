@@ -7,6 +7,7 @@ from dataclasses import replace
 from threading import Barrier
 
 import pytest
+from conftest import drop_sync_schema
 from test_auth import COOKIE, browser, register
 from test_lobby import INTERVAL, joined
 from test_memberships import accept, invite
@@ -414,6 +415,7 @@ def test_v9_migration_rollback_restart_preserves_plan_and_records(settings, monk
         cookie = lead.cookies[COOKIE]
     db = Database(settings.database_path)
     with db.transaction(write=True) as repo:
+        drop_sync_schema(repo.connection)
         for table in ("task_blockers", "task_execution_requests", "task_collaborators"):
             repo.connection.execute(f"DROP TABLE {table}")
         repo.connection.execute("PRAGMA user_version=9")
@@ -438,7 +440,7 @@ def test_v9_migration_rollback_restart_preserves_plan_and_records(settings, monk
         assert lead.get(route(path, root)).json()["status"] == "blocked"
         assert len(lead.get(route(path, root) + "/history").json()) == 3
         with db.transaction() as repo:
-            assert repo.connection.execute("PRAGMA user_version").fetchone() == (13,)
+            assert repo.connection.execute("PRAGMA user_version").fetchone() == (14,)
             assert repo.connection.execute("PRAGMA foreign_key_check").fetchall() == []
 
 

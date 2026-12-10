@@ -45,3 +45,17 @@ def project(client):
     )
     assert response.status_code == 201, response.text
     return response.json()
+
+
+def drop_sync_schema(conn):
+    """Remove v14 objects when a test deliberately simulates a pre-v14 schema."""
+    from backend.database.sync import SYNC_SCHEMA
+
+    for (name,) in conn.execute(
+        "SELECT name FROM sqlite_master WHERE type='trigger' AND name GLOB 'sync_*'"
+    ).fetchall():
+        conn.execute(f'DROP TRIGGER "{name}"')
+    for ddl in reversed(SYNC_SCHEMA):
+        if ddl.startswith("CREATE TABLE "):
+            name = ddl.split()[2]
+            conn.execute(f'DROP TABLE IF EXISTS "{name}"')

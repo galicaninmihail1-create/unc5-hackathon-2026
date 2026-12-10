@@ -4,6 +4,7 @@ from dataclasses import replace
 from uuid import uuid4
 
 import pytest
+from conftest import drop_sync_schema
 from test_auth import COOKIE, browser, register
 from test_execution import materialize, route
 from test_planning import create_app, task
@@ -354,6 +355,7 @@ def test_v10_rollback_and_repeated_initialization(settings, monkeypatch):
         add(lead, url, 2, "Existing manual blocker").raise_for_status()
     db = Database(settings.database_path)
     with db.transaction(write=True) as repo:
+        drop_sync_schema(repo.connection)
         for table in ("task_criterion_reviews", "task_result_evidence", "task_result_revisions"):
             repo.connection.execute(f"DROP TABLE {table}")
         repo.connection.execute("PRAGMA user_version=10")
@@ -379,7 +381,7 @@ def test_v10_rollback_and_repeated_initialization(settings, monkeypatch):
     db.initialize()
     db.initialize()
     with db.transaction() as repo:
-        assert repo.connection.execute("PRAGMA user_version").fetchone() == (13,)
+        assert repo.connection.execute("PRAGMA user_version").fetchone() == (14,)
         assert repo.connection.execute("PRAGMA foreign_key_check").fetchall() == []
         assert before == {
             table: repo.connection.execute(f'SELECT * FROM "{table}" ORDER BY rowid').fetchall()

@@ -123,6 +123,19 @@ class WorkBasis(LobbyModel):
     post_submission_preparation: Literal["allowed", "forbidden", "unknown"] | None
 
 
+class PublishedFocus(LobbyModel):
+    membership_id: UUID
+    task_id: UUID | None
+    version: int
+    updated_at: datetime | None
+    actor_id: UUID | None
+
+
+class TaskRecommendation(LobbyModel):
+    task_id: UUID
+    reason: Literal["priority_deadline_assignment"] = "priority_deadline_assignment"
+
+
 class ParticipantFocus(LobbyModel):
     membership_id: UUID
     display_name: str
@@ -131,7 +144,9 @@ class ParticipantFocus(LobbyModel):
     primary_role: str | None
     additional_roles: list[str]
     primary_task_id: UUID | None
-    focus_source: Literal["selected", "single_active", "none"]
+    focus_source: Literal["selected", "published", "single_active", "none"]
+    published_focus: PublishedFocus
+    next_task: TaskRecommendation | None
     placement: Literal["active_task", "active_tasks", "milestone", "lobby", "waiting"]
     placement_reason: str
     last_confirmed_milestone_id: UUID | None
@@ -232,6 +247,14 @@ class WorkProgress(LobbyModel):
     defense_readiness: DefenseIndicator
 
 
+class ProjectReadiness(LobbyModel):
+    state: Literal["not_defined", "in_progress", "needs_review", "ready"]
+    required_milestones: int
+    confirmed_milestones: int
+    mandatory_requirements: int
+    confirmed_requirements: int
+
+
 class WorkState(LobbyModel):
     project_id: UUID
     scope: Literal["team", "assigned_reviews"]
@@ -241,3 +264,4 @@ class WorkState(LobbyModel):
     milestones: list[WorkPoint]
     world: World
     progress: WorkProgress | None
+    project_readiness: ProjectReadiness | None

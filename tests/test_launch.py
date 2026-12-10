@@ -573,7 +573,7 @@ def test_v8_migrates_nonempty_queue_and_rolls_back(settings, monkeypatch):
     db.initialize()
     with db.transaction() as repo:
         conn = repo.connection
-        assert conn.execute("PRAGMA user_version").fetchone() == (13,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (14,)
         assert conn.execute("SELECT id,operation FROM ai_jobs").fetchone() == ("j", "case_analysis")
         assert conn.execute("SELECT job_id,total_tokens FROM ai_usage").fetchone() == ("j", 42)
         assert conn.execute("SELECT job_id,applied_launch_id FROM ai_proposals").fetchone() == (

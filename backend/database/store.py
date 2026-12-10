@@ -25,6 +25,7 @@ from backend.database.lobby import LOBBY_SCHEMA
 from backend.database.membership import MEMBERSHIP_SCHEMA, active_role
 from backend.database.planning import PLANNING_SCHEMA
 from backend.database.results import RESULT_SCHEMA
+from backend.database.sync import MARKERS, SYNC_SCHEMA
 from backend.database.technical import TECHNICAL_SCHEMA
 from backend.database.verification import VERIFICATION_SCHEMA
 from backend.services.errors import DomainError, not_found
@@ -32,7 +33,7 @@ from backend.services.errors import DomainError, not_found
 project_scope: ContextVar[tuple[str, str, str] | None] = ContextVar("project_scope", default=None)
 
 TABLES = frozenset({"projects", "tasks", "sprints", "ceremonies", "coach_replies"})
-SCHEMA_VERSION = 13
+SCHEMA_VERSION = 14
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS projects (
@@ -359,6 +360,14 @@ class Database:
                     connection.execute(statement)
                 if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
                     raise RuntimeError("Technical migration left broken foreign keys")
+            if version < 14:
+                from backend.services.sync_publish import seed_observations
+
+                for statement in (*SYNC_SCHEMA, *MARKERS):
+                    connection.execute(statement)
+                seed_observations(connection)
+                if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                    raise RuntimeError("Synchronization migration left broken foreign keys")
             if version != SCHEMA_VERSION:
                 connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
@@ -375,6 +384,10 @@ class Database:
                 if role != expected_role:
                     raise DomainError("forbidden", "Полномочия изменились.", 403)
             yield Repository(connection)
+            if write and connection.execute("PRAGMA user_version").fetchone()[0] >= 14:
+                from backend.services.sync_publish import flush
+
+                flush(connection)
             connection.commit()
         except BaseException:
             connection.rollback()

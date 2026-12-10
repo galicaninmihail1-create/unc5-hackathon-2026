@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from uuid import uuid4
 
 import pytest
+from conftest import drop_sync_schema
 from test_auth import COOKIE, browser, register
 from test_execution import add, materialize, resolve, route
 from test_planning import approve as approve_plan
@@ -142,6 +143,8 @@ def ordinary_round_trip(lead, reviewer, path, card, output, inspect_work=None):
     first_result, _ = revision(lead, path, url, 6, criterion, key="ordinary-one")
     require(log(lead, first_result, 7, criterion), 201)
     move(lead, url, "submit_for_review", 8, first_result).raise_for_status()
+    if inspect_work:
+        inspect_work("awaiting_review", lead, path)
     refusal = require(verdict(reviewer, first_result, 9, criterion, result="changes_required"), 201)
     move(
         reviewer, url, "request_changes", 10, first_result, review_id=refusal["id"]
@@ -903,6 +906,7 @@ def test_v13_migration_rollback_preserves_user_version_and_foreign_keys(settings
     db = Database(settings.database_path)
     db.initialize()
     with db.transaction(write=True) as repo:
+        drop_sync_schema(repo.connection)
         for table in ("technical_requests", "technical_revisions"):
             repo.connection.execute(f"DROP TABLE {table}")
         repo.connection.execute("PRAGMA user_version=12")
@@ -918,7 +922,7 @@ def test_v13_migration_rollback_preserves_user_version_and_foreign_keys(settings
     db.initialize()
     db.initialize()
     with db.transaction() as repo:
-        assert repo.connection.execute("PRAGMA user_version").fetchone() == (13,)
+        assert repo.connection.execute("PRAGMA user_version").fetchone() == (14,)
         assert repo.connection.execute("PRAGMA foreign_key_check").fetchall() == []
         assert not repo.connection.execute("SELECT id FROM technical_revisions").fetchall()
 
