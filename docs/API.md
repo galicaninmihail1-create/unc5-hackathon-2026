@@ -560,7 +560,6 @@ Hako использует прежние `/jobs` и `/proposals`. Типы оп�
 | GET | `/plan/versions/{version_id}` | Снимок по UUID. `?compare_to={uuid}` добавляет список добавленных, удалённых и изменённых карточек по `local_id`, а также изменение резервов и основания |
 | GET | `/plan/graph`, `/plan/workload` | Фрагмент отчёта, `version_id`, `needs_review` и `schedule_feasible` |
 | GET | `/tasks/me` | Текущие рабочие задачи по собственному членству |
-| POST | `/plan/tasks/{task_id}/start` | `{expected_version}` → рабочая задача с новой версией. Доступно назначенному исполнителю или тимлиду |
 
 `plan` содержит `tasks` (до 100), `milestones` (до 30), `reservations`
 (до 60), `coverage_gaps` и необязательное `demo_not_applicable_reason`. Черновик можно сохранить с блокирующими ошибками.
@@ -581,7 +580,8 @@ Hako использует прежние `/jobs` и `/proposals`. Типы оп�
   необязательные `horizon`, `planned_start`, `planned_end` и `autonomous_wait_minutes`,
   `acceptance_criteria`, `requirement_ids`, `verification_method`,
   `confirmation_policy`, необязательные `optional_reason`,
-  `reviewer_membership_id`, `review_limitation`, `checklist` и `milestone_id`.
+  `reviewer_membership_id`, `review_limitation`, `checklist`, `milestone_id` и
+  `additional_assignee_membership_ids` (по умолчанию пустой список).
   Обязательная задача связывается с требованием. Необязательная объясняет
   свою цель в `optional_reason` и может дополнять покрытие.
 - Значения `phase` — `team_assembly|research|concept|planning|development|testing|defense|closure`.
@@ -656,23 +656,76 @@ Hako использует прежние `/jobs` и `/proposals`. Типы оп�
   черновика требуется `replace_draft: true`, иначе `409 replace_draft_required`.
   Устаревший результат возвращает `409 proposal_stale`. Расчёты выполняет
   сервер. При отключённом Hako пользуйтесь `PUT /plan/draft`.
-- Все рабочие задачи создаются со статусом `todo`. Они содержат
-  `version`, `history`, `unmet_dependency_ids` и ссылку на рабочий план.
-  При невыполненных предпосылках `start` возвращает
-  `409 unmet_dependencies`. Для затронутой задачи или зависимости с
-  неясным влиянием сервер возвращает `409 plan_task_needs_review`.
-  Поле задачи `impact` содержит `status: unaffected|affected|unknown`
-  и структурированные причины. `impact` снимка содержит списки рабочих
-  UUID, в том числе пересмотр по транзитивным зависимостям. Безопасная
-  независимая задача доступна при корректном назначении и выполненных
-  предпосылках, даже когда у общего плана `needs_review=true`. Эта
-  проекция вычисляется на чтении и старте; `approved` и его `validation`
-  остаются историческими. В старых снимках новые поля могут отсутствовать.
-  `ready_for_execution` сохраняет смысл готовности плана целиком.
+- `impact` задачи содержит `unaffected|affected|unknown` и причины.
+  Общее `needs_review` не мешает старту независимой задачи с действующим
+  назначением и выполненными предпосылками. `ready_for_execution` описывает
+  готовность плана в целом.
 - Legacy `GET /tasks`, бэклог из story map, спринты, `/progress` и coach
   обслуживают прежний workflow. Legacy изменение, назначение, удаление
   и добавление плановой задачи в спринт возвращают `409 plan_task_protected`.
-  Перевод рабочих карточек в `done` и проверка контрольных точек относятся к BE-007.
+  Синхронный legacy `POST /coach` по-прежнему возвращает `503`.
+
+### Рабочее состояние задач
+
+Пути относительные к `/api/v1/projects/{project_id}`. Чтение доступно
+активной команде и назначенному ментору проекта. Для записи нужны
+cookie-сессия, `X-Hakai-CSRF: 1`, текущий `expected_version` и
+`Idempotency-Key`. У совместимого `/start` ключ необязателен.
+
+| Метод | Путь | Вход и результат |
+|---|---|---|
+| GET | `/plan/tasks/{task_id}` | Рабочая карточка и `actions`, где у каждого действия есть `allowed` и `code` |
+| POST | `/plan/tasks/{task_id}/transitions` | `{expected_version, action, reason?}` → карточка после перехода |
+| POST | `/plan/tasks/{task_id}/start` | `{expected_version}` → та же команда `start` |
+| GET | `/plan/tasks/{task_id}/blockers` | Ручные причины, включая устранённые, и действующие серверные причины |
+| POST | `/plan/tasks/{task_id}/blockers` | `{expected_version, kind, description, related_task_id?}` → карточка |
+| POST | `/plan/tasks/{task_id}/blockers/{blocker_id}/resolve` | `{expected_version, reason}` → карточка |
+| GET | `/plan/tasks/{task_id}/history` | История от новых записей к старым, `limit` от 1 до 50 (по умолчанию 30), `offset` от 0 |
+
+- При утверждении живой `execution.work_status` равен `todo`. У задач
+  `todo` или `in_progress` с активной причиной публичный `status=blocked`.
+  После устранения всех причин снова виден рабочий статус. У отложенных
+  и отменённых задач видны `status_reason` и `restore_to_work_status`.
+  `GET /plan` (поле `tasks`) и `GET /tasks/me` возвращают ту же проекцию.
+  Поле `approved` и `/plan/versions/{version_id}` показывают исторический снимок.
+- `start` доступен тимлиду, основному и дополнительному исполнителям при
+  отсутствии блокировок и действующем основном назначении. Тимлид может
+  отложить `todo|in_progress`, отменить `todo|in_progress|deferred`
+  и восстановить `deferred|canceled`. Для `defer`, `cancel` и `restore`
+  требуется причина. Отменённая отложенная задача сначала
+  восстанавливается в `deferred`. Действия `submit_for_review`,
+  `request_changes`, `complete` и `reopen` зарезервированы и дают
+  `409 review_workflow_unavailable` при допустимой роли.
+- Ручные причины типов `technical|coordination|external|other` создаёт
+  тимлид или действующий исполнитель. Причины устраняются по UUID
+  отдельно, с автором, временем и основанием. `related_task_id`, если
+  задан, должен указывать на другую рабочую задачу того же плана.
+  Сервер вычисляет причины `dependency|assignment|plan_review`.
+  У вычисляемых причин автор и время создания равны `null`.
+  Отмена или откладывание предпосылки сохраняют блокировку. Поле
+  `downstream_task_ids` показывает затронутую транзитивную ветвь,
+  `dependency_review_required` отмечает затронутые карточки `review|done`.
+- Основной и дополнительные исполнители указываются через `Membership.id`
+  в редакции плана. Дополнительными могут быть действующие тимлид и
+  участники проекта. Дубли и назначение собственного проверяющего как
+  исполнителя не проходят утверждение. Оценка учитывается у основного
+  исполнителя. При выходе дополнительное назначение прекращается и
+  появляется в `ended_additional_assignee_membership_ids`. Старое
+  назначение после повторного вступления не возобновляется.
+- Успешная команда атомарно обновляет `version`, историю и событие проекта.
+  История содержит автора, UTC, версию, причину, переход статусов и
+  связанные объекты, если эти данные известны. Поля старой истории
+  могут отсутствовать. При изменении предпосылки проекция зависимой
+  карточки может меняться при прежней собственной версии.
+- Повтор запроса с тем же ключом и идентичными параметрами возвращает
+  прежний ответ после проверки текущих полномочий. Переиспользование
+  ключа для другого запроса даёт `409 idempotency_conflict`. Устаревший
+  `expected_version` даёт `409 version_conflict`. При старте сервер
+  возвращает причину `task_needs_assignment`, `plan_task_needs_review`,
+  `unmet_dependencies` или `task_blocked`. Для несовместимого рабочего
+  состояния возвращается `409 invalid_transition`, для ручной попытки
+  снять серверную причину — `409 blocker_server_managed`. Ошибки полномочий и
+  неизвестных UUID используют общую оболочку ошибок API.
 
 ## Материалы этапов
 
