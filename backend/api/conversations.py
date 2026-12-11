@@ -9,12 +9,13 @@ from pydantic import Field, field_validator
 
 from backend.ai.hako_conversation import MessageInput
 from backend.api.auth import Auth, CookieToken, CurrentUser, require_csrf
-from backend.api.hako import Key
+from backend.api.hako import Jobs, Key
 from backend.api.lobby_models import LobbyModel
 from backend.api.models import ErrorResponse
 from backend.api.planning import ERRORS, require_project_member
 from backend.api.sync_models import Cursor
 from backend.services import conversations, sync_feed
+from backend.services.hako_public import PublicHakoError
 
 router = APIRouter(
     prefix="/projects/{project_id}/threads",
@@ -108,4 +109,74 @@ def send(
         sync_feed.authenticate(repo.connection, user.id, token)
         return conversations.append(
             repo.connection, str(project_id), user.id, str(thread_id), body, key
+        )
+
+
+class DialogueJob(LobbyModel):
+    id: UUID
+    state: Literal["queued", "running", "succeeded", "failed", "canceled", "stale"]
+    source_id: UUID
+    response_id: UUID | None
+    error_code: PublicHakoError | None
+
+
+@router.post(
+    "/{thread_id}/messages/{message_id}/answer",
+    response_model=DialogueJob,
+    status_code=202,
+    dependencies=[Depends(require_csrf)],
+    responses={503: {"model": ErrorResponse, "description": "Интеллектуальная помощь недоступна"}},
+)
+def request_answer(
+    project_id: UUID,
+    thread_id: UUID,
+    message_id: UUID,
+    user: CurrentUser,
+    token: CookieToken,
+    auth: Auth,
+    jobs: Jobs,
+    key: Key,
+) -> dict:
+    with auth.database.transaction(write=True) as repo:
+        sync_feed.authenticate(repo.connection, user.id, token)
+        return jobs.request_dialogue(
+            repo.connection, str(project_id), user.id, str(thread_id), str(message_id), key
+        )
+
+
+@router.get("/{thread_id}/answers/{job_id}", response_model=DialogueJob)
+def get_answer(
+    project_id: UUID,
+    thread_id: UUID,
+    job_id: UUID,
+    user: CurrentUser,
+    token: CookieToken,
+    auth: Auth,
+    jobs: Jobs,
+) -> dict:
+    with auth.database.transaction() as repo:
+        sync_feed.authenticate(repo.connection, user.id, token)
+        return jobs.dialogue_state(
+            repo.connection, str(project_id), user.id, str(thread_id), str(job_id)
+        )
+
+
+@router.post(
+    "/{thread_id}/answers/{job_id}/cancel",
+    response_model=DialogueJob,
+    dependencies=[Depends(require_csrf)],
+)
+def cancel_answer(
+    project_id: UUID,
+    thread_id: UUID,
+    job_id: UUID,
+    user: CurrentUser,
+    token: CookieToken,
+    auth: Auth,
+    jobs: Jobs,
+) -> dict:
+    with auth.database.transaction(write=True) as repo:
+        sync_feed.authenticate(repo.connection, user.id, token)
+        return jobs.dialogue_state(
+            repo.connection, str(project_id), user.id, str(thread_id), str(job_id), cancel=True
         )

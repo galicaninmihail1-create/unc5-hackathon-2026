@@ -8,11 +8,14 @@ from collections.abc import Awaitable, Callable
 from functools import partial
 
 from backend.ai.case_analysis import (
+    MAX_CONTEXT,
     AnalysisProvider,
     AnalysisReply,
     InvalidAnalysis,
     validate_analysis,
 )
+from backend.ai.hako_core import ComposedPrompt, compose_prompt
+from backend.ai.hako_dialogue import validate_dialogue
 from backend.ai.launch_analysis import validate_launch
 from backend.ai.provider import GigaChatProvider
 from backend.config import Settings
@@ -24,11 +27,18 @@ logger = logging.getLogger(__name__)
 
 
 class Worker:
-    def __init__(self, jobs: JobService, provider: AnalysisProvider) -> None:
+    def __init__(
+        self,
+        jobs: JobService,
+        provider: AnalysisProvider,
+        *,
+        offline_reply: Callable[[ComposedPrompt], Awaitable[AnalysisReply]] | None = None,
+    ) -> None:
         self.jobs, self.provider = jobs, provider
+        self.offline_reply = offline_reply
 
     async def once(self) -> bool:
-        claimed = await asyncio.to_thread(self.jobs.claim)
+        claimed = await asyncio.to_thread(self.jobs.claim, dialogue=self.offline_reply is not None)
         if claimed is None:
             return False
         await self.run(*claimed)
@@ -37,6 +47,15 @@ class Worker:
     def _prepare_reply(
         self, prepared: PreparedContext, repair_code: str | None
     ) -> Callable[[], Awaitable[AnalysisReply]]:
+        if prepared.operation == "conversation":
+            if self.offline_reply is None or not self.jobs.offline_dialogue:
+                raise DomainError(
+                    "ai_unavailable", "Интеллектуальная помощь сейчас недоступна.", 503
+                )
+            prompt = compose_prompt("conversation", context=prepared.text, repair_code=repair_code)
+            if len(prompt.system) + len(prompt.user) > MAX_CONTEXT:
+                raise DomainError("ai_context_too_large", "Данные превышают бюджет анализа.", 413)
+            return partial(self.offline_reply, prompt)
         provider = self.provider
         if isinstance(provider, GigaChatProvider):
             prompt = provider.prepare_prompt(prepared.operation, prepared.text, repair_code)
@@ -90,11 +109,12 @@ class Worker:
                 await self._failure(job, token, reserved, "ai_unavailable", repair, prepared)
                 return
             try:
-                result, notes = (
-                    validate_analysis(reply, case, prepared.project_id)
-                    if prepared.operation == "case_analysis"
-                    else validate_launch(reply, case)
-                )
+                if prepared.operation == "conversation":
+                    result, notes = validate_dialogue(reply)
+                elif prepared.operation == "case_analysis":
+                    result, notes = validate_analysis(reply, case, prepared.project_id)
+                else:
+                    result, notes = validate_launch(reply, case)
             except InvalidAnalysis as error:
                 repair_code = str(error)
                 await asyncio.to_thread(self.jobs.usage, reserved, reply, repair_code)

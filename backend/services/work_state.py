@@ -373,9 +373,10 @@ def _hako_activity(
     by_id = {task["id"]: task for task in tasks}
     rows = conn.execute(
         """SELECT * FROM ai_jobs AS job
-           WHERE project_id=? AND (
+           WHERE project_id=? AND operation<>'conversation' AND (
                state IN ('queued','running') OR rowid IN (
-                   SELECT max(rowid) FROM ai_jobs WHERE project_id=? GROUP BY operation
+                   SELECT max(rowid) FROM ai_jobs WHERE project_id=?
+                   AND operation<>'conversation' GROUP BY operation
                )
            )
            ORDER BY state IN ('queued','running') DESC, rowid DESC LIMIT 32""",

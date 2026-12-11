@@ -1,4 +1,4 @@
-"""Trusted composition for the six active Hako operations."""
+"""Trusted composition for active Hako operations."""
 
 import json
 from dataclasses import dataclass, field
@@ -8,6 +8,7 @@ from pydantic import BaseModel
 
 from backend.ai.case_analysis import SYSTEM as CASE_SYSTEM
 from backend.ai.case_analysis import Analysis
+from backend.ai.hako_dialogue import DIALOGUE_INSTRUCTIONS, DIALOGUE_VERSION, DialogueReply
 from backend.ai.hako_policies import PERSONA, PERSONA_VERSION, POLICIES, POLICY_VERSION
 from backend.ai.launch_analysis import INSTRUCTIONS, SCHEMAS
 from backend.database.hako import INSTRUCTION_VERSION, SCHEMA_VERSION
@@ -36,6 +37,9 @@ _LAUNCH_VERSIONS = {
 OPERATIONS = MappingProxyType(
     {
         "case_analysis": OperationSpec(CASE_SYSTEM, INSTRUCTION_VERSION, SCHEMA_VERSION, Analysis),
+        "conversation": OperationSpec(
+            DIALOGUE_INSTRUCTIONS, DIALOGUE_VERSION, DIALOGUE_VERSION, DialogueReply
+        ),
         **{
             name: OperationSpec(INSTRUCTIONS[name], version, version, SCHEMAS[name])
             for name, version in _LAUNCH_VERSIONS.items()
@@ -44,7 +48,6 @@ OPERATIONS = MappingProxyType(
 )
 PLANNED_OPERATIONS = frozenset(
     {
-        "conversation",
         "problem_diagnosis",
         "prompt_generation",
         "package_generation",

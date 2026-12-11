@@ -82,12 +82,12 @@ INSTRUCTION_VERSION = "case-analysis-1"
 SCHEMA_VERSION = "case-analysis-1"
 
 
-def daily_reserved_calls(conn: Connection, now: float) -> int:
+def daily_reserved_calls(conn: Connection, now: float, *, project_only: bool = False) -> int:
     day = int(now) // 86400 * 86400
-    return conn.execute(
-        "SELECT count(*) FROM ai_usage WHERE reserved_at>=? AND outcome IS NOT 'not_sent'",
-        (day,),
-    ).fetchone()[0]
+    query = "SELECT count(*) FROM ai_usage WHERE reserved_at>=? AND outcome IS NOT 'not_sent'"
+    if project_only:
+        query += " AND conversation=0"
+    return conn.execute(query, (day,)).fetchone()[0]
 
 
 def authority_version(conn: Connection, project: str) -> str | None:
@@ -131,6 +131,6 @@ def stale_jobs(conn: Connection, project: str, now: float, *, case_only: bool = 
         """UPDATE ai_jobs SET state='stale', error_code='context_changed', finished_at=?,
            lease_until=NULL, attempt_token=NULL
            WHERE project_id=? AND state IN ('queued','running')
-           AND (?=0 OR operation='case_analysis')""",
+           AND operation<>'conversation' AND (?=0 OR operation='case_analysis')""",
         (now, project, case_only),
     )

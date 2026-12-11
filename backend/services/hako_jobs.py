@@ -22,6 +22,7 @@ from backend.database.launch import operation_versions
 from backend.database.membership import active_role
 from backend.database.planning import basis as planning_basis
 from backend.database.store import Database, encode, project_scope
+from backend.services import hako_dialogue
 from backend.services.cases import _case, _current_case
 from backend.services.critical_review import input_for, prompt_context
 from backend.services.errors import DomainError, not_found
@@ -86,6 +87,14 @@ class PreparedContext:
 
 def fresh(conn: Connection, job: Row, settings: Settings, *, task: dict | None = None) -> bool:
     payload = json.loads(job["input"])
+    if job["operation"] == "conversation":
+        try:
+            current, _ = hako_dialogue.project_context(
+                conn, job["project_id"], job["actor_id"], payload["thread_id"], payload["source_id"]
+            )
+        except DomainError:
+            return False
+        return _versioned_input(current, "conversation", settings) == payload
     if job["operation"] == "result_review":
         built = input_for(conn, job["project_id"], payload["result_id"], job["actor_id"], task=task)
         current = built[0] if built else None
@@ -99,6 +108,8 @@ def fresh(conn: Connection, job: Row, settings: Settings, *, task: dict | None =
 
 
 def visible_job(conn: Connection, job: Row) -> bool:
+    if job["operation"] == "conversation":
+        return False
     scope = project_scope.get()
     if not scope or scope[2] != "mentor" or job["operation"] != "result_review":
         return True
@@ -213,9 +224,12 @@ class JobService:
         settings: Settings,
         clock: Callable[[], float] = time,
         planning_clock: Callable[[], datetime] = utc_now,
+        *,
+        offline_dialogue: bool = False,
     ) -> None:
         self.database, self.settings, self.clock = database, settings, clock
         self.planning_clock = planning_clock
+        self.offline_dialogue = offline_dialogue
         self.timeout = min(settings.ai_timeout_seconds, 120)
         self.lease_seconds = 2 * self.timeout + 30
 
@@ -272,7 +286,8 @@ class JobService:
         conn.execute(
             """UPDATE ai_jobs SET state='stale', error_code='authority_changed', finished_at=?,
                attempt_token=NULL, lease_until=NULL
-               WHERE project_id=? AND actor_id<>? AND state IN ('queued','running')""",
+               WHERE project_id=? AND actor_id<>? AND operation<>'conversation'
+                 AND state IN ('queued','running')""",
             (now, project, actor),
         )
         existing = conn.execute(
@@ -290,7 +305,8 @@ class JobService:
             state, error = "failed", "ai_disabled"
         elif (
             conn.execute(
-                "SELECT count(*) FROM ai_jobs WHERE state IN ('queued','running')"
+                """SELECT count(*) FROM ai_jobs WHERE operation<>'conversation'
+                   AND state IN ('queued','running')"""
             ).fetchone()[0]
             >= self.settings.hako_queue_limit
         ):
@@ -410,12 +426,120 @@ class JobService:
             )
             return view
 
+    def _dialogue_view(self, conn: Connection, row: Row, link: Row) -> dict:
+        state = row["state"]
+        error = row["error_code"]
+        if state in ACTIVE:
+            if not fresh(conn, row, self.settings):
+                state, error = "stale", "context_changed"
+            elif not self.offline_dialogue or not self.settings.case_ai_available():
+                state, error = "failed", "ai_unavailable"
+        return {
+            "id": row["id"],
+            "state": state,
+            "source_id": link["source_id"],
+            "response_id": link["response_id"],
+            "error_code": public_error(error) if state in ("failed", "stale") else None,
+        }
+
+    def request_dialogue(
+        self, conn: Connection, project: str, actor: str, thread: str, source: str, key: str
+    ) -> dict:
+        conn.row_factory = Row
+        versions, _ = hako_dialogue.project_context(conn, project, actor, thread, source)
+        member = versions["member_id"]
+        link = conn.execute(
+            "SELECT * FROM chat_answer_jobs WHERE thread_id=? AND member_id=? AND request_key=?",
+            (thread, member, key),
+        ).fetchone()
+        if link:
+            if link["source_id"] != source:
+                raise DomainError("idempotency_conflict", "Ключ связан с другим запросом.")
+            return self._dialogue_view(conn, self._get(conn, link["job_id"], project), link)
+        if conn.execute(
+            "SELECT 1 FROM chat_answer_jobs WHERE thread_id=? AND source_id=?", (thread, source)
+        ).fetchone():
+            raise DomainError("answer_already_requested", "Ответ на это сообщение уже запрошен.")
+        state, error = "queued", None
+        if not self.offline_dialogue or not self.settings.case_ai_available():
+            state, error = "failed", "ai_unavailable"
+        elif (
+            conn.execute(
+                """SELECT COUNT(*) FROM ai_jobs WHERE operation='conversation' AND actor_id=?
+               AND state IN ('queued','running')""",
+                (actor,),
+            ).fetchone()[0]
+            >= self.settings.hako_queue_limit
+        ):
+            raise DomainError("ai_unavailable", "Интеллектуальная помощь сейчас недоступна.", 503)
+        job, now = str(uuid4()), self.clock()
+        payload = encode(_versioned_input(versions, "conversation", self.settings))
+        conn.execute(
+            """INSERT INTO ai_jobs(id,project_id,actor_id,operation,state,input,fingerprint,
+                max_attempts,created_at,next_attempt_at,finished_at,error_code)
+               VALUES (?,?,?,'conversation',?,?,?,?,?,?,?,?)""",
+            (
+                job,
+                project,
+                actor,
+                state,
+                payload,
+                hashlib.sha256(payload.encode()).hexdigest(),
+                self.settings.hako_max_attempts,
+                now,
+                now,
+                now if error else None,
+                error,
+            ),
+        )
+        conn.execute(
+            """INSERT INTO chat_answer_jobs
+               (job_id,project_id,thread_id,source_id,member_id,request_key)
+               VALUES (?,?,?,?,?,?)""",
+            (job, project, thread, source, member, key),
+        )
+        return self.dialogue_state(conn, project, actor, thread, job)
+
+    def dialogue_state(
+        self,
+        conn: Connection,
+        project: str,
+        actor: str,
+        thread: str,
+        job: str,
+        *,
+        cancel: bool = False,
+    ) -> dict:
+        from backend.services import conversations
+
+        conn.row_factory = Row
+        access = conversations._access(conn, project, actor, thread)
+        link = conn.execute(
+            """SELECT l.* FROM chat_answer_jobs l
+               JOIN chat_messages m ON m.thread_id=l.thread_id AND m.id=l.source_id
+               WHERE l.job_id=? AND l.project_id=? AND l.thread_id=? AND l.member_id=?
+                 AND m.sequence>?""",
+            (job, project, thread, str(access.member.membership_id), access.floor),
+        ).fetchone()
+        row = self._get(conn, job, project)
+        if link is None or row is None or row["actor_id"] != actor:
+            raise not_found("Задание")
+        if cancel:
+            if row["state"] in ACTIVE:
+                self._end(conn, job, "canceled", None, self.clock())
+                row = self._get(conn, job, project)
+            elif row["state"] != "canceled":
+                raise DomainError("job_not_active", "Задание уже завершено.")
+        return self._dialogue_view(conn, row, link)
+
     def list(self, project: str, limit: int, offset: int) -> list[dict]:
         with self.database.transaction() as repo:
             conn = repo.connection
             conn.row_factory = Row
             collection = conn.execute(
-                "SELECT * FROM ai_jobs WHERE project_id=? ORDER BY rowid DESC", (project,)
+                """SELECT * FROM ai_jobs WHERE project_id=? AND operation<>'conversation'
+                   ORDER BY rowid DESC""",
+                (project,),
             )
             page = islice(
                 (row for row in collection if visible_job(conn, row)), offset, offset + limit
@@ -436,7 +560,7 @@ class JobService:
             conn = repo.connection
             conn.row_factory = Row
             row = self._get(conn, job, project)
-            if row is None:
+            if row is None or not visible_job(conn, row):
                 raise not_found("Задание")
             if row["state"] in ACTIVE:
                 self._end(conn, job, "canceled", None, self.clock())
@@ -479,7 +603,7 @@ class JobService:
             (now + delay, error, job["id"]),
         )
 
-    def claim(self) -> tuple[str, str] | None:
+    def claim(self, *, dialogue: bool = False) -> tuple[str, str] | None:
         with self.database.transaction(write=True) as repo:
             conn = repo.connection
             conn.row_factory = Row
@@ -498,8 +622,9 @@ class JobService:
                 return None
             candidates = conn.execute(
                 """SELECT * FROM ai_jobs WHERE state='queued' AND next_attempt_at<=?
+                   AND (? OR operation<>'conversation')
                    ORDER BY next_attempt_at, rowid LIMIT 20""",
-                (now,),
+                (now, dialogue and self.offline_dialogue),
             ).fetchall()
             for row in candidates:
                 if not fresh(conn, row, self.settings):
@@ -533,6 +658,11 @@ class JobService:
     def _project_context(self, conn: Connection, row: Row, as_of: datetime) -> tuple[str, dict]:
         project, actor, operation = row["project_id"], row["actor_id"], row["operation"]
         versions = json.loads(row["input"])
+        if operation == "conversation":
+            _, text = hako_dialogue.project_context(
+                conn, project, actor, versions["thread_id"], versions["source_id"]
+            )
+            return text, {}
         if operation == "result_review":
             built = input_for(conn, project, versions["result_id"], actor)
             if built:
@@ -643,14 +773,16 @@ class JobService:
                     now = self.clock()
                     if row["lease_until"] <= now:
                         return None
-                    self._proposal(conn, row, None, ["ai_budget_exhausted"], now)
+                    if row["operation"] != "conversation":
+                        self._proposal(conn, row, None, ["ai_budget_exhausted"], now)
                 self._end(conn, job, "failed", "ai_budget_exhausted", now)
                 return None
             call_id = str(uuid4())
             conn.execute(
-                """INSERT INTO ai_usage (id, job_id, attempt_token, purpose, reserved_at)
-                   VALUES (?, ?, ?, ?, ?)""",
-                (call_id, job, token, purpose, now),
+                """INSERT INTO ai_usage
+                   (id, job_id, attempt_token, purpose, reserved_at, conversation)
+                   VALUES (?, ?, ?, ?, ?, ?)""",
+                (call_id, job, token, purpose, now, row["operation"] == "conversation"),
             )
             if repair:
                 conn.execute("UPDATE ai_jobs SET repair_used=1 WHERE id=?", (job,))
@@ -714,10 +846,15 @@ class JobService:
             if retry and error in RETRYABLE and row["attempts"] < row["max_attempts"]:
                 self._retry(conn, row, error, now)
             elif error:
-                if notes:
+                if notes and row["operation"] != "conversation":
                     self._proposal(conn, row, None, notes, now)
                 self._end(conn, job, "failed", error, now)
             else:
-                self._proposal(conn, row, result, notes or [], now)
+                if row["operation"] == "conversation":
+                    if result is None or prepared is None:
+                        return False
+                    hako_dialogue.publish_answer(conn, row, result["body"], now)
+                else:
+                    self._proposal(conn, row, result, notes or [], now)
                 self._end(conn, job, "succeeded", None, now)
             return True

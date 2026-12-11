@@ -77,7 +77,12 @@ HAKO_TABLES = ("ai_jobs", "ai_job_requests", "ai_proposals", "ai_usage")
 
 
 def _rebuild_hako(
-    conn: Connection, previous: int, operations: tuple[str, ...], applied_plan: bool = False
+    conn: Connection,
+    previous: int,
+    operations: tuple[str, ...],
+    applied_plan: bool = False,
+    *,
+    conversation: bool = False,
 ) -> None:
     suffix = f"_v{previous}"
     for table in HAKO_TABLES:
@@ -85,7 +90,15 @@ def _rebuild_hako(
     for ddl in HAKO_SCHEMA:
         if ddl.startswith(("CREATE INDEX", "CREATE UNIQUE INDEX")):
             conn.execute(f"DROP INDEX {ddl.split('INDEX ', 1)[1].split()[0]}")
-        conn.execute(ddl.replace("operation = 'case_analysis'", f"operation IN {operations!r}"))
+        ddl = ddl.replace("operation = 'case_analysis'", f"operation IN {operations!r}")
+        if conversation and ddl.startswith("CREATE TABLE ai_jobs"):
+            ddl = ddl.replace("case_version_id TEXT NOT NULL", "case_version_id TEXT")
+            ddl = ddl.replace(
+                "UNIQUE(id, project_id),",
+                "CHECK((operation='conversation') = (case_version_id IS NULL)), "
+                "UNIQUE(id, project_id),",
+            )
+        conn.execute(ddl)
     conn.execute(
         "ALTER TABLE ai_proposals ADD COLUMN applied_launch_id TEXT "
         "REFERENCES launch_versions(id) ON DELETE SET NULL"
@@ -99,7 +112,22 @@ def _rebuild_hako(
         columns = ", ".join(
             column[1] for column in conn.execute(f"PRAGMA table_info({table}{suffix})")
         )
-        conn.execute(f"INSERT INTO {table} ({columns}) SELECT {columns} FROM {table}{suffix}")
+        conn.execute(
+            f"INSERT INTO {table} (rowid,{columns}) SELECT rowid,{columns} FROM {table}{suffix}"
+        )
+    if conversation:
+        request_ddl = conn.execute(
+            "SELECT sql FROM sqlite_master WHERE name='critical_review_requests_v15'"
+        ).fetchone()[0]
+        conn.execute(
+            request_ddl.replace(
+                '"critical_review_requests_v15"', "critical_review_requests"
+            ).replace('"ai_jobs_v15"', "ai_jobs")
+        )
+        conn.execute(
+            "INSERT INTO critical_review_requests SELECT * FROM critical_review_requests_v15"
+        )
+        conn.execute("DROP TABLE critical_review_requests_v15")
     for table in reversed(HAKO_TABLES):
         conn.execute(f"DROP TABLE {table}{suffix}")
 

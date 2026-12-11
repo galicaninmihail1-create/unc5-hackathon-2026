@@ -176,7 +176,7 @@ def lookup_state(
             return base | {"state": state}
     if not settings.case_ai_available():
         return base | {"state": "unavailable", "error_code": "ai_disabled"}
-    if daily_reserved_calls(conn, clock) >= settings.hako_daily_requests:
+    if daily_reserved_calls(conn, clock, project_only=True) >= settings.hako_daily_requests:
         return base | {"state": "unavailable", "error_code": "ai_budget_exhausted"}
     materials = review_material(conn, revision)
     if not any(item["text_excerpt"] for item in materials) and any(

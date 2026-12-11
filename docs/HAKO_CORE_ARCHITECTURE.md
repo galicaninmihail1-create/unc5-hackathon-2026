@@ -35,3 +35,17 @@ Provider disabled/exhausted/failure: no fake answer, keep user input/history, al
 
 ## Frontend boundary
 One personal chat with task context, team chat + group chats, pending question projection; no client-supplied author/role. Server provides event-backed avatar state and urgency signal, UI doesn't calculate progress or use LLM. Mini-dialog opens nonmodal, free input primary; navigation shares history. Render safe text, actions from allowlisted IDs, never arbitrary model HTML/commands. Contracts must be reviewed before coding; actual OpenAPI is preserved until implementation. Frontend/browser/GigaChat not validated here.
+
+
+## Реализованный контур BE-009.2C
+
+Общий worker и SQLite-очередь исполняют `conversation` с серверным
+офлайн-адаптером, который получает неизменяемые сообщения system/user.
+`chat_answer_jobs` связывает задание, инициатора, чат и сообщения.
+Контекст включает текущий текст, до 12 предыдущих сообщений из того же
+чата после границы допуска и название с версией утверждённого плана для
+задачи личного чата. Хеш проекции и метки авторизации перепроверяются
+перед каждой отправкой и перед записью. Ответ с серверным авторством Hako,
+состояние задания и событие чата коммитятся вместе. Внешний адаптер
+отклоняет `conversation` до вызова транспорта.
+[Отчёт BE-009.2C](BE-009.2C_REPORT.md).

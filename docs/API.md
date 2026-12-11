@@ -377,6 +377,21 @@ Unicode-нормализации. При извлечении CRLF и CR зам�
 `next_cursor`. Событие `chat_changed` обновляет нужный чат через
 существующий polling. [Контракт и примеры](API_CONTRACT_BE-009.2B_DIFF.md).
 
+### Ответ Hako в чате
+
+Автор сохранённого сообщения запрашивает ответ через
+`POST /threads/{thread_id}/messages/{message_id}/answer` с
+`X-Hakai-CSRF: 1` и `Idempotency-Key`. Маршрут одинаков для личного
+и общего чатов. Обычная отправка сохраняет сообщение самостоятельно.
+`202 DialogueJob` возвращает `id`, `state`, `source_id`, `response_id`
+и `error_code`. Инициатор проверяет статус через
+`GET /threads/{thread_id}/answers/{job_id}`, отменяет активное задание
+через `POST /threads/{thread_id}/answers/{job_id}/cancel` с CSRF
+и загружает ответ как сообщение Hako из истории. При `failed` исходное
+сообщение остаётся в истории. Офлайн-сценарий подключается на сервере.
+[Маршруты, состояния и ошибки](API_CONTRACT_BE-009.2C_DIFF.md).
+
+
 ## Hako. Фоновые задания и предложения по кейсу
 
 Пути относительны к `/api/v1/projects/{project_id}`. Нужны сессия и активное
@@ -1329,7 +1344,7 @@ CSRF и формата возвращает `503 legacy_coach_disabled` без �
 допустимого контекста Hako отображается как `Job.error_code: ai_context_unavailable`.
 Если `POST /plan/generate` не может принять запрос, он возвращает
 `503 ai_unavailable`. Текущая схема доступна на `GET /openapi.json`.
-[Машинный контракт BE-009.2B](OPENAPI_BE-009.2B.json) ·
+[Машинный контракт BE-009.2C](OPENAPI_BE-009.2C.json) ·
 [Исторический BE-008 Final](OPENAPI_BE-008_FINAL.json).
 
 

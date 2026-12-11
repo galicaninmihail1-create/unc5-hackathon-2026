@@ -48,7 +48,7 @@ def project(client):
 
 
 def drop_chat_schema(conn):
-    """Remove v15 objects to simulate an older on-disk database."""
+    """Remove chat and dialogue objects to simulate an older on-disk database."""
     for name in (
         "chat_admit_new_member",
         "chat_readmit_member",
@@ -56,7 +56,9 @@ def drop_chat_schema(conn):
         "chat_task_update",
     ):
         conn.execute(f"DROP TRIGGER IF EXISTS {name}")
-    for name in ("chat_messages", "chat_threads", "chat_admissions"):
+    if any(row[1] == "conversation" for row in conn.execute("PRAGMA table_info(ai_usage)")):
+        conn.execute("ALTER TABLE ai_usage DROP COLUMN conversation")
+    for name in ("chat_answer_jobs", "chat_messages", "chat_threads", "chat_admissions"):
         conn.execute(f"DROP TABLE IF EXISTS {name}")
 
 

@@ -40,7 +40,10 @@ logger = logging.getLogger(__name__)
 
 
 def create_app(
-    settings: Settings | None = None, *, planning_clock: Callable[[], datetime] = utc_now
+    settings: Settings | None = None,
+    *,
+    planning_clock: Callable[[], datetime] = utc_now,
+    offline_dialogue: bool = False,
 ) -> FastAPI:
     settings = settings or Settings.from_env()
     if "*" in settings.cors_origins:
@@ -101,7 +104,9 @@ def create_app(
     app.state.secure_session_cookie = settings.secure_session_cookie
     app.state.projects = projects
     app.state.memberships = MembershipService(database)
-    app.state.hako_jobs = JobService(database, settings, planning_clock=planning_clock)
+    app.state.hako_jobs = JobService(
+        database, settings, planning_clock=planning_clock, offline_dialogue=offline_dialogue
+    )
     app.state.hako_proposals = ProposalService(app.state.hako_jobs)
     app.state.lobby = LobbyService(database, settings)
     app.state.launch = LaunchService(database)

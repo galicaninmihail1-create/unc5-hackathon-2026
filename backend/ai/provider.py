@@ -35,6 +35,8 @@ class GigaChatProvider:
         return await self.send_prompt(self.prepare_prompt(operation, context, repair_code))
 
     async def send_prompt(self, prompt: ComposedPrompt) -> AnalysisReply:
+        if prompt.versions.operation == "conversation":
+            raise DomainError("ai_unavailable", "Диалог недоступен у внешнего провайдера.", 503)
         from backend.ai.client import AIClientError, GigaChatClient
 
         try:

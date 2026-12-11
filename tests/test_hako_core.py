@@ -9,6 +9,7 @@ from backend.ai.case_analysis import SYSTEM as CASE_SYSTEM
 from backend.ai.case_analysis import Analysis
 from backend.ai.client import GigaChatClient
 from backend.ai.hako_core import OPERATIONS, PLANNED_OPERATIONS, PromptVersions, compose_prompt
+from backend.ai.hako_dialogue import DIALOGUE_INSTRUCTIONS, DialogueReply
 from backend.ai.hako_policies import PERSONA, POLICIES, SERVER_INVARIANTS
 from backend.ai.launch_analysis import INSTRUCTIONS, SCHEMAS
 from backend.ai.provider import GigaChatProvider
@@ -16,6 +17,7 @@ from backend.api.launch_models import Operation
 from backend.database.hako import INSTRUCTION_VERSION, SCHEMA_VERSION
 
 EXPECTED = {
+    "conversation": (DIALOGUE_INSTRUCTIONS, DialogueReply, "conversation-1", "conversation-1"),
     "case_analysis": (CASE_SYSTEM, Analysis, INSTRUCTION_VERSION, SCHEMA_VERSION),
     "role_suggestion": (
         INSTRUCTIONS["role_suggestion"],
@@ -76,10 +78,10 @@ def test_composition_order_versions_and_original_contract(operation):
 
 
 def test_operation_registry_matches_current_types():
-    assert set(OPERATIONS) == {"case_analysis", *SCHEMAS}
+    assert set(OPERATIONS) == {"case_analysis", "conversation", *SCHEMAS}
     assert set(Operation.__args__) <= set(OPERATIONS)
     assert set(OPERATIONS).isdisjoint(PLANNED_OPERATIONS)
-    assert len({compose_prompt(name, context="").system for name in OPERATIONS}) == 6
+    assert len({compose_prompt(name, context="").system for name in OPERATIONS}) == 7
 
 
 def test_mandatory_behavior_and_server_boundaries():

@@ -1,0 +1,120 @@
+"""Scoped projections and atomic dialogue responses for the shared Hako queue."""
+
+import hashlib
+from datetime import UTC, datetime
+from sqlite3 import Connection, Row
+from uuid import UUID, uuid4
+
+from backend.ai.hako_conversation import AuthorKind, Message
+from backend.database.store import encode
+from backend.services import sync_publish
+from backend.services.errors import DomainError, not_found
+
+HISTORY_LIMIT = 12
+
+
+def project_context(
+    conn: Connection, project: str, actor: str, thread_id: str, source_id: str
+) -> tuple[dict, str]:
+    from backend.services import conversations
+
+    access = conversations._access(conn, project, actor, thread_id)
+    conn.row_factory = Row
+    source = conn.execute(
+        """SELECT * FROM chat_messages
+           WHERE project_id=? AND thread_id=? AND id=? AND sequence>?
+           AND author_kind='participant' AND author_id=?""",
+        (project, thread_id, source_id, access.floor, str(access.member.membership_id)),
+    ).fetchone()
+    if source is None:
+        raise not_found("Сообщение")
+    task = conversations._task(conn, access, UUID(source["task_id"]) if source["task_id"] else None)
+    if task:
+        title = conn.execute(
+            "SELECT json_extract(data,'$.title') FROM tasks WHERE project_id=? AND id=?",
+            (project, str(task.object_id)),
+        ).fetchone()[0]
+        task_data = {"title": title, "revision": task.version}
+    else:
+        task_data = None
+    messages = conn.execute(
+        """SELECT body,author_kind FROM chat_messages
+           WHERE thread_id=? AND sequence>? AND sequence<?
+           ORDER BY sequence DESC LIMIT ?""",
+        (thread_id, access.floor, source["sequence"], HISTORY_LIMIT + 1),
+    ).fetchall()
+    text = encode(
+        {
+            "request": source["body"],
+            "history": [dict(row) for row in reversed(messages[:HISTORY_LIMIT])],
+            "history_truncated": len(messages) > HISTORY_LIMIT or access.floor > 0,
+            "task": task_data,
+        }
+    )
+    return {
+        "thread_id": thread_id,
+        "source_id": source_id,
+        "member_id": str(access.member.membership_id),
+        "epoch": access.epoch,
+        "floor": access.floor,
+        "window_end": source["sequence"],
+        "task_id": source["task_id"],
+        "projection_digest": hashlib.sha256(text.encode()).hexdigest(),
+    }, text
+
+
+def publish_answer(conn: Connection, job: Row, text: str, now: float) -> None:
+    from backend.services import conversations
+
+    link = conn.execute(
+        "SELECT * FROM chat_answer_jobs WHERE job_id=? AND project_id=?",
+        (job["id"], job["project_id"]),
+    ).fetchone()
+    if link is None or link["response_id"] is not None:
+        raise DomainError("context_changed", "Основания ответа изменились.")
+    scope = conversations._access(conn, job["project_id"], job["actor_id"], link["thread_id"])
+    origin = conn.execute(
+        "SELECT task_id FROM chat_messages WHERE id=?", (link["source_id"],)
+    ).fetchone()
+    sequence = conn.execute(
+        "UPDATE chat_threads SET last_sequence=last_sequence+1 WHERE id=? RETURNING last_sequence",
+        (scope.thread_id,),
+    ).fetchone()[0]
+    message = Message(
+        uuid4(),
+        scope.thread,
+        sequence,
+        datetime.fromtimestamp(now, UTC),
+        text,
+        AuthorKind.HAKO,
+        task_id=UUID(origin[0]) if origin[0] else None,
+        reply_to=UUID(link["source_id"]),
+        ai_job_id=UUID(job["id"]),
+    )
+    at = message.created_at.isoformat()
+    conn.execute(
+        """INSERT INTO chat_messages
+           (id,project_id,thread_id,sequence,author_kind,created_at,body,task_id,reply_to,history_key)
+           VALUES (?,?,?,?,?,?,?,?,?,?)""",
+        (
+            str(message.id),
+            job["project_id"],
+            scope.thread_id,
+            sequence,
+            message.author_kind,
+            at,
+            message.body,
+            origin[0],
+            link["source_id"],
+            uuid4().hex,
+        ),
+    )
+    conn.execute(
+        "UPDATE chat_answer_jobs SET response_id=? WHERE job_id=?", (str(message.id), job["id"])
+    )
+    channel = (
+        sync_publish.personal(link["member_id"]) if scope.thread.subject_id is not None else "team"
+    )
+    sync_publish.publish(
+        conn, job["project_id"], channel, "chat_changed", None, None, None, str(uuid4()), at
+    )

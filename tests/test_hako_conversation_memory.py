@@ -272,10 +272,10 @@ def test_claim_history_and_current_fact_remain_distinct(owner):
         PersonalMemory(uuid4(), 1, pointer, Retention.STABLE_PERSONAL)
 
 
-def test_communication_types_do_not_activate_runtime_operations():
-    assert "conversation" in PLANNED_OPERATIONS
+def test_communication_types_do_not_activate_future_operations():
+    assert "problem_diagnosis" in PLANNED_OPERATIONS
     with pytest.raises(ValueError, match="planned"):
-        compose_prompt("conversation", context="Synthetic input")
+        compose_prompt("problem_diagnosis", context="Synthetic input")
 
 
 def test_rehearsal_is_part_of_the_private_history(owner):

@@ -227,6 +227,7 @@ MARKERS = (
         "ai_jobs",
         """NEW.project_id,'hako_'||NEW.state,NEW.id,NULL,
         NEW.actor_id,json_extract(NEW.input,'$.task_id'),NEW.operation""",
+        "NEW.operation<>'conversation'",
     ),
     _mark(
         "job_update",
@@ -234,7 +235,7 @@ MARKERS = (
         "ai_jobs",
         """NEW.project_id,'hako_'||NEW.state,NEW.id,NULL,
         NEW.actor_id,json_extract(NEW.input,'$.task_id'),NEW.operation""",
-        "OLD.state IS NOT NEW.state",
+        "OLD.state IS NOT NEW.state AND NEW.operation<>'conversation'",
     ),
     _mark(
         "proposal_insert",
