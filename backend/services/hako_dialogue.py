@@ -8,7 +8,7 @@ from uuid import UUID, uuid4
 
 from backend.ai.hako_conversation import AuthorKind, Message
 from backend.database.store import encode
-from backend.services import hako_memory, sync_publish
+from backend.services import hako_adaptation, hako_memory, sync_publish
 from backend.services.errors import DomainError, not_found
 
 HISTORY_LIMIT = 12
@@ -63,9 +63,17 @@ def project_context(
             "source_ids": [source_id],
         }
         input_sequence = conversations.team_source_sequence("m")
+    profile_version, profile = (
+        hako_adaptation.declared_profile(conn, access.member, source["body"])
+        if private
+        else (None, {})
+    )
     messages = conn.execute(
-        f"""SELECT m.id,m.reply_to,m.body,m.author_kind,{input_sequence} AS first_sequence
-            FROM chat_messages m WHERE m.thread_id=? AND ({input_sequence})>? AND m.sequence<?
+        f"""SELECT m.id,m.reply_to,m.body,m.author_kind,{input_sequence} AS first_sequence,
+                   json_extract(j.input,'$.profile_version') AS profile_version
+            FROM chat_messages m LEFT JOIN chat_answer_jobs l ON l.response_id=m.id
+            LEFT JOIN ai_jobs j ON j.id=l.job_id
+            WHERE m.thread_id=? AND ({input_sequence})>? AND m.sequence<?
             ORDER BY m.sequence DESC LIMIT ?""",
         (thread_id, floor, source["sequence"], HISTORY_LIMIT + 1),
     ).fetchall()
@@ -73,6 +81,8 @@ def project_context(
     history_basis = set()
     for row in messages[:HISTORY_LIMIT]:
         if private:
+            if row["profile_version"] is not None and row["profile_version"] != profile_version:
+                continue
             basis = hako_memory.history_basis(conn, access.member, row, access.floor)
             if basis is None or len(history_basis | basis) > HISTORY_MEMORY_REF_LIMIT:
                 continue
@@ -90,6 +100,14 @@ def project_context(
     }
     memory_refs = []
     if private:
+        if profile:
+            context["declared_profile"] = profile
+        if task and (
+            diagnosis := hako_adaptation.task_diagnosis(
+                conn, access.member, access.role, access.epoch, task
+            )
+        ):
+            context["task_diagnosis"] = diagnosis
         memory = hako_memory.projection(conn, access.member, source["body"], access.floor)
         context["memory"] = [
             {key: item[key] for key in ("category", "kind", "body")} for item in memory
@@ -98,6 +116,7 @@ def project_context(
     text = encode(context)
     return {
         **({"team_basis": team_basis} if team_basis is not None else {}),
+        **({"profile_version": profile_version} if profile_version is not None else {}),
         "thread_id": thread_id,
         "source_id": source_id,
         "member_id": str(access.member.membership_id),
