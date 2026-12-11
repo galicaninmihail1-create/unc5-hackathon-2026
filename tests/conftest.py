@@ -58,7 +58,14 @@ def drop_chat_schema(conn):
         conn.execute(f"DROP TRIGGER IF EXISTS {name}")
     if any(row[1] == "conversation" for row in conn.execute("PRAGMA table_info(ai_usage)")):
         conn.execute("ALTER TABLE ai_usage DROP COLUMN conversation")
-    for name in ("chat_answer_jobs", "chat_messages", "chat_threads", "chat_admissions"):
+    for name in (
+        "hako_memory_decisions",
+        "hako_memory_revisions",
+        "chat_answer_jobs",
+        "chat_messages",
+        "chat_threads",
+        "chat_admissions",
+    ):
         conn.execute(f"DROP TABLE IF EXISTS {name}")
 
 

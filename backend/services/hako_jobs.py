@@ -853,7 +853,7 @@ class JobService:
                 if row["operation"] == "conversation":
                     if result is None or prepared is None:
                         return False
-                    hako_dialogue.publish_answer(conn, row, result["body"], now)
+                    hako_dialogue.publish_answer(conn, row, result, now)
                 else:
                     self._proposal(conn, row, result, notes or [], now)
                 self._end(conn, job, "succeeded", None, now)

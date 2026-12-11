@@ -7,10 +7,11 @@ from uuid import UUID, uuid4
 
 from backend.ai.hako_conversation import AuthorKind, Message
 from backend.database.store import encode
-from backend.services import sync_publish
+from backend.services import hako_memory, sync_publish
 from backend.services.errors import DomainError, not_found
 
 HISTORY_LIMIT = 12
+HISTORY_MEMORY_REF_LIMIT = 32
 
 
 def project_context(
@@ -38,19 +39,36 @@ def project_context(
     else:
         task_data = None
     messages = conn.execute(
-        """SELECT body,author_kind FROM chat_messages
-           WHERE thread_id=? AND sequence>? AND sequence<?
-           ORDER BY sequence DESC LIMIT ?""",
+        """SELECT m.id,m.reply_to,m.body,m.author_kind FROM chat_messages m
+           WHERE m.thread_id=? AND m.sequence>? AND m.sequence<?
+           ORDER BY m.sequence DESC LIMIT ?""",
         (thread_id, access.floor, source["sequence"], HISTORY_LIMIT + 1),
     ).fetchall()
-    text = encode(
-        {
-            "request": source["body"],
-            "history": [dict(row) for row in reversed(messages[:HISTORY_LIMIT])],
-            "history_truncated": len(messages) > HISTORY_LIMIT or access.floor > 0,
-            "task": task_data,
-        }
-    )
+    private = access.thread.subject_id is not None
+    history = []
+    history_basis = set()
+    for row in messages[:HISTORY_LIMIT]:
+        if private:
+            basis = hako_memory.history_basis(conn, access.member, row, access.floor)
+            if basis is None or len(history_basis | basis) > HISTORY_MEMORY_REF_LIMIT:
+                continue
+            history_basis.update(basis)
+        history.append({"body": row["body"], "author_kind": row["author_kind"]})
+    history.reverse()
+    context = {
+        "request": source["body"],
+        "history": history,
+        "history_truncated": len(messages) > len(history) or access.floor > 0,
+        "task": task_data,
+    }
+    memory_refs = []
+    if private:
+        memory = hako_memory.projection(conn, access.member, source["body"], access.floor)
+        context["memory"] = [
+            {key: item[key] for key in ("category", "kind", "body")} for item in memory
+        ]
+        memory_refs = [[item["id"], item["version"]] for item in memory]
+    text = encode(context)
     return {
         "thread_id": thread_id,
         "source_id": source_id,
@@ -59,11 +77,13 @@ def project_context(
         "floor": access.floor,
         "window_end": source["sequence"],
         "task_id": source["task_id"],
+        "memory_refs": memory_refs,
+        "history_memory_refs": [list(ref) for ref in sorted(history_basis)],
         "projection_digest": hashlib.sha256(text.encode()).hexdigest(),
     }, text
 
 
-def publish_answer(conn: Connection, job: Row, text: str, now: float) -> None:
+def publish_answer(conn: Connection, job: Row, result: dict, now: float) -> None:
     from backend.services import conversations
 
     link = conn.execute(
@@ -85,7 +105,7 @@ def publish_answer(conn: Connection, job: Row, text: str, now: float) -> None:
         scope.thread,
         sequence,
         datetime.fromtimestamp(now, UTC),
-        text,
+        result["body"],
         AuthorKind.HAKO,
         task_id=UUID(origin[0]) if origin[0] else None,
         reply_to=UUID(link["source_id"]),
@@ -112,6 +132,10 @@ def publish_answer(conn: Connection, job: Row, text: str, now: float) -> None:
     conn.execute(
         "UPDATE chat_answer_jobs SET response_id=? WHERE job_id=?", (str(message.id), job["id"])
     )
+    if scope.thread.subject_id is not None:
+        hako_memory.propose(
+            conn, scope.member, scope.thread_id, link["source_id"], result.get("memory")
+        )
     channel = (
         sync_publish.personal(link["member_id"]) if scope.thread.subject_id is not None else "team"
     )

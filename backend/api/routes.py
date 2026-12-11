@@ -16,6 +16,7 @@ from backend.api.auth import router as auth_router
 from backend.api.cases import router as cases_router
 from backend.api.conversations import router as conversations_router
 from backend.api.hako import router as hako_router
+from backend.api.hako_memory import router as memory_router
 from backend.api.launch import router as launch_router
 from backend.api.lobby import router as lobby_router
 from backend.api.memberships import router as membership_router
@@ -308,3 +309,4 @@ router.include_router(work_router)
 router.include_router(sync_router)
 
 router.include_router(conversations_router)
+router.include_router(memory_router)

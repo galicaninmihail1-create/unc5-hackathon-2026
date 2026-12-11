@@ -102,6 +102,8 @@ def test_scoped_http_dialogue_and_follow_up(settings, kind):
         assert run(worker) and not run(worker)
         prompt = fake.await_args.args[0]
         projected = context(prompt)
+        if kind == "private":
+            assert projected.pop("memory") == []
         assert projected == {
             "request": source["body"],
             "history": [{"author_kind": "participant", "body": "Allowed"}],
@@ -336,6 +338,7 @@ def test_upgrade_v15_preserves_chat_critical_review_and_queue_after_rollback(set
     db = jobs.database
     with monkeypatch.context() as patch:
         patch.setattr(store, "SCHEMA_VERSION", 15)
+        patch.setattr(store, "migrate_memory", lambda conn: None)
 
         def seed_usage(conn):
             if not any(
@@ -413,12 +416,12 @@ def test_upgrade_v15_preserves_chat_critical_review_and_queue_after_rollback(set
         assert replay["id"] == pending["id"] and replay["state"] == "succeeded"
     with db.transaction() as repo:
         conn = repo.connection
-        assert conn.execute("PRAGMA user_version").fetchone() == (16,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (17,)
         assert conn.execute("PRAGMA quick_check").fetchone() == ("ok",)
         assert not conn.execute("PRAGMA foreign_key_check").fetchall()
         assert conn.execute(
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
-        ).fetchone() == (59,)
+        ).fetchone() == (61,)
 
 
 def test_shared_budget_enforced_without_project_availability_signal(settings):

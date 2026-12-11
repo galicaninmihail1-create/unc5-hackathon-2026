@@ -14,6 +14,10 @@ from backend.ai.hako_conversation import Member, SourceRef, Thread, ThreadKind
 _MEMORY_RESTRICTED = re.compile(r'(?i)"password"\s*:|\[конфиденциально\]')
 
 
+def restricted_memory_text(text: str) -> bool:
+    return restricted_text(text) or _MEMORY_RESTRICTED.search(text) is not None
+
+
 class KnowledgeKind(StrEnum):
     CONFIRMED = "confirmed"
     CLAIM = "claim"
@@ -111,8 +115,7 @@ class PersonalMemory:
             self.retention is not Retention.STABLE_PERSONAL
             or not text
             or not text.strip()
-            or restricted_text(text)
-            or _MEMORY_RESTRICTED.search(text)
+            or restricted_memory_text(text)
         ):
             raise ValueError("This material is ineligible for durable personal memory.")
         if (self.state is ConsentState.PENDING) != (self.decided_at is None):

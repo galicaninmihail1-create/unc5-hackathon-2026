@@ -440,7 +440,7 @@ def test_v9_migration_rollback_restart_preserves_plan_and_records(settings, monk
         assert lead.get(route(path, root)).json()["status"] == "blocked"
         assert len(lead.get(route(path, root) + "/history").json()) == 3
         with db.transaction() as repo:
-            assert repo.connection.execute("PRAGMA user_version").fetchone() == (16,)
+            assert repo.connection.execute("PRAGMA user_version").fetchone() == (17,)
             assert repo.connection.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
