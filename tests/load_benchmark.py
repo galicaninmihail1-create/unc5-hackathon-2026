@@ -1113,7 +1113,7 @@ def _run_scenario(
                             collector,
                             "enqueue_case_analysis",
                             lead.post,
-                            path + "/case/analyze",
+                            path + "/case/analysis",
                             headers={"Idempotency-Key": f"hako-load-{idx}"},
                             json={"case_version_id": case_obj["id"], "force": True},
                         )
