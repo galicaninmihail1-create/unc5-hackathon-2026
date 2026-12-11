@@ -1,0 +1,21 @@
+PASS  health
+PASS  auth_required
+PASS  csrf_required
+PASS  project_create
+PASS  no_invented_deadline
+PASS  two_sessions_and_acl
+PASS  lobby_confirmed
+PASS  concept_human_selection
+PASS  roles_refined_after_concept
+PASS  cycle_rejected
+PASS  plan_approved_and_readable
+PASS  dependency_blocks_child
+PASS  report_does_not_complete
+PASS  critical_review_reports_unavailable
+PASS  manual_critical_review_and_unblock
+PASS  snapshot_matches_work_state
+PASS  events_cursor_contract
+PASS  threads_and_privacy
+PASS  memory_acl_and_manual_mode
+PASS  logout_invalidates_session
+20 checks, status=PASS, evidence=qa/evidence/SMOKE_LIVE.json

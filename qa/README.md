@@ -72,6 +72,10 @@ AUTH_SECURE_COOKIE=false HAKO_ENABLED=false \
 # QA harness (запускается явно, чтобы не менять счёт продукта)
 .venv/bin/python -m pytest qa/harness -q
 
+# живой HTTP smoke: сам поднимает uvicorn на временной SQLite и гасит его
+.venv/bin/python qa/harness/smoke_live.py
+# evidence: qa/evidence/SMOKE_LIVE.json, лог: qa/TEST_RESULTS/04_smoke_live.log
+
 # браузерный слой (после установки, см. requirements-qa.txt)
 .venv/bin/python -m playwright install chromium
 ```

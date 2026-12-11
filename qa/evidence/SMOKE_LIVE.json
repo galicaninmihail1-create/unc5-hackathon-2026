@@ -1,0 +1,202 @@
+{
+  "generated_at": "2026-12-11T19:16:52+00:00",
+  "harness_commit": "d4b166360e4391cb3ba69bc99030f81c2d54be72",
+  "product_base": "0f2a2d7cd854813fc4fbee1268580b13c4d5d797",
+  "base_url": "http://127.0.0.1:50902",
+  "server_command": "/Users/andrekravitz/Documents/workplace/unc5-hackathon-2026/.venv/bin/python -m uvicorn backend.main:app --host 127.0.0.1 --port 50902",
+  "environment": {
+    "AUTH_SECURE_COOKIE": "false",
+    "AI_DISABLED": "true",
+    "HAKO_ENABLED": "false",
+    "database": "temporary SQLite, deleted after the run"
+  },
+  "status": "PASS",
+  "checks": [
+    {
+      "name": "health",
+      "status": "PASS",
+      "detail": "GET /api/v1/health"
+    },
+    {
+      "name": "auth_required",
+      "status": "PASS",
+      "detail": {
+        "status": 401,
+        "code": "authentication_required"
+      }
+    },
+    {
+      "name": "csrf_required",
+      "status": "PASS",
+      "detail": {
+        "status": 403,
+        "code": "csrf_rejected"
+      }
+    },
+    {
+      "name": "project_create",
+      "status": "PASS",
+      "detail": 201
+    },
+    {
+      "name": "no_invented_deadline",
+      "status": "PASS",
+      "detail": {
+        "status": 201,
+        "event_version": 0,
+        "non_empty_event_fields": {}
+      }
+    },
+    {
+      "name": "two_sessions_and_acl",
+      "status": "PASS",
+      "detail": {
+        "member_plan": null,
+        "same_work": true,
+        "outsider": 404
+      }
+    },
+    {
+      "name": "lobby_confirmed",
+      "status": "PASS",
+      "detail": {
+        "lobby_version": 5,
+        "missing_event_fields": []
+      }
+    },
+    {
+      "name": "concept_human_selection",
+      "status": "PASS",
+      "detail": [
+        "5ce8823f-2c10-4b59-9fc1-79592c11befd"
+      ]
+    },
+    {
+      "name": "roles_refined_after_concept",
+      "status": "PASS",
+      "detail": {
+        "before": 2,
+        "after": 3
+      }
+    },
+    {
+      "name": "cycle_rejected",
+      "status": "PASS",
+      "detail": {
+        "codes": [
+          "dependency_cycle",
+          "dependency_order_violation"
+        ],
+        "status": 409,
+        "code": "plan_invalid"
+      }
+    },
+    {
+      "name": "plan_approved_and_readable",
+      "status": "PASS",
+      "detail": {
+        "approved": "fe0ab996-5201-47ad-9894-e2d1e8d4a2dd",
+        "tasks": 2
+      }
+    },
+    {
+      "name": "dependency_blocks_child",
+      "status": "PASS",
+      "detail": {
+        "root": "in_progress",
+        "child_start": false
+      }
+    },
+    {
+      "name": "report_does_not_complete",
+      "status": "PASS",
+      "detail": "review"
+    },
+    {
+      "name": "critical_review_reports_unavailable",
+      "status": "PASS",
+      "detail": {
+        "state": "unavailable",
+        "job_id": null,
+        "proposal_id": null,
+        "error_code": "ai_unavailable",
+        "result": null,
+        "human_decision": null
+      }
+    },
+    {
+      "name": "manual_critical_review_and_unblock",
+      "status": "PASS",
+      "detail": {
+        "status": "done",
+        "confirmation_current": true,
+        "child_start": true
+      }
+    },
+    {
+      "name": "snapshot_matches_work_state",
+      "status": "PASS",
+      "detail": {
+        "cards": 2
+      }
+    },
+    {
+      "name": "events_cursor_contract",
+      "status": "PASS",
+      "detail": {
+        "events": [
+          "plan_task_started",
+          "notifications_changed",
+          "plan_task_result_created",
+          "plan_task_evidence_added",
+          "plan_task_evidence_added",
+          "plan_task_submit_for_review",
+          "notifications_changed",
+          "plan_task_criterion_reviewed",
+          "plan_task_complete",
+          "notifications_changed",
+          "task_available",
+          "notifications_changed"
+        ],
+        "reason": null
+      }
+    },
+    {
+      "name": "threads_and_privacy",
+      "status": "PASS",
+      "detail": {
+        "team_messages": 1,
+        "lead_private": 404,
+        "mentor_threads": 403,
+        "jobs": [
+          [
+            "case_analysis",
+            "failed",
+            "ai_unavailable"
+          ]
+        ]
+      }
+    },
+    {
+      "name": "memory_acl_and_manual_mode",
+      "status": "PASS",
+      "detail": {
+        "memory": [],
+        "mentor": 403
+      }
+    },
+    {
+      "name": "logout_invalidates_session",
+      "status": "PASS",
+      "detail": 401
+    }
+  ],
+  "failure": null,
+  "not_run": [
+    "real GigaChat provider and answer quality (real calls forbidden)",
+    "browser E2E (frontend has no auth UI and no CSRF header)",
+    "team size boundaries 2/6/20/50/51 and concurrent operations",
+    "backup/restore, retention and tombstone policy"
+  ],
+  "server_log_tail": " HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:50913 - \"GET /api/v1/projects/f6ace58d-8c3b-44bf-978f-ba2ac2566d91/plan/tasks/f6e5a677-2a5d-4ff0-9579-ada1b91c7157 HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:50913 - \"POST /api/v1/projects/f6ace58d-8c3b-44bf-978f-ba2ac2566d91/plan/tasks/5e66ab68-db95-4c98-b8ea-73abc2275cd5/results HTTP/1.1\" 201 Created\nINFO:     127.0.0.1:50913 - \"POST /api/v1/projects/f6ace58d-8c3b-44bf-978f-ba2ac2566d91/results/cff7a56f-884e-46d1-9b98-804cb5fc1c6c/evidence HTTP/1.1\" 201 Created\nINFO:     127.0.0.1:50913 - \"POST /api/v1/projects/f6ace58d-8c3b-44bf-978f-ba2ac2566d91/results/cff7a56f-884e-46d1-9b98-804cb5fc1c6c/evidence HTTP/1.1\" 201 Created\nINFO:     127.0.0.1:50913 - \"POST /api/v1/projects/f6ace58d-8c3b-44bf-978f-ba2ac2566d91/plan/tasks/5e66ab68-db95-4c98-b8ea-73abc2275cd5/transitions HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:50914 - \"POST /api/v1/projects/f6ace58d-8c3b-44bf-978f-ba2ac2566d91/results/cff7a56f-884e-46d1-9b98-804cb5fc1c6c/reviews HTTP/1.1\" 201 Created\nINFO:     127.0.0.1:50913 - \"GET /api/v1/projects/f6ace58d-8c3b-44bf-978f-ba2ac2566d91/results/cff7a56f-884e-46d1-9b98-804cb5fc1c6c/critical-review HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:50914 - \"POST /api/v1/projects/f6ace58d-8c3b-44bf-978f-ba2ac2566d91/plan/tasks/5e66ab68-db95-4c98-b8ea-73abc2275cd5/transitions HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:50913 - \"GET /api/v1/projects/f6ace58d-8c3b-44bf-978f-ba2ac2566d91/plan/tasks/f6e5a677-2a5d-4ff0-9579-ada1b91c7157 HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:50913 - \"GET /api/v1/projects/f6ace58d-8c3b-44bf-978f-ba2ac2566d91/snapshot HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:50913 - \"GET /api/v1/projects/f6ace58d-8c3b-44bf-978f-ba2ac2566d91/work-state HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:50913 - \"GET /api/v1/projects/f6ace58d-8c3b-44bf-978f-ba2ac2566d91/events?after=7uUbdYi1c9Cwk3lGvelWkk9wZuOBqPGBxkKfMmHRU45bMSwiZjZhY2U1OGQtOGMzYi00NGJmLTk3OGYtYmEyYWMyNTY2ZDkxIiwiMjJmMjFlOTEtNmFkMS00NDkyLWI2MTctMzMwNGM4MTI0ZDczIiwidGVhbWxlYWQiLDAsMjcsMTVd HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:50914 - \"GET /api/v1/projects/f6ace58d-8c3b-44bf-978f-ba2ac2566d91/threads HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:50914 - \"POST /api/v1/projects/f6ace58d-8c3b-44bf-978f-ba2ac2566d91/threads/8fc1f400-6e0b-524a-b271-48075f3445eb/messages HTTP/1.1\" 201 Created\nINFO:     127.0.0.1:50914 - \"POST /api/v1/projects/f6ace58d-8c3b-44bf-978f-ba2ac2566d91/threads/b5763f73-ceab-5118-86cb-a2df46c06104/messages HTTP/1.1\" 201 Created\nINFO:     127.0.0.1:50913 - \"GET /api/v1/projects/f6ace58d-8c3b-44bf-978f-ba2ac2566d91/threads/8fc1f400-6e0b-524a-b271-48075f3445eb/messages HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:50914 - \"GET /api/v1/projects/f6ace58d-8c3b-44bf-978f-ba2ac2566d91/jobs HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:50913 - \"GET /api/v1/projects/f6ace58d-8c3b-44bf-978f-ba2ac2566d91/threads/b5763f73-ceab-5118-86cb-a2df46c06104/messages HTTP/1.1\" 404 Not Found\nINFO:     127.0.0.1:50915 - \"GET /api/v1/projects/f6ace58d-8c3b-44bf-978f-ba2ac2566d91/threads HTTP/1.1\" 403 Forbidden\nINFO:     127.0.0.1:50913 - \"GET /api/v1/projects/f6ace58d-8c3b-44bf-978f-ba2ac2566d91/threads/b5763f73-ceab-5118-86cb-a2df46c06104/messages HTTP/1.1\" 404 Not Found\nINFO:     127.0.0.1:50915 - \"GET /api/v1/projects/f6ace58d-8c3b-44bf-978f-ba2ac2566d91/threads HTTP/1.1\" 403 Forbidden\nINFO:     127.0.0.1:50914 - \"GET /api/v1/projects/f6ace58d-8c3b-44bf-978f-ba2ac2566d91/memory HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:50915 - \"GET /api/v1/projects/f6ace58d-8c3b-44bf-978f-ba2ac2566d91/memory HTTP/1.1\" 403 Forbidden\nINFO:     127.0.0.1:50915 - \"GET /api/v1/projects/f6ace58d-8c3b-44bf-978f-ba2ac2566d91/memory HTTP/1.1\" 403 Forbidden\nINFO:     127.0.0.1:50913 - \"POST /api/v1/auth/logout HTTP/1.1\" 204 No Content\nINFO:     127.0.0.1:50913 - \"GET /api/v1/auth/me HTTP/1.1\" 401 Unauthorized\nINFO:     127.0.0.1:50913 - \"GET /api/v1/auth/me HTTP/1.1\" 401 Unauthorized\nINFO:     Shutting down\nINFO:     Waiting for application shutdown.\nINFO:     Application shutdown complete.\nINFO:     Finished server process [33941]\n"
+}
