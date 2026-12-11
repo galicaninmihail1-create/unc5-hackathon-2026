@@ -4,8 +4,8 @@
 
 Проект разрабатывается командой из шести человек в рамках хакатона.
 
-[ТЗ hakai. 2.3](docs/SPECIFICATION.md) — основной источник продуктовых требований.
-[Редакция 2.2](docs/SPECIFICATION_2.2.md) и [редакция 2.1.1](docs/SPECIFICATION_2.1.1.md) сохранены для истории.
+[ТЗ hakai. 2.3.1](docs/SPECIFICATION.md) — основной источник продуктовых требований.
+[Редакция 2.3](docs/SPECIFICATION_2.3.md), [редакция 2.2](docs/SPECIFICATION_2.2.md) и [редакция 2.1.1](docs/SPECIFICATION_2.1.1.md) сохранены для истории.
 Действует Feature Freeze. Границы этапов описаны в [плане BE-009](docs/BE-009_IMPLEMENTATION_PLAN.md).
 
 Основные принципы:

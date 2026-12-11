@@ -11,12 +11,14 @@ Status: BE-009.0 design consolidated; implementation NOT STARTED in this deliver
 | Stage | Scope | Gate before next stage |
 |---|---|---|
 | BE-009.1 | Existing queue extension, policy/prompt registry, context projection, validator, mandatory budget and ACL foundations | Old six operations pass, deny-by-default, no raw secrets, stale/revoked jobs rejected, atomic reserve, no calls in fake mode, migration/OpenAPI diff checked |
-| BE-009.2 | Team/private chat, task context, message persistence, mini-dialog, memory consent, temporary group schema + human create/close/archive APIs | ACL tests incl. personal/group and mentor, event isolation, CAS/idempotency, revoke races, persistence, no third task chat; no autonomous lifecycle yet |
+| BE-009.2 | Team/private chat, task context, message persistence, mini-dialog, memory consent, temporary groups under R-03, scoped invitations, admission periods, human decisions, archives and reopen | ACL tests incl. personal/group and mentor, event isolation, CAS/idempotency, revoke races, persistence, no third task chat; no autonomous lifecycle yet |
 | BE-009.3 | Adaptive profile, tools/catalog foundation, diagnostic attempts, urgency signal, help strategy | Unknown vs declared vs evidence, privacy and voluntary-learning gates; no external execution, known aliases no model, task context reused; scheduler/escalation full in BE010 |
 | BE-009.4 | Lazy task/starter/continuation/integration packages, prompt generation, report ingestion | Safe download, source manifest, versioned cache and selective invalidation, no secrets/unknown file claims, reports do not set done; defense package content completed in BE011 |
 | BE-009.5 | Behavioral cross-flow and adversarial tests, Anti-Slop refinement | Hybrid small fix/full external prompt; sequential bypass, injection, conflict, private memory, human confirmation regressions. Real provider tests only if authorized |
 | BE-009.6 | Fair queue, dynamic defense reserve, caching, instrumentation, bounded retries | Multi-user/project fairness, hard cap and reserve, known/unknown outcomes, zero quota disclosure, no unnecessary calls, quality comparison plan; actual provider performance separately measured |
 | BE-009 Final | Consolidated regression, migration, API and coordination docs | Full offline suite and cross-platform status, real frontend/provider tests distinctly reported, audit/review, no false implementation claims |
+
+BE-009.2E delivers manual lifecycle and authorization. BE010 reuses the same commands and cannot bypass human consent.
 
 BE010: server scheduler, adaptive follow-up, cross-role risk, escalation, proactive group creation/closure proposals, summaries, replan and coordination. BE011: mentor, defense format/individual practice, actual readiness, final submission/archive. BE012: real end-to-end/permissions/security; preserve P0-B (guest, governance, own project, extended adaptive help and catalog, export etc.), then independent BE-FINAL-AUDIT/FIX/VERIFY. Do not declare BE009 Final to cover BE010/011.
 
