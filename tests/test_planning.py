@@ -579,7 +579,7 @@ def test_hako_plan_repair_context_draft_and_human_approval(settings):
         assert (
             start_launch(lead, path, case, "/plan/generate").json()["id"] == response.json()["id"]
         )
-        assert run(Worker(app.state.hako_jobs, fake))
+        assert run(Worker.for_local_provider(app.state.hako_jobs, fake))
         plan_job = first_job(lead, path)
         assert plan_job["state"] == "succeeded", plan_job
         assert [v[2] for v in fake.calls] == [None, "self_dependency"]
@@ -641,7 +641,7 @@ def test_worker_discards_outdated_result(settings, change):
                 return AnalysisReply(json.dumps(data))
 
         with ThreadPoolExecutor(1) as pool:
-            done = pool.submit(run, Worker(app.state.hako_jobs, Paused()))
+            done = pool.submit(run, Worker.for_local_provider(app.state.hako_jobs, Paused()))
             try:
                 assert entered.wait(5)
                 if change == "cancel":
@@ -668,7 +668,7 @@ def test_invalid_hako_stops_after_one_repair(settings):
         start_launch(lead, path, case, "/plan/generate").raise_for_status()
         invalid = content(owner, req) | {"computed_score": 100}
         fake = LaunchFake(invalid, invalid)
-        assert run(Worker(app.state.hako_jobs, fake))
+        assert run(Worker.for_local_provider(app.state.hako_jobs, fake))
         assert len(fake.calls) == 2
         failed = first_job(lead, path)
         assert failed["error_code"] == "ai_response_invalid"
@@ -731,7 +731,7 @@ def test_v9_migrates_v8_queue_and_legacy_tasks_with_rollback(settings, monkeypat
     db.initialize()
     db.initialize()
     with closing(db.connect()) as conn:
-        assert conn.execute("PRAGMA user_version").fetchone() == (21,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (22,)
         assert conn.execute("SELECT operation FROM ai_jobs").fetchone() == ("role_refinement",)
         assert conn.execute("SELECT job_id,total_tokens FROM ai_usage").fetchone() == ("j", 42)
         assert conn.execute(

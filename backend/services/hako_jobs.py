@@ -728,6 +728,7 @@ class JobService:
         prepared: PreparedContext,
         *,
         repair: bool,
+        local: bool = False,
         external_admission: Callable[[Connection, PreparedContext], bool] | None = None,
     ) -> bool:
         """Consume a reservation's single local send authorization in a short transaction."""
@@ -751,9 +752,11 @@ class JobService:
             if row is not None and not self._matches_projection(conn, row, prepared):
                 self._end(conn, job, "stale", "context_changed", now)
                 row = None
-            if row is not None and external_admission is not None:
+            if row is not None and not local:
                 try:
-                    admitted = external_admission(conn, prepared) is True
+                    admitted = external_admission is not None and (
+                        external_admission(conn, prepared) is True
+                    )
                 except Exception:
                     admitted = False
                 if not admitted:

@@ -88,8 +88,8 @@ def test_critical_worker_and_human_gate(settings, wrong):
         )
         assert lead.get(critical).json()["state"] == "pending"
         provider = CriticalFake(wrong=wrong)
-        assert run(Worker(app.state.hako_jobs, provider))
-        assert not run(Worker(app.state.hako_jobs, provider))
+        assert run(Worker.for_local_provider(app.state.hako_jobs, provider))
+        assert not run(Worker.for_local_provider(app.state.hako_jobs, provider))
         assert len(provider.calls) == (2 if wrong else 1)
         state = lead.get(critical).json()
         assert state["state"] == ("invalid" if wrong else "completed")
@@ -289,7 +289,7 @@ def test_worker_rechecks_active_context_and_shared_budget(settings, outcome):
 
             if outcome == "model_error":
                 provider = Unavailable()
-            assert run(Worker(app.state.hako_jobs, provider))
+            assert run(Worker.for_local_provider(app.state.hako_jobs, provider))
             assert lead.get(critical).json()["error_code"] == "ai_unavailable"
             with app.state.hako_jobs.database.transaction() as repo:
                 assert repo.connection.execute(
@@ -611,7 +611,7 @@ def test_critical_context_excludes_file_bytes_url_and_credentials(settings):
             for entry in mentor.get(url + "/history").json()
         )
         provider = CriticalFake()
-        assert run(Worker(app.state.hako_jobs, provider))
+        assert run(Worker.for_local_provider(app.state.hako_jobs, provider))
         proposal = lead.get(result + "/critical-review").json()["proposal_id"]
         assert mentor.get(path + "/proposals/" + proposal).status_code == 403
         payload, _ = provider.calls[0]
@@ -660,7 +660,7 @@ def test_v12_rollback_restores_v11_queue_schema(settings, monkeypatch):
     db.initialize()
     db.initialize()
     with db.transaction() as repo:
-        assert repo.connection.execute("PRAGMA user_version").fetchone() == (21,)
+        assert repo.connection.execute("PRAGMA user_version").fetchone() == (22,)
         assert "result_review" in repo.connection.execute(query).fetchone()[0]
         assert repo.connection.execute("PRAGMA foreign_key_check").fetchall() == []
 

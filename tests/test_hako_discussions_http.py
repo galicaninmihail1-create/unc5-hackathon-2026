@@ -1,6 +1,7 @@
+import pytest
 from test_auth import browser, register
 from test_discussions import work_issue
-from test_execution import materialize
+from test_execution import add, materialize, resolve
 from test_lobby import joined
 from test_planning import create_app
 from test_sync import feed, snapshot
@@ -27,7 +28,9 @@ def test_group_http_round_trip_and_revoked_history(settings):
         response = lead.post(proposals, json={"problem_id": issue, "invitee_ids": [target]})
         assert response.status_code == 422
         command = {"problem_id": issue, "invitee_ids": [target], "intent": "propose_and_join"}
-        assert require(write(lead, proposals, "create", **command), 202) == {"status": "received"}
+        receipt = require(write(lead, proposals, "create", **command), 202)
+        assert receipt["status"] == "received"
+        assert require(write(lead, proposals, "create", **command), 202) == receipt
         assert require(lead.get(path + "/discussions"), 200) == []
         assert require(stranger.get(proposals), 200) == []
         received = require(member.get(proposals), 200)
@@ -115,7 +118,10 @@ def test_private_mini_http_reuses_message_history(settings):
         assert history["messages"][0]["reply_to"] == question["question_id"]
 
 
-def test_moderation_verdict_requires_bilateral_approval_and_independent_acceptance(settings):
+@pytest.mark.parametrize("verdict", ["justified", "insufficient", "unjustified"])
+def test_moderation_verdict_requires_bilateral_approval_and_independent_acceptance(
+    settings, verdict
+):
     app = create_app(settings)
     with browser(app) as lead, browser(app) as member, browser(app) as mentor:
         leader = register(lead, "lead").json()
@@ -151,6 +157,21 @@ def test_moderation_verdict_requires_bilateral_approval_and_independent_acceptan
             200,
         )
         group = path + "/discussions/" + accepted["discussion_id"]
+        invitation_url = group + "/invitations"
+        admissions = {
+            row["membership_id"]: row["admission_id"]
+            for row in require(lead.get(group + "/members"), 200)
+        }
+        require(
+            write(
+                lead,
+                group + "/messages",
+                "old-history",
+                body="Before removal",
+                expected_period=admissions[leader_id],
+            ),
+            201,
+        )
         target_period = next(
             row["admission_id"]
             for row in require(lead.get(group + "/members"), 200)
@@ -169,6 +190,12 @@ def test_moderation_verdict_requires_bilateral_approval_and_independent_acceptan
         assert member.get(group + "/messages").status_code == 404
         assert mentor.get(group + "/messages").status_code in {403, 404}
         assert require(lead.get(group), 200)["hold"] is True
+        invitation = {
+            "member_id": target_id,
+            "expected_roster_version": require(lead.get(group), 200)["version"],
+        }
+        assert write(lead, invitation_url, "while-held", **invitation).status_code == 409
+        assert require(member.get(proposals), 200) == []
 
         disputes = path + "/discussion-disputes"
         item = require(member.get(disputes), 200)[0]
@@ -226,14 +253,216 @@ def test_moderation_verdict_requires_bilateral_approval_and_independent_acceptan
                 "verdict",
                 action="resolve",
                 expected_version=3,
-                verdict="justified",
+                verdict=verdict,
                 reason="Independent review",
             ),
             200,
         )
-        assert final["hold"] is False
+        assert final["hold"] is (verdict != "justified")
         assert require(lead.get(group), 200)["status"] == "active"
         assert member.get(group).status_code == 404
+        invitation["expected_roster_version"] = require(lead.get(group), 200)["version"]
+        fresh = write(lead, invitation_url, "fresh-invitation", **invitation)
+        if verdict != "unjustified":
+            assert fresh.status_code == 409
+            assert require(member.get(proposals), 200) == []
+        else:
+            require(fresh, 202)
+            new = require(member.get(proposals), 200)[0]
+            assert new["id"] != proposal["id"]
+            require(
+                write(
+                    member,
+                    proposals + "/" + new["id"] + "/decisions",
+                    "fresh-accept",
+                    semantic_version=new["version"],
+                    expected_decision_version=new["decision_version"],
+                    action="accept",
+                ),
+                200,
+            )
+            assert require(member.get(group + "/messages"), 200)["messages"] == []
+        if verdict == "insufficient":
+            statement = require(
+                write(
+                    member,
+                    action,
+                    "objection",
+                    action="object",
+                    expected_version=final["version"],
+                    reason="Additional verified context",
+                ),
+                200,
+            )
+            assert statement["hold"]
+            assert require(lead.get(dispute), 200)["materials"] == []
+            replacement = require(
+                write(
+                    lead,
+                    action,
+                    "new-round",
+                    action="nominate",
+                    candidate_id=mentor_id,
+                    expected_version=statement["version"],
+                ),
+                200,
+            )
+            assert replacement["status"] == "appointment_pending"
+            assert replacement["hold"]
+            assert "resolve" not in require(mentor.get(dispute), 200)["allowed_actions"]
+            assert require(mentor.get(dispute), 200)["materials"] == []
+
+
+def test_parallel_ballots_identify_distinct_work_problems(settings):
+    app = create_app(settings)
+    with browser(app) as lead, browser(app) as member, browser(app) as observer:
+        register(lead, "lead")
+        register(member, "member")
+        register(observer, "observer")
+        path, task_url, issue = work_issue(lead, member)
+        target = next(
+            row["id"]
+            for row in require(lead.get(path + "/members"), 200)
+            if row["role"] == "member"
+        )
+        joined(lead, observer, path)
+        card = require(add(lead, task_url, 3, "Need a test dataset", key="second-blocker"), 200)
+        second = next(row["id"] for row in card["execution"]["blockers"] if row["id"] != issue)
+        proposals = path + "/discussion-proposals"
+        receipts = {
+            problem: require(
+                write(lead, proposals, key, problem_id=problem, invitee_ids=[target]), 202
+            )["request_ref"]
+            for problem, key in [(issue, "issue-one"), (second, "issue-two")]
+        }
+        assert len(set(receipts.values())) == 2
+        author_views = require(lead.get(proposals), 200)
+        assert {p["problem"]["id"]: p["request_ref"] for p in author_views} == receipts
+        views = require(member.get(proposals), 200)
+        assert {p["problem"]["description"] for p in views} == {
+            "Need a compatible contract",
+            "Need a test dataset",
+        }
+        assert all(p["request_ref"] is None and target in p["proposed_member_ids"] for p in views)
+        assert all("accept" in p["allowed_decisions"] for p in views)
+        assert require(observer.get(proposals), 200) == []
+        assert observer.get(proposals + "/" + views[0]["id"]).status_code == 404
+
+
+def test_observation_keeps_episode_and_confirmed_recurrence_preserves_identity(settings):
+    app = create_app(settings)
+    with browser(app) as lead, browser(app) as member:
+        register(lead, "lead")
+        register(member, "member")
+        _, task_url, issue = work_issue(lead, member)
+        episodes = task_url + "/blockers/"
+        endpoint = episodes + issue + "/observations"
+        data = {"expected_version": 3, "observation": "The original error persists"}
+        same = require(write(lead, endpoint, "repeat", relationship="same_episode", **data), 200)
+        assert [row["id"] for row in same["execution"]["blockers"]] == [issue]
+        assert (
+            write(
+                lead,
+                endpoint,
+                "open",
+                relationship="confirmed_recurrence",
+                **(data | {"expected_version": same["version"]}),
+            ).status_code
+            == 409
+        )
+        cleared = require(resolve(lead, task_url, issue, same["version"]), 200)
+        recurrence = {
+            "expected_version": cleared["version"],
+            "observation": "Reproduced after fix",
+            "relationship": "confirmed_recurrence",
+        }
+        result = require(write(lead, endpoint, "recurrence", **recurrence), 200)
+        assert require(write(lead, endpoint, "recurrence", **recurrence), 200) == result
+        new = result["execution"]["blockers"][0]["id"]
+        assert new != issue
+        assert require(member.get(episodes + new + "/episode"), 200) == {
+            "episode_id": new,
+            "canonical_id": issue,
+            "previous_id": issue,
+            "resolved": False,
+        }
+        assert (
+            write(
+                lead,
+                endpoint,
+                "double",
+                **(
+                    recurrence
+                    | {
+                        "expected_version": result["version"],
+                    }
+                ),
+            ).status_code
+            == 409
+        )
+
+
+def test_summary_revision_checks_predecessor_visibility_before_conflict(settings):
+    from uuid import uuid4
+
+    app = create_app(settings)
+    with browser(app) as lead, browser(app) as member:
+        register(lead, "lead")
+        register(member, "member")
+        path, _, issue = work_issue(lead, member)
+        people = {row["role"]: row["id"] for row in require(lead.get(path + "/members"), 200)}
+        proposals = path + "/discussion-proposals"
+        require(
+            write(
+                lead,
+                proposals,
+                "proposal",
+                problem_id=issue,
+                invitee_ids=[people["member"]],
+                intent="propose_and_join",
+            ),
+            202,
+        )
+        ballot = require(member.get(proposals), 200)[0]
+        accepted = require(
+            write(
+                member,
+                proposals + "/" + ballot["id"] + "/decisions",
+                "vote",
+                semantic_version=1,
+                expected_decision_version=0,
+                action="accept",
+            ),
+            200,
+        )
+        group = path + "/discussions/" + accepted["discussion_id"]
+        scope = require(lead.get(group), 200)
+        message = require(
+            write(
+                lead,
+                group + "/messages",
+                "source",
+                body="Shared evidence",
+                expected_period=scope["admission_id"],
+            ),
+            201,
+        )
+        base = {
+            "body": "Summary revision",
+            "sources": [{"kind": "message", "id": message["id"]}],
+            "expected_roster_version": scope["version"],
+        }
+        endpoint = group + "/results"
+        lead_body = base | {"recipient_ids": [people["teamlead"]]}
+        initial = require(write(lead, endpoint, "initial", **lead_body), 201)
+        revise = lead_body | {"supersedes": initial["id"]}
+        require(write(lead, endpoint, "revision", **revise), 201)
+        assert write(lead, endpoint, "competing", **revise).status_code == 409
+        member_body = base | {"recipient_ids": [people["member"]]}
+        hidden = write(member, endpoint, "hidden", supersedes=initial["id"], **member_body)
+        absent = write(member, endpoint, "absent", supersedes=str(uuid4()), **member_body)
+        assert hidden.status_code == absent.status_code == 404
+        assert hidden.json()["error"] == absent.json()["error"]
 
 
 def test_deleted_project_does_not_restore_group_by_replaying_write(settings):
@@ -298,10 +527,20 @@ def test_http_task_package_is_private_and_expires(settings, monkeypatch):
         address = endpoint + "/" + package["package_id"]
         assert require(lead.get(address), 200) == package
         assert member.get(address).status_code == 404
+        download = address + "/download"
+        version = {"version": package["version"]}
+        exported = lead.get(download, params=version)
+        assert require(exported, 200) == package
+        assert exported.headers["cache-control"] == "no-store"
+        assert exported.headers["content-disposition"].startswith("attachment;")
+        assert member.get(download, params=version).status_code == 404
+        assert lead.get(download, params={"version": version["version"] + 1}).status_code == 409
         monkeypatch.setattr(hako_packages, "time", lambda: package["expires_at"])
         expired = lead.get(address)
         assert expired.status_code == 409
         assert expired.json()["error"]["code"] == "package_expired"
+        assert member.get(download, params=version).status_code == 404
+        assert lead.get(download, params=version).status_code == 409
 
 
 def test_revision_invalidates_previous_agreement_without_activating_group(settings):

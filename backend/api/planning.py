@@ -1,20 +1,23 @@
 """Authenticated planning routes and safe starting of working tasks."""
 
-from typing import Annotated
+from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Header, Request
+from fastapi import APIRouter, Depends, Header, Request, Response
 
 from backend.api.auth import Auth, CookieToken, CurrentUser, project_access, require_csrf
 from backend.api.execution_models import (
     ActionAvailability,
     BlockerWrite,
+    ProblemEpisode,
+    ProblemObservation,
     ResolveBlocker,
     TaskBlocker,
     TaskHistoryEntry,
     TransitionWrite,
 )
 from backend.api.hako import JOB_UNAVAILABLE_RESPONSE, Jobs, JobView, Key, Limit, Offset, Start
+from backend.api.lobby_models import LobbyModel
 from backend.api.models import ErrorResponse
 from backend.api.plan_models import ApprovePlan, DraftWrite, ExpectedVersion, PlannedTask
 from backend.api.plan_responses import (
@@ -138,6 +141,44 @@ def require_project_member(project_id: str, user: CurrentUser, auth: Auth) -> No
     auth.project_role(user.id, project_id)
 
 
+class MentorSummaryItem(LobbyModel):
+    task_id: UUID
+    title: str
+    expected_result: str
+    status: str
+    version: int
+
+
+class MentorSummarySource(LobbyModel):
+    task_id: UUID
+    version: int
+    criterion_ids: list[UUID]
+
+
+class ScopedMentorSummary(LobbyModel):
+    scope: Literal["task"] = "task"
+    items: list[MentorSummaryItem]
+    source_refs: list[MentorSummarySource]
+    allowed_actions: list[str]
+
+
+@router.get(
+    "/mentor/summary",
+    response_model=ScopedMentorSummary,
+    dependencies=[Depends(require_project_member)],
+)
+def mentor_summary(
+    project_id: str,
+    task_id: UUID,
+    service: Planning,
+    user: CurrentUser,
+    token: CookieToken,
+    response: Response,
+) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    return service.mentor_summary(project_id, user.id, str(task_id), token)
+
+
 @router.get(
     "/tasks/me",
     response_model=list[PlannedTask],
@@ -208,6 +249,33 @@ def add_blocker(
     token: CookieToken,
 ) -> dict:
     return service.change_task(project_id, user.id, str(task_id), body, key, token)
+
+
+@execution.get("/blockers/{blocker_id}/episode", response_model=ProblemEpisode)
+def problem_episode(
+    project_id: str, task_id: UUID, blocker_id: UUID, service: Planning, user: CurrentUser
+) -> dict:
+    return service.problem_episode(project_id, user.id, str(task_id), str(blocker_id))
+
+
+@execution.post(
+    "/blockers/{blocker_id}/observations",
+    response_model=PlannedTask,
+    response_model_exclude_unset=True,
+)
+def observe_problem(
+    project_id: str,
+    task_id: UUID,
+    blocker_id: UUID,
+    service: Planning,
+    user: CurrentUser,
+    body: ProblemObservation,
+    key: Key,
+    token: CookieToken,
+) -> dict:
+    return service.change_task(
+        project_id, user.id, str(task_id), body, key, token, blocker_id=str(blocker_id)
+    )
 
 
 @execution.post(

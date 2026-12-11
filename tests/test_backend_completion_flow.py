@@ -25,7 +25,7 @@ def test_project_from_registration_to_human_verified_result(settings):
         require(save_skills(reviewer, path, availability=[INTERVAL]), 200)
 
         case = require(upload(lead, path, "case.txt", TEXT.encode()), 201)
-        assert run(Worker(app.state.hako_jobs, Fake()))
+        assert run(Worker.for_local_provider(app.state.hako_jobs, Fake()))
         analysis = first_job(lead, path)
         assert analysis["state"] == "succeeded"
         proposal = require(lead.get(path + "/proposals/" + analysis["proposal_id"]), 200)
@@ -63,7 +63,7 @@ def test_project_from_registration_to_human_verified_result(settings):
 
         critical = result + "/critical-review"
         require(write(lead, critical, "review", expected_version=5), 202)
-        assert run(Worker(app.state.hako_jobs, CriticalFake()))
+        assert run(Worker.for_local_provider(app.state.hako_jobs, CriticalFake()))
         state = require(lead.get(critical), 200)
         assert state["state"] == "completed"
         resolution = {

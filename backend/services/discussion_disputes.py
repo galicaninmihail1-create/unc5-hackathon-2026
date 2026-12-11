@@ -12,13 +12,22 @@ def _case(conn: Connection, project: str, user: str, dispute: str) -> Row:
     conn.row_factory = Row
     item = conn.execute(
         """SELECT d.*,author.user_id AS initiator,target.user_id AS subject,
-                  r.candidate_id,r.proposed_by,r.version,r.party_approved,r.candidate_accepted,
-                  r.verdict,r.candidate_epoch,c.user_id AS reviewer,c.state,c.role,
-                  coalesce(e.version,0) AS epoch
+                  r.candidate_id,r.proposed_by,r.version AS review_version,
+                  max(coalesce(r.version,0),coalesce((
+                      SELECT max(m.version) FROM discussion_dispute_materials m
+                      WHERE m.dispute_id=d.id),0)) AS version,
+                  r.party_approved,r.candidate_accepted,
+                  r.verdict,r.rationale,r.candidate_epoch,c.user_id AS reviewer,c.state,c.role,
+                  coalesce(e.version,0) AS epoch,s.dispute_id IS NOT NULL AS settled,
+                  EXISTS (SELECT 1 FROM discussion_dispute_materials m
+                      WHERE m.dispute_id=d.id AND m.kind='decline') AS declined,
+                  NOT EXISTS (SELECT 1 FROM discussion_periods p
+                      WHERE p.discussion_id=d.discussion_id AND p.member_id=c.id) AS independent
            FROM discussion_moderation d
            JOIN project_memberships author ON author.id=d.author_id
            JOIN project_memberships target ON target.id=d.target_id
            LEFT JOIN discussion_dispute_reviews r ON r.dispute_id=d.id
+           LEFT JOIN discussion_dispute_settlements s ON s.dispute_id=d.id
            LEFT JOIN project_memberships c ON c.id=r.candidate_id
            LEFT JOIN sync_membership_epochs e ON e.membership_id=c.id
            WHERE d.id=? AND d.project_id=?""",
@@ -36,29 +45,41 @@ def _assigned(item: Row, user: str) -> bool:
         user == item["reviewer"]
         and item["state"] == "active"
         and item["candidate_epoch"] == item["epoch"]
+        and item["role"] in {"mentor", "member", "teamlead"}
+        and item["independent"]
     )
 
 
 def _view(item: Row, user: str) -> dict:
     party = user in (item["initiator"], item["subject"])
+    assigned = _assigned(item, item["reviewer"])
     status = item["verdict"]
     if status is None:
-        status = "open" if item["candidate_id"] is None else "appointment_pending"
-        if item["candidate_accepted"] and item["party_approved"]:
+        status = "appointment_pending" if assigned else "open"
+        if assigned and item["candidate_accepted"] and item["party_approved"]:
             status = "under_review"
     actions = []
+    if party and (status == "open" or item["verdict"] == "insufficient"):
+        actions.append("nominate")
     if item["verdict"] is None:
-        if party and item["candidate_id"] is None:
-            actions.append("nominate")
-        if party and not item["party_approved"] and item["proposed_by"] not in (None, user):
+        if party and assigned and not item["party_approved"] and item["proposed_by"] != user:
             actions.append("approve")
         if _assigned(item, user) and item["party_approved"]:
             actions.append("resolve" if item["candidate_accepted"] else "accept")
+    if party and item["verdict"] not in {"justified", "unjustified"}:
+        actions.append("submit_statement")
+        if user == item["subject"]:
+            actions.append("object")
+    if item["verdict"] == "unjustified" and not item["settled"]:
+        if user == item["subject"] and not item["declined"]:
+            actions.append("decline_return")
+        if user == item["initiator"] and item["declined"]:
+            actions.append("settle")
     return {
         "dispute_id": item["id"],
         "version": item["version"] or 0,
         "status": status,
-        "hold": item["verdict"] != "justified",
+        "hold": item["verdict"] != "justified" and not item["settled"],
         "allowed_actions": actions,
         "reason": item["reason"] if _assigned(item, user) and item["candidate_accepted"] else None,
     }
@@ -74,7 +95,10 @@ def list_for_user(conn: Connection, project: str, user: str, limit: int, offset:
            LEFT JOIN project_memberships c ON c.id=r.candidate_id
            LEFT JOIN sync_membership_epochs e ON e.membership_id=c.id
            WHERE d.project_id=? AND (a.user_id=? OR t.user_id=? OR (
-                 c.user_id=? AND c.state='active' AND r.candidate_epoch=coalesce(e.version,0)))
+                 c.user_id=? AND c.state='active' AND c.role IN ('mentor','member','teamlead')
+                 AND r.candidate_epoch=coalesce(e.version,0)
+                 AND NOT EXISTS (SELECT 1 FROM discussion_periods p
+                     WHERE p.discussion_id=d.discussion_id AND p.member_id=c.id)))
            ORDER BY d.rowid DESC LIMIT ? OFFSET ?""",
         (project, user, user, user, limit, offset),
     ).fetchall()
@@ -82,7 +106,22 @@ def list_for_user(conn: Connection, project: str, user: str, limit: int, offset:
 
 
 def read(conn: Connection, project: str, user: str, dispute: str) -> dict:
-    return _view(_case(conn, project, user, dispute), user)
+    item = _case(conn, project, user, dispute)
+    view = _view(item, user)
+    side = "subject" if user == item["subject"] else "initiator"
+    view["materials"] = [
+        dict(row)
+        for row in conn.execute(
+            """SELECT side,kind,body FROM discussion_dispute_materials WHERE dispute_id=?
+               AND (side=? OR ?) ORDER BY version""",
+            (
+                dispute,
+                side if user in (item["subject"], item["initiator"]) else None,
+                _assigned(item, user) and item["candidate_accepted"],
+            ),
+        )
+    ]
+    return view
 
 
 def _candidate(conn: Connection, project: str, case: Row, member: str) -> int:
@@ -126,20 +165,57 @@ def act(
     if prior:
         if prior[0] != digest:
             raise DomainError("idempotency_conflict", "Ключ связан с другим запросом.")
-        return current
+        return read(conn, project, user, dispute)
     if action not in current["allowed_actions"]:
         raise DomainError("moderation_action_unavailable", "Действие недоступно.", 403)
     if current["version"] != expected_version:
         raise DomainError("version_conflict", "Разбор изменился.")
-    if action == "nominate":
+    if action in {"submit_statement", "object", "decline_return", "settle"}:
+        next_version = expected_version + 1
+        if action == "settle":
+            conn.execute("INSERT INTO discussion_dispute_settlements VALUES (?,?)", (dispute, now))
+            group = item["discussion_id"]
+            state = conn.execute("SELECT state FROM discussions WHERE id=?", (group,)).fetchone()[0]
+            if state == "restricted" and not discussions._held(conn, group):
+                discussions._archive(conn, group)
+            discussions._advance_roster(conn, group)
+        else:
+            kind = {
+                "submit_statement": "statement",
+                "object": "objection",
+                "decline_return": "decline",
+            }[action]
+            side = "subject" if user == item["subject"] else "initiator"
+            body = discussions._text(reason, 1000) if reason is not None else ""
+            conn.execute(
+                "INSERT INTO discussion_dispute_materials VALUES (?,?,?,?,?)",
+                (dispute, next_version, side, kind, body),
+            )
+        conn.execute(
+            "UPDATE discussion_dispute_reviews SET version=? WHERE dispute_id=?",
+            (next_version, dispute),
+        )
+    elif action == "nominate":
         if candidate is None:
             raise DomainError("moderation_candidate_required", "Укажите кандидата.", 422)
         epoch = _candidate(conn, project, item, candidate)
+        if item["review_version"] is not None:
+            previous = conn.execute(
+                "SELECT * FROM discussion_dispute_reviews WHERE dispute_id=?", (dispute,)
+            ).fetchone()
+            conn.execute(
+                "INSERT INTO discussion_dispute_rounds VALUES (?,?,?)",
+                (dispute, item["review_version"], encode(dict(previous))),
+            )
         conn.execute(
             """INSERT INTO discussion_dispute_reviews
                (dispute_id,candidate_id,candidate_epoch,proposed_by,version)
-               VALUES (?,?,?,?,1)""",
-            (dispute, candidate, epoch, user),
+               VALUES (?,?,?,?,?)
+               ON CONFLICT(dispute_id) DO UPDATE SET candidate_id=excluded.candidate_id,
+                   candidate_epoch=excluded.candidate_epoch,proposed_by=excluded.proposed_by,
+                   version=excluded.version,party_approved=0,candidate_accepted=0,
+                   verdict=NULL,rationale=NULL""",
+            (dispute, candidate, epoch, user, expected_version + 1),
         )
     else:
         member = item["candidate_id"]
@@ -160,6 +236,11 @@ def act(
             )
             if verdict == "justified":
                 discussions._advance_roster(conn, item["discussion_id"])
+                state = conn.execute(
+                    "SELECT state FROM discussions WHERE id=?", (item["discussion_id"],)
+                ).fetchone()[0]
+                if state == "restricted" and not discussions._held(conn, item["discussion_id"]):
+                    discussions._archive(conn, item["discussion_id"])
         else:
             raise DomainError("moderation_verdict_required", "Укажите решение и основание.", 422)
     conn.execute(

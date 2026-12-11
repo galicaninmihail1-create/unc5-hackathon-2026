@@ -21,3 +21,25 @@ DISPUTE_SCHEMA = (
         PRIMARY KEY(dispute_id,user_id,request_key)
     )""",
 )
+
+DISPUTE_CONTINUATION_SCHEMA = (
+    """CREATE TABLE discussion_dispute_rounds (
+        dispute_id TEXT NOT NULL REFERENCES discussion_moderation(id) ON DELETE CASCADE,
+        version INTEGER NOT NULL,
+        record TEXT NOT NULL CHECK(json_valid(record)),
+        PRIMARY KEY(dispute_id,version)
+    )""",
+    """CREATE TABLE discussion_dispute_settlements (
+        dispute_id TEXT PRIMARY KEY NOT NULL
+            REFERENCES discussion_moderation(id) ON DELETE CASCADE,
+        settled_at INTEGER NOT NULL
+    )""",
+    """CREATE TABLE discussion_dispute_materials (
+        dispute_id TEXT NOT NULL REFERENCES discussion_moderation(id) ON DELETE CASCADE,
+        version INTEGER NOT NULL,
+        side TEXT NOT NULL CHECK(side IN ('subject','initiator')),
+        kind TEXT NOT NULL CHECK(kind IN ('statement','objection','decline')),
+        body TEXT NOT NULL,
+        PRIMARY KEY(dispute_id,version)
+    )""",
+)

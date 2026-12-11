@@ -328,7 +328,7 @@ def test_migration_rollback_and_seed_do_not_publish_history(settings, monkeypatc
     db.initialize()
     db.initialize()
     with db.transaction() as repo:
-        assert repo.connection.execute("PRAGMA user_version").fetchone() == (21,)
+        assert repo.connection.execute("PRAGMA user_version").fetchone() == (22,)
         assert repo.connection.execute("PRAGMA foreign_key_check").fetchall() == []
         assert (
             repo.connection.execute("SELECT count(*) FROM membership_events").fetchone()[0] == count

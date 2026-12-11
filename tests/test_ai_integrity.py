@@ -87,7 +87,7 @@ def test_generation_failure_does_not_save_partial_advice(settings, failure, expe
         path = create(lead)
         case = manual(lead, path)
         start(lead, path, case).raise_for_status()
-        assert run(Worker(app.state.hako_jobs, Fake(failure, failure)))
+        assert run(Worker.for_local_provider(app.state.hako_jobs, Fake(failure, failure)))
         result = first_job(lead, path)
         assert result["state"] == "failed"
         assert result["error_code"] == expected
@@ -110,5 +110,5 @@ def test_provider_enforces_overall_deadline(settings):
         path = create(lead)
         case = manual(lead, path)
         start(lead, path, case).raise_for_status()
-        assert run(Worker(app.state.hako_jobs, Slow()))
+        assert run(Worker.for_local_provider(app.state.hako_jobs, Slow()))
         assert first_job(lead, path)["error_code"] == "ai_unavailable"

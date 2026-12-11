@@ -73,7 +73,7 @@ def test_historical_jobs_proposals_events_and_notifications_for_project_roles(se
         claimed = jobs.claim()
         assert claimed[0] == requested["id"]
         assert first_job(lead, path)["state"] == "running"
-        asyncio.run(Worker(jobs, Fake()).run(*claimed))
+        asyncio.run(Worker.for_local_provider(jobs, Fake()).run(*claimed))
         job = first_job(lead, path)
         assert job["state"] == "succeeded"
         proposal_id = job["proposal_id"]
@@ -100,7 +100,11 @@ def test_historical_jobs_proposals_events_and_notifications_for_project_roles(se
             ).fetchone() == (1, 3)
 
         failed_job = require(start(lead, path, case, "force", force=True), 202)
-        assert run(Worker(jobs, Fake(DomainError("ai_not_configured", PRIVATE_MARKER, 503))))
+        assert run(
+            Worker.for_local_provider(
+                jobs, Fake(DomainError("ai_not_configured", PRIVATE_MARKER, 503))
+            )
+        )
         with jobs.database.transaction(write=True) as repo:
             conn = repo.connection
             conn.execute(
@@ -154,7 +158,7 @@ def test_legacy_critical_decision_hides_execution_diagnostics(settings):
         endpoint = result + "/critical-review"
         job = require(write(lead, endpoint, "start", expected_version=5), 202)
         assert job["basis"]["result_id"] == result.rsplit("/", 1)[-1]
-        assert run(Worker(app.state.hako_jobs, Fake()))
+        assert run(Worker.for_local_provider(app.state.hako_jobs, Fake()))
         verdict(
             reviewer,
             result,
@@ -238,7 +242,7 @@ def test_distinct_public_terminal_states(settings, final_state):
         elif final_state == "stale":
             manual(lead, path, "New case", 1)
         else:
-            assert run(Worker(app.state.hako_jobs, Fake("invalid", "invalid")))
+            assert run(Worker.for_local_provider(app.state.hako_jobs, Fake("invalid", "invalid")))
         current = require(lead.get(path + "/jobs/" + first["id"]), 200)
         assert current["state"] == final_state
         assert (

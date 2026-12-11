@@ -116,7 +116,7 @@ def test_upload_runs_review_then_separate_manual_approval(settings):
         assert start(c, path, case).json()["id"] == queued["id"]
         assert start(c, path, case, force=True).json()["error"]["code"] == "idempotency_conflict"
         assert len(c.get(path + "/jobs").json()) == 1
-        assert run(Worker(app.state.hako_jobs, fake))
+        assert run(Worker.for_local_provider(app.state.hako_jobs, fake))
         job = first_job(c, path)
         assert job["state"] == "succeeded"
         lobby = snapshot(c, path)
@@ -156,7 +156,7 @@ def test_disabled_and_manual_path(settings):
         case = manual(c, path)
         job = first_job(c, path)
         assert job["state"] == "failed" and job["error_code"] == "ai_unavailable"
-        assert not run(Worker(app.state.hako_jobs, Fake()))
+        assert not run(Worker.for_local_provider(app.state.hako_jobs, Fake()))
         assert draft(c, path, case, [item(case)]).status_code == 200
         assert publish(c, path, case).status_code == 200
         state = snapshot(c, path)
@@ -193,7 +193,7 @@ def test_reclaim_unstarted_job_and_reject_old_worker(settings):
         new_job, token = recovery.claim()
         assert new_job == job and token != old_token
         assert recovery.complete(job, old_token, result={}) is False
-        asyncio.run(Worker(recovery, Fake()).run(new_job, token))
+        asyncio.run(Worker.for_local_provider(recovery, Fake()).run(new_job, token))
     with recovery.database.transaction() as repo:
         assert repo.connection.execute(
             "SELECT state, attempts FROM ai_jobs WHERE id=?", (job,)
@@ -232,7 +232,7 @@ def test_retry_policy_and_explicit_restart(settings, code, retries):
         register(c, "lead")
         path = create(c)
         case = manual(c, path)
-        worker = Worker(app.state.hako_jobs, fake)
+        worker = Worker.for_local_provider(app.state.hako_jobs, fake)
         assert run(worker)
         polled = first_job(c, path)
         assert polled["state"] == ("queued" if retries else "failed")
@@ -261,7 +261,7 @@ def test_worker_actual_timeout_does_not_retry(settings):
         register(c, "lead")
         path = create(c)
         manual(c, path)
-        assert run(Worker(app.state.hako_jobs, Slow()))
+        assert run(Worker.for_local_provider(app.state.hako_jobs, Slow()))
         assert first_job(c, path)["state"] == "failed"
         assert first_job(c, path)["error_code"] == "ai_unavailable"
 
@@ -283,7 +283,7 @@ def test_one_repair_then_invalid_proposal(settings, invalid, error):
         path = create(c)
         manual(c, path)
         fake = Fake(invalid, invalid)
-        assert run(Worker(app.state.hako_jobs, fake))
+        assert run(Worker.for_local_provider(app.state.hako_jobs, fake))
         assert [code for _, code in fake.calls] == [None, error]
         assert first_job(c, path)["state"] == "failed"
         proposal = c.get(path + "/proposals").json()[0]
@@ -302,7 +302,7 @@ def test_repair_success_atomic_budget_and_queue_limit(settings):
         blocked_case = manual(c, other)
         assert first_job(c, other)["error_code"] == "ai_unavailable"
         assert start(c, other, blocked_case).status_code == 503
-        worker = Worker(app.state.hako_jobs, fake)
+        worker = Worker.for_local_provider(app.state.hako_jobs, fake)
         assert run(worker)
         assert first_job(c, path)["state"] == "succeeded"
         assert start(c, path, case, force=True).status_code == 202
@@ -318,7 +318,7 @@ def test_budget_forbids_repair(settings):
         path = create(c)
         manual(c, path)
         fake = Fake("bad JSON")
-        assert run(Worker(app.state.hako_jobs, fake))
+        assert run(Worker.for_local_provider(app.state.hako_jobs, fake))
         assert len(fake.calls) == 1
         assert first_job(c, path)["error_code"] == "ai_unavailable"
 
@@ -337,9 +337,9 @@ def test_cancel_queued_and_hidden_resources(settings):
         c = a.post(path + "/jobs/" + job["id"] + "/cancel")
         assert c.status_code == 200 and c.json()["state"] == "canceled"
         assert snapshot(a, path)["case_analysis_status"] == "canceled"
-        assert not run(Worker(app.state.hako_jobs, Fake()))
+        assert not run(Worker.for_local_provider(app.state.hako_jobs, Fake()))
         assert start(a, path, case).status_code == 202
-        assert run(Worker(app.state.hako_jobs, Fake()))
+        assert run(Worker.for_local_provider(app.state.hako_jobs, Fake()))
         proposal = a.get(path + "/proposals").json()[0]
         assert b.get(path + "/proposals").status_code == 404
         assert b.get(other + "/proposals/" + proposal["id"]).status_code == 404
@@ -369,7 +369,7 @@ def test_finish_rechecks_context_and_authority(settings, event):
         case = manual(lead, path)
         job = first_job(lead, path)
         with ThreadPoolExecutor(max_workers=1) as pool:
-            work = pool.submit(run, Worker(app.state.hako_jobs, Held()))
+            work = pool.submit(run, Worker.for_local_provider(app.state.hako_jobs, Held()))
             try:
                 assert entered.wait(5)
                 if event == "cancel":
@@ -448,7 +448,7 @@ def test_stale_proposal_preserves_manual_work_and_context_does_not_leak(settings
         assert draft(c, path, case, [team_item]).status_code == 200
         assert start(c, path, case, key="manual").status_code == 202
         fake = Fake()
-        assert run(Worker(app.state.hako_jobs, fake))
+        assert run(Worker.for_local_provider(app.state.hako_jobs, fake))
         context, _ = fake.calls[0]
         assert warning in context["untrusted_case"]["text"]
         assert "PRIVATE-REASON" not in json.dumps(context)
@@ -472,7 +472,7 @@ def test_too_large_context_is_never_truncated(settings):
         path = create(c)
         manual(c, path, "A" * 80000)
         fake = Fake()
-        assert run(Worker(app.state.hako_jobs, fake))
+        assert run(Worker.for_local_provider(app.state.hako_jobs, fake))
         assert not fake.calls
         assert first_job(c, path)["error_code"] == "ai_context_unavailable"
 
@@ -503,7 +503,7 @@ def test_v7_migration_preserves_data_and_rolls_back(settings, monkeypatch):
     db.initialize()
     with db.transaction() as repo:
         conn = repo.connection
-        assert conn.execute("PRAGMA user_version").fetchone() == (21,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (22,)
         assert conn.execute("SELECT count(*) FROM ai_jobs").fetchone() == (0,)
         assert conn.execute("SELECT data FROM projects").fetchone() == ('{"name":"old"}',)
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
@@ -565,7 +565,7 @@ def test_accept_appends_pending_items_to_existing_manual_draft(settings):
         )
         initial = draft(c, path, case, [existing]).json()["items"][0]
         assert start(c, path, case).status_code == 202
-        assert run(Worker(app.state.hako_jobs, Fake()))
+        assert run(Worker.for_local_provider(app.state.hako_jobs, Fake()))
         proposal = c.get(path + "/proposals").json()[0]
         assert review(c, path, proposal, version=0, key="stale-version").status_code == 409
         accepted = review(c, path, proposal, version=1)

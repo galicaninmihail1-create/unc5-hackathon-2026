@@ -458,7 +458,7 @@ def test_v19_migration_rollback_preserves_v18_material_and_events(settings, monk
     db.initialize()
     with db.transaction() as repo:
         conn = repo.connection
-        assert conn.execute("PRAGMA user_version").fetchone() == (21,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (22,)
         assert conn.execute("SELECT id,original FROM case_versions").fetchall() == old
         assert (
             conn.execute("SELECT * FROM sync_events ORDER BY ordinal").fetchall() == before_events
@@ -466,6 +466,76 @@ def test_v19_migration_rollback_preserves_v18_material_and_events(settings, monk
         assert conn.execute("SELECT count(*) FROM discussions").fetchone() == (0,)
         assert conn.execute("PRAGMA quick_check").fetchone() == ("ok",)
         assert not conn.execute("PRAGMA foreign_key_check").fetchall()
+
+
+def test_v22_upgrade_is_atomic_and_preserves_existing_dispute_and_blob(settings, monkeypatch):
+    from sqlite3 import OperationalError
+
+    from test_cases import upload
+
+    from backend.database import store
+
+    app = create_app(settings)
+    db = app.state.auth.database
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "SCHEMA_VERSION", 21)
+        with browser(app) as lead, browser(app) as member:
+            register(lead, "lead")
+            register(member, "member")
+            path, _, issue = work_issue(lead, member)
+            people = {row["role"]: row["id"] for row in require(lead.get(path + "/members"), 200)}
+            project = path.rsplit("/", 1)[-1]
+            require(upload(lead, path, "upgrade.txt", b"v21 history", version=1), 201)
+            with db.transaction(write=True) as repo:
+                conn = repo.connection
+                conn.execute(
+                    "INSERT INTO discussions (id,project_id,issue_id,state) "
+                    "VALUES ('g',?,?,'active')",
+                    (project, issue),
+                )
+                conn.execute(
+                    "INSERT INTO discussion_moderation VALUES ('case','g',?,?,?,?,?)",
+                    (project, people["member"], people["teamlead"], "Prior decision", NOW),
+                )
+
+    def snapshot(conn):
+        return [
+            conn.execute("SELECT id,original FROM case_versions ORDER BY rowid").fetchall(),
+            conn.execute("SELECT * FROM discussion_moderation").fetchall(),
+        ]
+
+    with db.transaction() as repo:
+        original = snapshot(repo.connection)
+        assert any(row[1] == b"v21 history" for row in original[0])
+        assert original[1]
+    with monkeypatch.context() as patch:
+        patch.setattr(
+            store, "PROBLEM_EPISODE_SCHEMA", (*store.PROBLEM_EPISODE_SCHEMA, "INVALID DDL")
+        )
+        with pytest.raises(OperationalError):
+            db.initialize()
+    with db.transaction() as repo:
+        conn = repo.connection
+        assert conn.execute("PRAGMA user_version").fetchone() == (21,)
+        assert (
+            conn.execute("SELECT 1 FROM sqlite_schema WHERE name='problem_recurrences'").fetchone()
+            is None
+        )
+        assert (
+            conn.execute(
+                "SELECT 1 FROM sqlite_schema WHERE name='discussion_dispute_rounds'"
+            ).fetchone()
+            is None
+        )
+        assert snapshot(conn) == original
+    db.initialize()
+    db.initialize()
+    with db.transaction() as repo:
+        conn = repo.connection
+        assert snapshot(conn) == original
+        assert conn.execute("PRAGMA user_version").fetchone() == (22,)
+        assert conn.execute("PRAGMA quick_check").fetchone() == ("ok",)
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
 
 def test_expiry_cancel_and_activation_publish_are_transactional(settings, monkeypatch):
@@ -811,6 +881,8 @@ def test_project_exclusion_invalidates_close_votes_and_leaves_hold(settings):
 
         removal = lead.delete(path + "/members/" + members[first_id])
         assert removal.status_code == 204, removal.text
+        readmitted = joined(lead, first, path)
+        assert readmitted["id"] == members[first_id]
         with db.transaction(write=True) as repo:
             conn = repo.connection
             assert discussions.invitation(conn, project, lead_id, close, NOW)["state"] == "stale"
@@ -828,3 +900,16 @@ def test_project_exclusion_invalidates_close_votes_and_leaves_hold(settings):
                     now=NOW,
                 )
             assert conn.execute("SELECT state FROM discussions").fetchone()[0] == "active"
+            with pytest.raises(DomainError) as denied:
+                discussions.propose_change(
+                    conn,
+                    project,
+                    lead_id,
+                    group,
+                    "readmitted-project-member",
+                    kind="join",
+                    target=members[first_id],
+                    expected_roster_version=roster(conn, group),
+                    now=NOW,
+                )
+            assert denied.value.code == "proposal_not_open"

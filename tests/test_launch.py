@@ -354,7 +354,7 @@ def test_all_launch_ops_use_single_worker_and_human_approval(settings):
         roles = {"assignments": [assignment(m, req) for m in members]}
         variants = {"concepts": [option(req), option(req, "Local notebook")]}
         fake = LaunchFake(roles, variants, roles)
-        worker = Worker(app.state.hako_jobs, fake)
+        worker = Worker.for_local_provider(app.state.hako_jobs, fake)
         assert (
             start_launch(lead, path, case, "/working-roles/generate", "role-job").status_code == 202
         )
@@ -418,7 +418,7 @@ def test_invalid_ai_reference_repair_and_do_not_replace_manual_draft(settings):
             {"assignments": [assignment({"id": str(uuid4())}, req)]},
             {"assignments": [assignment(members[0], req, primary="Backend specialist")]},
         )
-        assert run(Worker(app.state.hako_jobs, fake))
+        assert run(Worker.for_local_provider(app.state.hako_jobs, fake))
         assert [x[2] for x in fake.calls] == [None, "invalid_role_member"]
         proposal = lead.get(path + "/proposals").json()[0]
         denied = review(lead, path, proposal, version=1)
@@ -461,7 +461,7 @@ def test_launch_worker_drops_stale_or_canceled_result(settings, change):
         job = start_launch(lead, path, case, endpoint).json()
         fake = Held({"assignments": [assignment(m, req) for m in members]})
         with ThreadPoolExecutor(max_workers=1) as pool:
-            future = pool.submit(run, Worker(app.state.hako_jobs, fake))
+            future = pool.submit(run, Worker.for_local_provider(app.state.hako_jobs, fake))
             try:
                 assert entered.wait(6)
                 if change == "skills":
@@ -573,7 +573,7 @@ def test_v8_migrates_nonempty_queue_and_rolls_back(settings, monkeypatch):
     db.initialize()
     with db.transaction() as repo:
         conn = repo.connection
-        assert conn.execute("PRAGMA user_version").fetchone() == (21,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (22,)
         assert conn.execute("SELECT id,operation FROM ai_jobs").fetchone() == ("j", "case_analysis")
         assert conn.execute("SELECT job_id,total_tokens FROM ai_usage").fetchone() == ("j", 42)
         assert conn.execute("SELECT job_id,applied_launch_id FROM ai_proposals").fetchone() == (
@@ -592,7 +592,7 @@ def test_stale_saved_proposal_cannot_replace_roles(settings):
         path, case, req, members = initialize(lead)
         assert start_launch(lead, path, case, "/working-roles/generate").status_code == 202
         assert run(
-            Worker(
+            Worker.for_local_provider(
                 app.state.hako_jobs,
                 LaunchFake(
                     {
@@ -651,7 +651,7 @@ def test_foreign_requirement_and_incomplete_model_concepts(settings):
             {"concepts": [option(foreign), option(req)]},
             {"concepts": [incomplete, option(req, "Valid")]},
         )
-        assert run(Worker(app.state.hako_jobs, fake))
+        assert run(Worker.for_local_provider(app.state.hako_jobs, fake))
         current = first_job(lead, path)
         assert current["error_code"] == "ai_response_invalid"
         proposal = lead.get(path + "/proposals/" + current["proposal_id"]).json()

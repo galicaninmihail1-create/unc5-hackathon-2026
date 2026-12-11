@@ -5,7 +5,7 @@ from graphlib import TopologicalSorter
 from sqlite3 import Connection
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
-from backend.api.execution_models import Action, BlockerWrite
+from backend.api.execution_models import Action, BlockerWrite, ProblemObservation
 from backend.database.membership import record_event
 from backend.database.store import Repository
 from backend.services.critical_review import signed_is_current
@@ -384,6 +384,50 @@ def resolve_blocker(
     ).fetchone():
         raise DomainError("blocker_not_active", "Блокировка уже устранена.")
     raise not_found("Причина блокировки")
+
+
+def observe_problem(
+    conn: Connection,
+    task: dict,
+    episode: str,
+    command: ProblemObservation,
+    actor: str,
+    at: str,
+) -> tuple[str, str]:
+    project = task["project_id"]
+    prior = conn.execute(
+        """SELECT b.kind,b.related_task_id,b.resolved_at,coalesce(r.canonical_id,b.id)
+           FROM task_blockers b LEFT JOIN problem_recurrences r ON r.episode_id=b.id
+           WHERE b.id=? AND b.project_id=? AND b.task_id=? AND b.plan_id=?""",
+        (episode, project, task["id"], task["plan_id"]),
+    ).fetchone()
+    if prior is None:
+        raise not_found("Рабочая проблема")
+    kind, related, resolved, canonical = prior
+    if command.relationship == "same_episode":
+        if resolved is not None:
+            raise DomainError("blocker_not_active", "Эпизод уже устранён.")
+        return "blocker_observed", episode
+    if resolved is None:
+        raise DomainError("episode_still_open", "Эта проблема ещё не устранена.")
+    if conn.execute("SELECT 1 FROM problem_recurrences WHERE previous_id=?", (episode,)).fetchone():
+        raise DomainError("episode_superseded", "Для проблемы уже зарегистрирован новый эпизод.")
+    next_episode = add_blocker(
+        conn,
+        task,
+        BlockerWrite(
+            expected_version=command.expected_version,
+            kind=kind,
+            description=command.observation,
+            related_task_id=related,
+        ),
+        actor,
+        at,
+    )
+    conn.execute(
+        "INSERT INTO problem_recurrences VALUES (?,?,?)", (next_episode, canonical, episode)
+    )
+    return "blocker_recurred", next_episode
 
 
 def record_task_change(

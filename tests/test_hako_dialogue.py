@@ -37,7 +37,7 @@ def setup_dialogue(settings, *, offline=True, **kwargs):
     jobs = app.state.hako_jobs
     jobs.clock = Clock()
     reply = AsyncMock(return_value=REPLY)
-    return app, jobs, reply, Worker(jobs, Fake(), offline_reply=reply)
+    return app, jobs, reply, Worker.for_local_provider(jobs, Fake(), offline_reply=reply)
 
 
 def request(client, url, source, key="answer"):
@@ -356,7 +356,7 @@ def test_upgrade_v15_preserves_chat_critical_review_and_queue_after_rollback(set
             _, result, _, _ = prepare(lead, path, root)
             critical = result + "/critical-review"
             pending = require(write(lead, critical, "before-upgrade", expected_version=5), 202)
-            assert run(Worker(jobs, CriticalFake()))
+            assert run(Worker.for_local_provider(jobs, CriticalFake()))
             assert require(lead.get(critical))["state"] == "completed"
             url = messages(path, spaces(lead, path)["private"])
             source = require(send(lead, url, "legacy", "Existing v15 history"), 201)
@@ -416,12 +416,12 @@ def test_upgrade_v15_preserves_chat_critical_review_and_queue_after_rollback(set
         assert replay["id"] == pending["id"] and replay["state"] == "succeeded"
     with db.transaction() as repo:
         conn = repo.connection
-        assert conn.execute("PRAGMA user_version").fetchone() == (21,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (22,)
         assert conn.execute("PRAGMA quick_check").fetchone() == ("ok",)
         assert not conn.execute("PRAGMA foreign_key_check").fetchall()
         assert conn.execute(
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
-        ).fetchone() == (79,)
+        ).fetchone() == (83,)
 
 
 def test_shared_budget_enforced_without_project_availability_signal(settings):
@@ -643,6 +643,10 @@ def test_v18_legacy_team_reply_retained_but_not_served_or_reused(settings, monke
             conn = repo.connection
             original = conn.execute("SELECT id,original FROM case_versions").fetchall()
             for table in (
+                "problem_recurrences",
+                "discussion_dispute_materials",
+                "discussion_dispute_settlements",
+                "discussion_dispute_rounds",
                 "discussion_dispute_requests",
                 "discussion_dispute_reviews",
                 "hako_diagnostic_attempts",

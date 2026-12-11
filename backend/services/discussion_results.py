@@ -128,14 +128,6 @@ def publish(
         periods[m]["ceiling"] is not None for m in recipients
     ):
         raise not_found("Получатель")
-    if (
-        supersedes is not None
-        and conn.execute(
-            "SELECT 1 FROM discussion_results WHERE supersedes=?", (supersedes,)
-        ).fetchone()
-    ):
-        raise DomainError("version_conflict", "Сводка уже дополнена.")
-
     basis = {
         (kind, identifier): _source(conn, project, group, period, kind, identifier)
         for kind, identifier in sorted(sources)
@@ -147,6 +139,13 @@ def publish(
         for (kind, identifier), version in basis.items():
             if _source(conn, project, group, target_period, kind, identifier) != version:
                 raise not_found("Основание сводки")
+    if (
+        supersedes is not None
+        and conn.execute(
+            "SELECT 1 FROM discussion_results WHERE supersedes=?", (supersedes,)
+        ).fetchone()
+    ):
+        raise DomainError("version_conflict", "Сводка уже дополнена.")
     result = str(uuid4())
     conn.execute(
         "INSERT INTO discussion_results VALUES (?,?,?,?,?,?,?)",

@@ -47,6 +47,19 @@ class ResolveBlocker(LobbyModel):
     reason: Reason
 
 
+class ProblemObservation(LobbyModel):
+    expected_version: Version
+    observation: Reason
+    relationship: Literal["same_episode", "confirmed_recurrence"]
+
+
+class ProblemEpisode(LobbyModel):
+    episode_id: UUID
+    canonical_id: UUID
+    previous_id: UUID | None
+    resolved: bool
+
+
 class TaskBlocker(LobbyModel):
     id: UUID
     task_id: UUID

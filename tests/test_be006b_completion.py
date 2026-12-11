@@ -477,7 +477,7 @@ def test_hako_can_propose_gap_but_never_accepts_and_old_proposal_stales(settings
             "coverage_gaps": [gap(omitted, revision) | {"acceptance_status": "accepted"}]
         }
         fake = LaunchFake(spoof, good)
-        assert run(Worker(app.state.hako_jobs, fake))
+        assert run(Worker.for_local_provider(app.state.hako_jobs, fake))
         assert [call[2] for call in fake.calls] == [None, "invalid_schema"]
         job = first_job(lead, path)
         proposal = lead.get(path + f"/proposals/{job['proposal_id']}").json()
@@ -520,7 +520,7 @@ def test_v9_snapshot_with_legacy_json_keeps_history_and_uuid(settings):
         assert "calendar" not in after["approved"]["validation"]
         assert approve(lead, path).json() == after["approved"]
         with db.transaction() as repo:
-            assert repo.connection.execute("PRAGMA user_version").fetchone()[0] == 21
+            assert repo.connection.execute("PRAGMA user_version").fetchone()[0] == 22
             assert repo.connection.execute("PRAGMA foreign_key_check").fetchall() == []
 
 

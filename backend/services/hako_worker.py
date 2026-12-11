@@ -27,11 +27,6 @@ from backend.services.hako_jobs import SAFE_ERRORS, JobService, PreparedContext
 logger = logging.getLogger(__name__)
 
 
-def deny_unverified_transfer(_conn: Connection, _context: PreparedContext) -> bool:
-    # Read permission and provider configuration are insufficient evidence of consent.
-    return False
-
-
 class Worker:
     def __init__(
         self,
@@ -39,13 +34,27 @@ class Worker:
         provider: AnalysisProvider,
         *,
         offline_reply: Callable[[ComposedPrompt], Awaitable[AnalysisReply]] | None = None,
-        external_admission: Callable[
-            [Connection, PreparedContext], bool
-        ] = deny_unverified_transfer,
+        external_admission: Callable[[Connection, PreparedContext], bool] | None = None,
     ) -> None:
         self.jobs, self.provider = jobs, provider
         self.offline_reply = offline_reply
         self.external_admission = external_admission
+        self._local_provider = False
+
+    @classmethod
+    def for_local_provider(
+        cls,
+        jobs: JobService,
+        provider: AnalysisProvider,
+        *,
+        offline_reply: Callable[[ComposedPrompt], Awaitable[AnalysisReply]] | None = None,
+    ) -> "Worker":
+        """Register a trusted in-process fixture explicitly, outside transport wiring."""
+        if isinstance(provider, GigaChatProvider):
+            raise ValueError("The GigaChat adapter requires external admission")
+        worker = cls(jobs, provider, offline_reply=offline_reply)
+        worker._local_provider = True
+        return worker
 
     async def once(self) -> bool:
         claimed = await asyncio.to_thread(self.jobs.claim, dialogue=self.offline_reply is not None)
@@ -67,7 +76,7 @@ class Worker:
                 raise DomainError("ai_context_too_large", "Данные превышают бюджет анализа.", 413)
             return partial(self.offline_reply, prompt)
         provider = self.provider
-        if isinstance(provider, GigaChatProvider):
+        if type(provider) is GigaChatProvider:
             prompt = provider.prepare_prompt(prepared.operation, prepared.text, repair_code)
             return partial(provider.send_prompt, prompt)
 
@@ -101,25 +110,16 @@ class Worker:
             )
             if reserved is None:
                 return
-            if isinstance(self.provider, GigaChatProvider) and prepared.operation != "conversation":
-                allowed = await asyncio.to_thread(
-                    self.jobs.authorize_dispatch,
-                    job,
-                    token,
-                    reserved,
-                    prepared,
-                    repair=repair,
-                    external_admission=self.external_admission,
-                )
-            else:
-                allowed = await asyncio.to_thread(
-                    self.jobs.authorize_dispatch,
-                    job,
-                    token,
-                    reserved,
-                    prepared,
-                    repair=repair,
-                )
+            allowed = await asyncio.to_thread(
+                self.jobs.authorize_dispatch,
+                job,
+                token,
+                reserved,
+                prepared,
+                repair=repair,
+                local=self._local_provider or prepared.operation == "conversation",
+                external_admission=self.external_admission,
+            )
             if not allowed:
                 return
             try:

@@ -9,7 +9,12 @@ from sqlite3 import Connection
 from time import time
 from uuid import uuid4
 
-from backend.api.execution_models import BlockerWrite, ResolveBlocker, TransitionWrite
+from backend.api.execution_models import (
+    BlockerWrite,
+    ProblemObservation,
+    ResolveBlocker,
+    TransitionWrite,
+)
 from backend.api.lobby_models import EventDetails
 from backend.api.plan_models import ApprovePlan, DraftWrite, PlanContent, PlannedTask, PlanTask
 from backend.api.result_models import EvidenceWrite, ResultWrite, ReviewWrite
@@ -45,6 +50,7 @@ from backend.services.task_execution import (
     availability_actions,
     effective_status,
     manual_blockers,
+    observe_problem,
     project_execution,
     record_task_change,
     resolve_blocker,
@@ -608,6 +614,56 @@ class PlanningService:
                 if blocker["source"] == "server"
             ]
 
+    def problem_episode(self, project: str, actor: str, task_id: str, episode: str) -> dict:
+        with self.database.transaction() as repo:
+            conn = repo.connection
+            _acting_member(conn, project, actor)
+            task = _require_working_task(conn, project, task_id)
+            row = conn.execute(
+                """SELECT coalesce(r.canonical_id,b.id),r.previous_id,b.resolved_at IS NOT NULL
+                   FROM task_blockers b LEFT JOIN problem_recurrences r ON r.episode_id=b.id
+                   WHERE b.id=? AND b.project_id=? AND b.task_id=? AND b.plan_id=?""",
+                (episode, project, task_id, task["plan_id"]),
+            ).fetchone()
+            if row is None:
+                raise not_found("Рабочая проблема")
+            return {
+                "episode_id": episode,
+                "canonical_id": row[0],
+                "previous_id": row[1],
+                "resolved": bool(row[2]),
+            }
+
+    def mentor_summary(self, project: str, actor: str, task_id: str, token: str) -> dict:
+        with self.database.transaction() as repo:
+            conn = repo.connection
+            if user_for_session(conn, token).id != actor:
+                raise unauthenticated()
+            member, role = _acting_member(conn, project, actor)
+            task = _require_working_task(conn, project, task_id)
+            if role != "mentor" or task["reviewer_membership_id"] != member:
+                raise not_found("Область ментора")
+            current = task["current_result"]
+            in_review = task["execution"]["work_status"] == "review" and current is not None
+            return {
+                "items": [
+                    {key: task[key] for key in ("title", "expected_result", "status", "version")}
+                    | {"task_id": task_id}
+                ],
+                "source_refs": [
+                    {
+                        "task_id": task_id,
+                        "version": task["version"],
+                        "criterion_ids": [criterion["id"] for criterion in task["criteria"]],
+                    }
+                ],
+                "allowed_actions": [
+                    action
+                    for action in ("record_review", "record_critical_review")
+                    if in_review and authorized_action(task, member, role, action)
+                ],
+            }
+
     def history(
         self, project: str, actor: str, task_id: str, limit: int, offset: int
     ) -> list[dict]:
@@ -773,6 +829,7 @@ class PlanningService:
         task_id: str | None,
         command: TransitionWrite
         | BlockerWrite
+        | ProblemObservation
         | ResolveBlocker
         | ResultWrite
         | EvidenceWrite
@@ -787,7 +844,7 @@ class PlanningService:
     ) -> dict:
         if isinstance(command, TransitionWrite):
             action = command.action
-        elif isinstance(command, BlockerWrite):
+        elif isinstance(command, BlockerWrite | ProblemObservation):
             action = "add_blocker"
         elif isinstance(command, ResolveBlocker):
             action = "resolve_blocker"
@@ -822,6 +879,12 @@ class PlanningService:
                 raise not_found("Редакция результата")
             if not authorized_action(task, member, role, action):
                 raise DomainError("forbidden", MESSAGES["forbidden"], 403)
+            if (
+                isinstance(command, ProblemObservation)
+                and command.relationship == "confirmed_recurrence"
+                and role != "teamlead"
+            ):
+                raise DomainError("forbidden", "Требуются полномочия тимлида.", 403)
             if key:
                 replay = conn.execute(
                     """SELECT task_id,actor_id,input,result FROM task_execution_requests
@@ -908,6 +971,12 @@ class PlanningService:
                 links = [{"kind": "blocker", "id": new_blocker}]
                 if command.related_task_id:
                     links.append({"kind": "related_task", "id": str(command.related_task_id)})
+                blockers = manual_blockers(conn, project, task_id=task_id) + [
+                    item for item in blockers if item["source"] == "server"
+                ]
+            elif isinstance(command, ProblemObservation):
+                kind, observed = observe_problem(conn, task, blocker_id, command, actor, at)
+                reason, links = command.observation, [{"kind": "blocker", "id": observed}]
                 blockers = manual_blockers(conn, project, task_id=task_id) + [
                     item for item in blockers if item["source"] == "server"
                 ]

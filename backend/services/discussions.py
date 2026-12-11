@@ -32,30 +32,42 @@ def _team(conn: Connection, project: str) -> dict[str, int]:
     )
 
 
-def _issue(conn: Connection, project: str, issue: str) -> None:
-    if (
-        conn.execute(
-            """SELECT 1 FROM task_blockers b JOIN plan_versions p
+def _working_problem(conn: Connection, project: str, issue: str) -> Row | None:
+    return conn.execute(
+        """SELECT b.id,b.task_id,b.kind,b.description,coalesce(r.canonical_id,b.id) AS canonical_id
+           FROM task_blockers b JOIN plan_versions p
            ON p.id=b.plan_id AND p.project_id=b.project_id
+           LEFT JOIN problem_recurrences r ON r.episode_id=b.id
            WHERE b.id=? AND b.project_id=? AND b.resolved_at IS NULL AND p.state='approved'""",
-            (issue, project),
-        ).fetchone()
-        is None
-    ):
+        (issue, project),
+    ).fetchone()
+
+
+def _issue(conn: Connection, project: str, issue: str) -> None:
+    if _working_problem(conn, project, issue) is None:
         raise not_found("Рабочая проблема")
 
 
-def _possible_duplicate_on_hold(conn: Connection, project: str, issue: str) -> bool:
+def _blocked_by_related_discussion(conn: Connection, project: str, issue: str) -> bool:
     """Defer ambiguous reports in the same working scope while a dispute is open."""
     candidates = conn.execute(
-        """SELECT g.id FROM task_blockers b JOIN task_blockers old
-           ON old.project_id=b.project_id AND old.task_id=b.task_id AND old.kind=b.kind
-              AND old.related_task_id IS b.related_task_id AND old.id<>b.id
+        """SELECT g.id,g.state,
+                  coalesce(current.canonical_id,b.id)=coalesce(prior.canonical_id,old.id)
+           FROM task_blockers b JOIN task_blockers old
+           ON old.project_id=b.project_id AND old.id<>b.id
            JOIN discussions g ON g.project_id=old.project_id AND g.issue_id=old.id
-           WHERE b.id=? AND b.project_id=?""",
+           LEFT JOIN problem_recurrences current ON current.episode_id=b.id
+           LEFT JOIN problem_recurrences prior ON prior.episode_id=old.id
+           WHERE b.id=? AND b.project_id=? AND (
+               coalesce(current.canonical_id,b.id)=coalesce(prior.canonical_id,old.id)
+               OR (old.task_id=b.task_id AND old.kind=b.kind
+                   AND old.related_task_id IS b.related_task_id))""",
         (issue, project),
     ).fetchall()
-    return any(_held(conn, group[0]) for group in candidates)
+    return any(
+        (same_problem and state == "active") or _held(conn, group)
+        for group, state, same_problem in candidates
+    )
 
 
 def _event(conn: Connection, project: str, recipients, now: int) -> None:
@@ -116,6 +128,11 @@ def _remember(
     )
 
 
+def request_ref(receipt: str) -> str:
+    """Correlate a receipt without turning it into an address for a private ballot."""
+    return hashlib.sha256(f"discussion-intake:{receipt}".encode()).hexdigest()
+
+
 def _proposal(conn: Connection, project: str, proposal_id: str, member: str, epoch: int, now: int):
     row = conn.execute(
         """SELECT p.*,b.decision,b.version AS decision_version FROM discussion_proposals p
@@ -132,8 +149,43 @@ def _proposal(conn: Connection, project: str, proposal_id: str, member: str, epo
     }
     if result["state"] == "pending" and row["expires_at"] <= now:
         result["state"] = "expired"
+    team = _team(conn, project)
+    ballots = conn.execute(
+        """SELECT member_id,membership_epoch,invalidated FROM discussion_ballots
+           WHERE project_id=? AND proposal_id=?""",
+        (project, proposal_id),
+    ).fetchall()
+    audience = {m for m, epoch_, invalid in ballots if not invalid and team.get(m) == epoch_}
+    if result["state"] == "pending" and len(audience) != len(ballots):
+        result["state"] = "stale"
     group = row["discussion_id"]
-    result["discussion_id"] = group if group and member in _periods(conn, project, group) else None
+    periods = _periods(conn, project, group) if group else {}
+    result["discussion_id"] = group if member in periods else None
+    if (row["kind"] == "join" and result["state"] == "pending") or (
+        row["kind"] in {"create", "reopen"} and result["state"] == "accepted"
+    ):
+        audience.update(m for m, period in periods.items() if period["ceiling"] is None)
+    problem = _working_problem(conn, project, row["issue_id"])
+    if problem is None and result["state"] == "pending" and row["kind"] in {"create", "reopen"}:
+        result["state"] = "stale"
+    result["problem"] = dict(problem) if problem is not None else None
+    result["proposed_member_ids"] = sorted(audience)
+    result["request_ref"] = (
+        request_ref(proposal_id)
+        if row["kind"] in {"create", "reopen"} and row["author_id"] == member
+        else None
+    )
+    result["allowed_decisions"] = (
+        sorted(DECISIONS)
+        if result["state"] == "pending"
+        or (
+            result["state"] == "accepted"
+            and row["kind"] in {"create", "reopen"}
+            and result["decision"] != "accept"
+            and row["expires_at"] > now
+        )
+        else []
+    )
     return row, result
 
 
@@ -173,18 +225,33 @@ def propose(
            AND state='pending' AND expires_at<=?""",
         (project, issue, now),
     )
+    conn.execute(
+        """UPDATE discussion_proposals AS p SET state='stale'
+           WHERE project_id=? AND scope_key=? AND state='pending' AND EXISTS (
+               SELECT 1 FROM discussion_ballots b
+               JOIN project_memberships m ON m.id=b.member_id
+               LEFT JOIN sync_membership_epochs e ON e.membership_id=m.id
+               WHERE b.proposal_id=p.id AND (b.invalidated=1 OR m.state<>'active'
+                   OR m.role NOT IN ('member','teamlead')
+                   OR b.membership_epoch<>coalesce(e.version,0)))""",
+        (project, issue),
+    )
     receipt = str(uuid4())
     _remember(conn, project, member, "propose", key, digest, receipt)
     existing = conn.execute(
         "SELECT * FROM discussions WHERE project_id=? AND issue_id=?", (project, issue)
     ).fetchone()
     kind = "reopen" if reopen else "create"
-    joinable_archive = existing is not None and existing["state"] == "archived"
+    joinable_archive = existing is not None and existing["state"] in {"archived", "restricted"}
     if (reopen and not joinable_archive) or (not reopen and existing is not None):
         return receipt
-    if existing is not None and _held(conn, existing["id"]):
-        return receipt
-    if existing is None and _possible_duplicate_on_hold(conn, project, issue):
+    if existing is not None:
+        if not _can_reopen(conn, existing["id"], invitees | {member}) or any(
+            not _admission_allowed(conn, project, existing["id"], target)
+            for target in invitees | {member}
+        ):
+            return receipt
+    if existing is None and _blocked_by_related_discussion(conn, project, issue):
         return receipt
     if conn.execute(
         """SELECT 1 FROM discussion_proposals
@@ -243,11 +310,55 @@ def invitation(conn: Connection, project: str, actor: str, proposal_id: str, now
     return _proposal(conn, project, proposal_id, member, epoch, now)[1]
 
 
-def _admit(conn: Connection, group: str, project: str, members: dict[str, int], floor: int):
+def _admission_allowed(conn: Connection, project: str, group: str, member: str) -> bool:
+    # A justified removal releases the group hold and preserves the exclusion.
+    # Membership renewals must preserve the exclusion of the same person.
+    return (
+        conn.execute(
+            """SELECT 1 FROM discussion_moderation d
+           JOIN project_memberships excluded ON excluded.id=d.target_id
+           JOIN project_memberships candidate ON candidate.user_id=excluded.user_id
+           JOIN discussions active ON active.id=? AND active.project_id=d.project_id
+           JOIN discussions origin ON origin.id=d.discussion_id
+           LEFT JOIN problem_recurrences current ON current.episode_id=active.issue_id
+           LEFT JOIN problem_recurrences prior ON prior.episode_id=origin.issue_id
+           LEFT JOIN discussion_dispute_reviews r ON r.dispute_id=d.id
+           WHERE d.project_id=? AND candidate.id=?
+             AND coalesce(current.canonical_id,active.issue_id)
+                 =coalesce(prior.canonical_id,origin.issue_id)
+             AND candidate.project_id=d.project_id
+             AND (r.verdict IS NOT 'unjustified' OR EXISTS (
+                 SELECT 1 FROM discussion_dispute_materials m
+                 WHERE m.dispute_id=d.id AND m.kind='decline'))""",
+            (group, project, member),
+        ).fetchone()
+        is None
+    )
+
+
+def _require_admission(conn: Connection, project: str, group: str, members) -> None:
+    if any(not _admission_allowed(conn, project, group, member) for member in members):
+        raise DomainError("proposal_not_open", "Предложение больше не принимает решения.")
+
+
+def _admit(
+    conn: Connection, group: str, project: str, members: dict[str, int], floor: int, now: int
+) -> None:
+    _require_admission(conn, project, group, members)
     conn.executemany(
         """INSERT INTO discussion_periods
            (id,discussion_id,project_id,member_id,membership_epoch,floor) VALUES (?,?,?,?,?,?)""",
         [(str(uuid4()), group, project, member, epoch, floor) for member, epoch in members.items()],
+    )
+    conn.executemany(
+        """INSERT OR IGNORE INTO discussion_dispute_settlements (dispute_id,settled_at)
+           SELECT d.id,? FROM discussion_moderation d
+           JOIN discussion_dispute_reviews r ON r.dispute_id=d.id
+           JOIN project_memberships excluded ON excluded.id=d.target_id
+           JOIN project_memberships admitted ON admitted.user_id=excluded.user_id
+           WHERE d.discussion_id=? AND admitted.project_id=d.project_id AND admitted.id=?
+             AND r.verdict='unjustified'""",
+        [(now, group, member) for member in members],
     )
 
 
@@ -277,6 +388,8 @@ def decide(
         return view
     if decision not in DECISIONS:
         raise DomainError("invalid_decision", "Недопустимое решение.", 422)
+    if view["state"] == "stale" and proposal["kind"] in {"create", "reopen"}:
+        raise DomainError("proposal_not_open", "Предложение больше не принимает решения.")
     if view["version"] != expected_version or view["decision_version"] != expected_decision_version:
         raise DomainError("version_conflict", "Предложение или решение изменилось.")
     late_accept = proposal["kind"] in {"create", "reopen"} and view["state"] == "accepted"
@@ -286,7 +399,7 @@ def decide(
         raise DomainError("proposal_not_open", "Предложение больше не принимает решения.")
     if proposal["kind"] in {"create", "reopen"} and not late_accept:
         _issue(conn, project, proposal["issue_id"])
-        if proposal["kind"] == "create" and _possible_duplicate_on_hold(
+        if proposal["kind"] == "create" and _blocked_by_related_discussion(
             conn, project, proposal["issue_id"]
         ):
             raise DomainError("proposal_not_open", "Предложение больше не принимает решения.")
@@ -314,7 +427,7 @@ def decide(
             "INSERT INTO discussions (id,project_id,issue_id,state) VALUES (?,?,?,'active')",
             (group, project, proposal["issue_id"]),
         )
-        _admit(conn, group, project, accepted, 0)
+        _admit(conn, group, project, accepted, 0, now)
         conn.execute(
             "UPDATE discussion_proposals SET state='accepted',discussion_id=? "
             "WHERE id=? AND state='pending'",
@@ -337,9 +450,20 @@ def decide(
                 )
                 _event(conn, project, roster, now)
         elif proposal["kind"] == "reopen" and not late_accept:
-            if not version_matches or discussion["state"] != "archived" or _held(conn, group):
+            if not version_matches or discussion["state"] not in {"archived", "restricted"}:
                 raise DomainError("version_conflict", "Обсуждение изменилось.")
-            if len(accepted) >= 2:
+            eligible = {
+                entry[0]
+                for entry in conn.execute(
+                    "SELECT member_id FROM discussion_ballots WHERE proposal_id=? "
+                    "AND invalidated=0",
+                    (proposal_id,),
+                )
+            }
+            if not _can_reopen(conn, group, eligible):
+                raise DomainError("version_conflict", "Обсуждение изменилось.")
+            if len(accepted) >= 2 and _can_reopen(conn, group, accepted.keys()):
+                _require_admission(conn, project, group, accepted)
                 for target in accepted.keys() & periods.keys():
                     conn.execute(
                         "UPDATE discussion_periods SET ceiling=NULL WHERE id=?",
@@ -351,6 +475,7 @@ def decide(
                     project,
                     {target: accepted[target] for target in accepted.keys() - periods.keys()},
                     discussion["last_sequence"],
+                    now,
                 )
                 conn.execute("UPDATE discussions SET state='active' WHERE id=?", (group,))
                 _advance_roster(conn, group, except_proposal=proposal_id)
@@ -368,7 +493,7 @@ def decide(
                     "UPDATE discussion_periods SET ended_reason='left' WHERE id=?",
                     (periods[member]["id"],),
                 )
-            _admit(conn, group, project, {member: epoch}, discussion["last_sequence"])
+            _admit(conn, group, project, {member: epoch}, discussion["last_sequence"], now)
             _advance_roster(conn, group, except_proposal=proposal_id)
             if proposal["kind"] == "join":
                 conn.execute(
@@ -533,16 +658,24 @@ def append(
     return message
 
 
-def _held(conn: Connection, group: str) -> bool:
-    # An unreviewed, insufficient or unjustified removal keeps the hold.
-    return (
-        conn.execute(
-            """SELECT 1 FROM discussion_moderation d
+def _unsettled_removals(conn: Connection, group: str) -> list:
+    return conn.execute(
+        """SELECT d.target_id,r.verdict FROM discussion_moderation d
            LEFT JOIN discussion_dispute_reviews r ON r.dispute_id=d.id
-           WHERE d.discussion_id=? AND r.verdict IS NOT 'justified'""",
-            (group,),
-        ).fetchone()
-        is not None
+           LEFT JOIN discussion_dispute_settlements s ON s.dispute_id=d.id
+           WHERE d.discussion_id=? AND r.verdict IS NOT 'justified' AND s.dispute_id IS NULL""",
+        (group,),
+    ).fetchall()
+
+
+def _held(conn: Connection, group: str) -> bool:
+    return bool(_unsettled_removals(conn, group))
+
+
+def _can_reopen(conn: Connection, group: str, accepting) -> bool:
+    return all(
+        verdict == "unjustified" and target in accepting
+        for target, verdict in _unsettled_removals(conn, group)
     )
 
 
@@ -552,6 +685,11 @@ def _advance_roster(conn: Connection, group: str, *, except_proposal: str = "") 
         """UPDATE discussion_proposals SET state='stale'
            WHERE discussion_id=? AND state='pending' AND id<>?""",
         (group, except_proposal),
+    )
+    conn.execute(
+        """UPDATE discussion_proposals SET version=version+1
+           WHERE discussion_id=? AND state='accepted' AND kind IN ('create','reopen')""",
+        (group,),
     )
 
 
@@ -614,6 +752,7 @@ def propose_change(
         team = _team(conn, project)
         if target not in team or target in roster:
             raise not_found("Участник")
+        _require_admission(conn, project, group, (target,))
         previous = conn.execute(
             """SELECT b.decision FROM discussion_ballots b
                JOIN discussion_proposals q ON q.id=b.proposal_id
@@ -937,6 +1076,8 @@ def revise_proposal(
         )
     }
     targets = set(invitees) | active_lead | {member}
+    if row["discussion_id"]:
+        _require_admission(conn, project, row["discussion_id"], targets)
     conn.execute(
         "UPDATE discussion_proposals SET version=version+1 WHERE id=? AND version=?",
         (proposal_id, expected_version),

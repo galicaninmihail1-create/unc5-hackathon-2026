@@ -61,6 +61,15 @@ class GroupProposalBody(LobbyModel):
 
 class DiscussionIntakeReceipt(LobbyModel):
     status: Literal["received"] = "received"
+    request_ref: str | None = None
+
+
+class ProposalProblem(LobbyModel):
+    id: UUID
+    task_id: UUID
+    canonical_id: UUID
+    kind: str
+    description: str
 
 
 class ProposalView(LobbyModel):
@@ -72,6 +81,10 @@ class ProposalView(LobbyModel):
     decision: Literal["accept", "refuse", "defer", "withdraw"] | None
     decision_version: int
     discussion_id: UUID | None
+    problem: ProposalProblem | None
+    proposed_member_ids: list[UUID]
+    request_ref: str | None
+    allowed_decisions: list[Literal["accept", "refuse", "defer", "withdraw"]]
 
 
 class DecisionWrite(LobbyModel):
@@ -180,7 +193,7 @@ def proposals(
 
 def _submit(auth, user, token, project_id, body, key, *, reopen):
     with _session(auth, user, token, write=True) as conn:
-        discussions.propose(
+        receipt = discussions.propose(
             conn,
             str(project_id),
             user.id,
@@ -191,7 +204,7 @@ def _submit(auth, user, token, project_id, body, key, *, reopen):
             reopen=reopen,
             now=int(time()),
         )
-    return DiscussionIntakeReceipt()
+    return DiscussionIntakeReceipt(request_ref=discussions.request_ref(receipt))
 
 
 @router.post("/discussion-proposals", response_model=DiscussionIntakeReceipt, status_code=202)

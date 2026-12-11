@@ -39,6 +39,12 @@ router = APIRouter(
 )
 
 
+class DisputeMaterial(LobbyModel):
+    side: Literal["subject", "initiator"]
+    kind: Literal["statement", "objection", "decline"]
+    body: str
+
+
 class DisputeView(LobbyModel):
     dispute_id: UUID
     version: int
@@ -48,11 +54,21 @@ class DisputeView(LobbyModel):
     hold: bool
     allowed_actions: list[str]
     reason: str | None
+    materials: list[DisputeMaterial] = Field(default_factory=list)
 
 
 class DisputeWrite(LobbyModel):
     expected_version: Version
-    action: Literal["nominate", "approve", "accept", "resolve"]
+    action: Literal[
+        "nominate",
+        "approve",
+        "accept",
+        "resolve",
+        "submit_statement",
+        "object",
+        "decline_return",
+        "settle",
+    ]
     candidate_id: UUID | None = None
     verdict: Literal["justified", "unjustified", "insufficient"] | None = None
     reason: Annotated[str, Field(min_length=1, max_length=1000)] | None = None
@@ -64,8 +80,11 @@ class DisputeWrite(LobbyModel):
         if self.action == "resolve":
             if self.verdict is None or self.reason is None:
                 raise ValueError("Укажите решение и основание.")
+        elif self.action in {"submit_statement", "object"}:
+            if self.reason is None or self.verdict is not None:
+                raise ValueError("Укажите пояснение.")
         elif self.verdict is not None or self.reason is not None:
-            raise ValueError("Решение и основание допустимы только при завершении разбора.")
+            raise ValueError("Уберите лишние поля.")
         return self
 
 

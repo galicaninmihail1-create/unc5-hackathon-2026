@@ -13,8 +13,8 @@ from typing import Any
 from backend.database.cases import CASE_SCHEMA
 from backend.database.conversations import CHAT_SCHEMA
 from backend.database.discussions import DISCUSSION_SCHEMA
-from backend.database.disputes import DISPUTE_SCHEMA
-from backend.database.execution import EXECUTION_SCHEMA
+from backend.database.disputes import DISPUTE_CONTINUATION_SCHEMA, DISPUTE_SCHEMA
+from backend.database.execution import EXECUTION_SCHEMA, PROBLEM_EPISODE_SCHEMA
 from backend.database.hako import HAKO_SCHEMA
 from backend.database.hako_diagnostics import DIAGNOSTIC_SCHEMA
 from backend.database.hako_dialogue import TEAM_ANSWER_BASIS_SCHEMA, migrate_dialogue
@@ -40,7 +40,7 @@ from backend.services.errors import DomainError, not_found
 project_scope: ContextVar[tuple[str, str, str] | None] = ContextVar("project_scope", default=None)
 
 TABLES = frozenset({"projects", "tasks", "sprints", "ceremonies", "coach_replies"})
-SCHEMA_VERSION = 21
+SCHEMA_VERSION = 22
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS projects (
@@ -409,6 +409,11 @@ class Database:
                     connection.execute(statement)
                 if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
                     raise RuntimeError("Moderation migration left broken foreign keys")
+            if version < 22 <= SCHEMA_VERSION:
+                for statement in (*DISPUTE_CONTINUATION_SCHEMA, *PROBLEM_EPISODE_SCHEMA):
+                    connection.execute(statement)
+                if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                    raise RuntimeError("Problem and dispute migration left broken foreign keys")
             if version != SCHEMA_VERSION:
                 connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 

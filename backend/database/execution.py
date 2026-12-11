@@ -1,5 +1,15 @@
 """SQLite v10 adds task-owned blockers, command receipts and collaborators."""
 
+PROBLEM_EPISODE_SCHEMA = (
+    """CREATE TABLE problem_recurrences (
+        episode_id TEXT PRIMARY KEY NOT NULL REFERENCES task_blockers(id) ON DELETE CASCADE,
+        canonical_id TEXT NOT NULL REFERENCES task_blockers(id) ON DELETE CASCADE,
+        previous_id TEXT NOT NULL UNIQUE REFERENCES task_blockers(id) ON DELETE CASCADE,
+        CHECK(episode_id<>canonical_id AND episode_id<>previous_id)
+    )""",
+    "CREATE INDEX problem_recurrences_canonical ON problem_recurrences(canonical_id)",
+)
+
 EXECUTION_SCHEMA = (
     """CREATE TABLE task_blockers (
         id TEXT PRIMARY KEY NOT NULL,
