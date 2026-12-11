@@ -67,7 +67,7 @@
 ```http
 POST /api/v1/projects/{project_id}/discussion-proposals/{proposal_id}/decisions
 X-Hakai-CSRF: 1
-Idempotency-Key: discussion-vote-01
+Idempotency-Key: demo-key
 Content-Type: application/json
 
 {"semantic_version":3,"expected_decision_version":0,"action":"accept"}
