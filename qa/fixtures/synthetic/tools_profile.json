@@ -1,0 +1,50 @@
+{
+  "synthetic": true,
+  "demo_only": true,
+  "area": "tools_profile",
+  "covers": ["Q19"],
+  "source": "ТЗ §10, §38.11; DR-004; contract/operations.json",
+  "cases": [
+    {
+      "id": "TOOLS_UNKNOWN_AVAILABILITY",
+      "covers": ["Q19"],
+      "op": "tools.profile",
+      "input": { "project_id": "project-1" },
+      "response": {
+        "kind": "ok",
+        "data": {
+          "skills": [{ "domain": "frontend", "level": "beginner", "basis": "declared" }],
+          "tools": [
+            {
+              "id": "tool-1",
+              "name": "ChatGPT",
+              "access": "free",
+              "availability": "unknown"
+            }
+          ],
+          "allowed_actions": ["edit"]
+        }
+      },
+      "expect": "Доступность не подтверждена; бесплатность и стоимость не выдумываются."
+    },
+    {
+      "id": "TOOLS_UPDATED",
+      "covers": ["Q19"],
+      "op": "tools.update",
+      "input": {
+        "project_id": "project-1",
+        "action_id": "act-tools-1",
+        "expected_version": 1,
+        "declared_tools": [{ "id": "tool-2", "name": "VS Code", "access": "free" }]
+      },
+      "response": {
+        "kind": "ok",
+        "data": {
+          "version": 2,
+          "tools": [{ "id": "tool-2", "name": "VS Code", "access": "free" }]
+        }
+      },
+      "expect": "Заявленный инструмент остаётся заявленным, пока доступ не подтверждён вручную."
+    }
+  ]
+}

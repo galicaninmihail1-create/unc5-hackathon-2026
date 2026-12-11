@@ -1,0 +1,67 @@
+{
+  "synthetic": true,
+  "demo_only": true,
+  "area": "ai_unavailable",
+  "covers": ["Q04", "Q24", "Q25"],
+  "source": "ТЗ §18, §38.5, §38.11; provider status BLOCKED",
+  "cases": [
+    {
+      "id": "AI_UNAVAILABLE",
+      "covers": ["Q04", "Q24"],
+      "op": "defense.practice",
+      "input": {
+        "project_id": "project-1",
+        "action_id": "act-practice-1",
+        "scope": "jury_simulation",
+        "text": "Тренировка защиты без модели"
+      },
+      "response": {
+        "kind": "error",
+        "data": {
+          "code": "ai_unavailable",
+          "message": "Интеллектуальная помощь временно недоступна"
+        }
+      },
+      "expect": "Ручной режим; рабочее пространство доступно, квоты и провайдер не раскрываются."
+    },
+    {
+      "id": "AI_SAFE_ERROR",
+      "covers": ["Q25"],
+      "op": "defense.practice",
+      "input": {
+        "project_id": "project-1",
+        "action_id": "act-practice-2",
+        "scope": "rehearsal",
+        "text": "Повтор после сбоя"
+      },
+      "response": {
+        "kind": "error",
+        "data": {
+          "code": "unavailable",
+          "message": "Сервис временно недоступен"
+        }
+      },
+      "expect": "Без сырых ошибок провайдера, без скрытого retry и без фиктивного прогресса."
+    },
+    {
+      "id": "MANUAL_CONTINUE",
+      "covers": ["Q04", "Q24"],
+      "op": "defense.read",
+      "input": { "project_id": "project-1" },
+      "response": {
+        "kind": "ok",
+        "data": {
+          "status": "needs_review",
+          "items": [
+            { "id": "req-1", "state": "claimed", "text": "Сквозной сценарий заявлен" }
+          ],
+          "risks": [
+            { "severity": "critical", "text": "Нет подтверждения демонстрации" }
+          ],
+          "allowed_actions": ["practice", "submit_evidence"]
+        }
+      },
+      "expect": "Заявленный результат не считается проверенным; ручное подтверждение остаётся доступным."
+    }
+  ]
+}

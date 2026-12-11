@@ -1,0 +1,124 @@
+{
+  "synthetic": true,
+  "demo_only": true,
+  "area": "disputes",
+  "covers": ["Q14", "Q15", "Q16"],
+  "source": "01_FINAL_DECISIONS.md R-03 + R-03-T03; contract/operations.json",
+  "cases": [
+    {
+      "id": "DISPUTE_HOLD",
+      "covers": ["Q14"],
+      "op": "dispute.read",
+      "input": { "project_id": "project-1", "dispute_id": "dispute-1" },
+      "response": {
+        "kind": "ok",
+        "data": {
+          "dispute_id": "dispute-1",
+          "status": "open",
+          "hold": true,
+          "allowed_actions": ["submit_statement", "nominate_reviewer"]
+        }
+      },
+      "expect": "Спор при исключении ставит hold; истечение срока не снимает его."
+    },
+    {
+      "id": "DISPUTE_SIDE_REJECTED",
+      "covers": ["Q15"],
+      "op": "dispute.appoint",
+      "input": {
+        "project_id": "project-1",
+        "dispute_id": "dispute-1",
+        "action_id": "act-dispute-appoint-1",
+        "expected_version": 2,
+        "candidate_id": "member-2"
+      },
+      "response": {
+        "kind": "error",
+        "data": { "code": "forbidden", "message": "Кандидат заинтересован в споре" }
+      },
+      "expect": "Сторона, инициатор и исключённый не могут быть арбитром."
+    },
+    {
+      "id": "DISPUTE_INDEPENDENT",
+      "covers": ["Q15"],
+      "op": "dispute.appoint",
+      "input": {
+        "project_id": "project-1",
+        "dispute_id": "dispute-1",
+        "action_id": "act-dispute-appoint-2",
+        "expected_version": 2,
+        "candidate_id": "mentor-2"
+      },
+      "response": {
+        "kind": "ok",
+        "data": { "proposal_id": "dispute-appoint-1", "status": "pending" }
+      },
+      "expect": "Независимый кандидат принимает назначение явно; автоматического назначения нет."
+    },
+    {
+      "id": "DISPUTE_INSUFFICIENT",
+      "covers": ["Q15"],
+      "op": "dispute.resolve",
+      "input": {
+        "project_id": "project-1",
+        "dispute_id": "dispute-1",
+        "action_id": "act-dispute-resolve-1",
+        "expected_version": 3,
+        "verdict": "insufficient_evidence",
+        "reason": "Нет подтверждённого нарушения"
+      },
+      "response": {
+        "kind": "ok",
+        "data": { "dispute_id": "dispute-1", "status": "open", "hold": true }
+      },
+      "expect": "Недостаточно доказательств = hold сохраняется."
+    },
+    {
+      "id": "DISPUTE_UPHELD",
+      "covers": ["Q15"],
+      "op": "dispute.resolve",
+      "input": {
+        "project_id": "project-1",
+        "dispute_id": "dispute-1",
+        "action_id": "act-dispute-resolve-2",
+        "expected_version": 3,
+        "verdict": "justified",
+        "reason": "Подтверждённое нарушение безопасности"
+      },
+      "response": {
+        "kind": "ok",
+        "data": { "dispute_id": "dispute-1", "status": "resolved", "hold": false }
+      },
+      "expect": "Обоснованно: hold снят, требуется новое законное согласование."
+    },
+    {
+      "id": "DISPUTE_UNJUSTIFIED",
+      "covers": ["Q15"],
+      "op": "dispute.resolve",
+      "input": {
+        "project_id": "project-1",
+        "dispute_id": "dispute-1",
+        "action_id": "act-dispute-resolve-3",
+        "expected_version": 3,
+        "verdict": "unjustified",
+        "reason": "Причина не подтверждена"
+      },
+      "response": {
+        "kind": "ok",
+        "data": { "dispute_id": "dispute-1", "status": "open", "hold": true }
+      },
+      "expect": "Необоснованно: запрет повторного входа снимается, hold до нового допуска или отказа."
+    },
+    {
+      "id": "DISPUTE_NO_CANDIDATE",
+      "covers": ["Q15"],
+      "op": "dispute.read",
+      "input": { "project_id": "project-1", "dispute_id": "dispute-2" },
+      "response": {
+        "kind": "ok",
+        "data": { "dispute_id": "dispute-2", "status": "open", "hold": true, "allowed_actions": [] }
+      },
+      "expect": "Нет независимого кандидата — спор открыт, hold сохраняется, чат не закрывается."
+    }
+  ]
+}

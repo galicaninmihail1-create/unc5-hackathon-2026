@@ -1,0 +1,88 @@
+{
+  "synthetic": true,
+  "demo_only": true,
+  "area": "mentor_scope",
+  "covers": ["Q09", "Q10"],
+  "source": "01_FINAL_DECISIONS.md R-02; contract/operations.json",
+  "cases": [
+    {
+      "id": "MENTOR_TASK_SCOPE",
+      "covers": ["Q09"],
+      "op": "mentor.summary",
+      "input": { "project_id": "project-1", "scope": "task" },
+      "response": {
+        "kind": "ok",
+        "data": {
+          "scope": "task",
+          "items": [
+            { "kind": "task", "text": "Назначенная проверка API", "status": "requires_review" }
+          ],
+          "source_refs": ["task-1"],
+          "allowed_actions": ["recommend"]
+        }
+      },
+      "expect": "Только назначенная область: нет общих показателей, личных оценок и чужих задач."
+    },
+    {
+      "id": "MENTOR_TEAM_SCOPE",
+      "covers": ["Q10"],
+      "op": "mentor.summary",
+      "input": { "project_id": "project-1", "scope": "team" },
+      "response": {
+        "kind": "ok",
+        "data": {
+          "scope": "team",
+          "items": [
+            { "kind": "risk", "text": "Интеграция требует проверки", "status": "high" }
+          ],
+          "source_refs": ["requirement-1"],
+          "allowed_actions": ["recommend"]
+        }
+      },
+      "expect": "Разрешённая общая сводка; производные сведения не расширяют ACL источников."
+    },
+    {
+      "id": "MENTOR_PRIVATE_DENIED",
+      "covers": ["Q10"],
+      "op": "mentor.summary",
+      "input": { "project_id": "project-1", "scope": "private" },
+      "response": {
+        "kind": "error",
+        "data": {
+          "code": "forbidden",
+          "message": "Личные материалы недоступны"
+        }
+      },
+      "expect": "Личные чаты, частная память и закрытые группы недоступны ментору."
+    },
+    {
+      "id": "MENTOR_NOT_ASSIGNED",
+      "covers": ["Q09"],
+      "op": "mentor.summary",
+      "input": { "project_id": "project-1", "scope": "task" },
+      "response": {
+        "kind": "error",
+        "data": {
+          "code": "forbidden",
+          "message": "Область не назначена"
+        }
+      },
+      "expect": "Без назначения проверяющим сводка не выдаётся."
+    },
+    {
+      "id": "MENTOR_QUESTION",
+      "covers": ["Q10"],
+      "op": "mentor.question",
+      "input": {
+        "project_id": "project-1",
+        "action_id": "act-mentor-question-1",
+        "text": "Какой критерий приёмки у интеграционной задачи?"
+      },
+      "response": {
+        "kind": "ok",
+        "data": { "question_id": "question-1", "status": "queued" }
+      },
+      "expect": "Вопрос передаётся уполномоченному человеку; ответ не выдумывается."
+    }
+  ]
+}

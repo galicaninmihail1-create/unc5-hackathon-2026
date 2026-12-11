@@ -1,0 +1,85 @@
+{
+  "synthetic": true,
+  "demo_only": true,
+  "area": "mini_dialogue",
+  "covers": ["Q18"],
+  "source": "01_FINAL_DECISIONS.md R-03 §18.13; contract/operations.json",
+  "cases": [
+    {
+      "id": "MINI_LIST",
+      "covers": ["Q18"],
+      "op": "mini.list",
+      "input": { "project_id": "project-1" },
+      "response": {
+        "kind": "ok",
+        "data": {
+          "questions": [
+            {
+              "question_id": "q-1",
+              "version": 1,
+              "status": "pending",
+              "text": "Возникла ли проблема с задачей?",
+              "options": [{ "id": "help", "text": "Нужна помощь" }]
+            }
+          ]
+        }
+      },
+      "expect": "Свободный ввод первичен; варианты показаны ниже и без ярлыка «Быстрые ответы»."
+    },
+    {
+      "id": "MINI_COLLAPSE_NOT_CONSENT",
+      "covers": ["Q18"],
+      "op": "mini.list",
+      "input": { "project_id": "project-1" },
+      "response": {
+        "kind": "ok",
+        "data": {
+          "questions": [
+            {
+              "question_id": "q-1",
+              "version": 1,
+              "status": "pending",
+              "text": "Возникла ли проблема с задачей?",
+              "options": [{ "id": "help", "text": "Нужна помощь" }]
+            }
+          ]
+        }
+      },
+      "expect": "Сворачивание мини-диалога не является согласием и не закрывает вопрос."
+    },
+    {
+      "id": "MINI_FREE_TEXT",
+      "covers": ["Q18"],
+      "op": "mini.respond",
+      "input": {
+        "project_id": "project-1",
+        "question_id": "q-1",
+        "action_id": "act-mini-respond-1",
+        "expected_version": 1,
+        "text": "Задача блокирует интеграцию, нужен разбор"
+      },
+      "response": {
+        "kind": "ok",
+        "data": { "question_id": "q-1", "status": "answered", "version": 2 }
+      },
+      "expect": "Свободный текст сохраняется в личной истории; следующий вопрос не подменяет ответ."
+    },
+    {
+      "id": "MINI_OPTION_SELECTED",
+      "covers": ["Q18"],
+      "op": "mini.respond",
+      "input": {
+        "project_id": "project-1",
+        "question_id": "q-1",
+        "action_id": "act-mini-respond-2",
+        "expected_version": 1,
+        "option_id": "help"
+      },
+      "response": {
+        "kind": "ok",
+        "data": { "question_id": "q-1", "status": "answered", "version": 2 }
+      },
+      "expect": "Вариант допустим только при явном выборе; он не заменяет свободный ответ по умолчанию."
+    }
+  ]
+}

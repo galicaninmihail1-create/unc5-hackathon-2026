@@ -1,0 +1,110 @@
+{
+  "synthetic": true,
+  "demo_only": true,
+  "area": "canonical_problem",
+  "covers": ["Q17"],
+  "source": "01_FINAL_DECISIONS.md Каноническая проблема; contract/operations.json",
+  "cases": [
+    {
+      "id": "PROBLEM_REPEAT_SAME",
+      "covers": ["Q17"],
+      "op": "problem.report",
+      "input": {
+        "project_id": "project-1",
+        "action_id": "act-problem-report-1",
+        "description": "Повтор той же ошибки интеграции",
+        "source_refs": ["task-1"]
+      },
+      "response": {
+        "kind": "ok",
+        "data": {
+          "problem_id": "problem-1",
+          "episode_id": "episode-1",
+          "status": "open",
+          "requires_confirmation": false
+        }
+      },
+      "expect": "Повтор нерешённой ошибки остаётся тем же эпизодом, нового ID нет."
+    },
+    {
+      "id": "PROBLEM_NEW_AFTER_FIX",
+      "covers": ["Q17"],
+      "op": "problem.report",
+      "input": {
+        "project_id": "project-1",
+        "action_id": "act-problem-report-2",
+        "description": "Ошибка повторилась после подтверждённого исправления",
+        "source_refs": ["task-1", "result-1"]
+      },
+      "response": {
+        "kind": "ok",
+        "data": {
+          "problem_id": "problem-1",
+          "episode_id": "episode-2",
+          "status": "open",
+          "requires_confirmation": false
+        }
+      },
+      "expect": "Подтверждённо устранённый и повторившийся случай — новый эпизод с основанием."
+    },
+    {
+      "id": "PROBLEM_AMBIGUOUS_MERGE",
+      "covers": ["Q17"],
+      "op": "problem.report",
+      "input": {
+        "project_id": "project-1",
+        "action_id": "act-problem-report-3",
+        "description": "Возможно та же проблема, формулировка иная",
+        "source_refs": ["task-2"]
+      },
+      "response": {
+        "kind": "ok",
+        "data": {
+          "problem_id": "problem-3",
+          "episode_id": "episode-1",
+          "status": "open",
+          "requires_confirmation": true
+        }
+      },
+      "expect": "Неоднозначное объединение требует человеческого подтверждения, не автоматического merge."
+    },
+    {
+      "id": "PROBLEM_HOLD_PRESERVED",
+      "covers": ["Q17"],
+      "op": "problem.read",
+      "input": { "project_id": "project-1", "problem_id": "problem-1" },
+      "response": {
+        "kind": "ok",
+        "data": {
+          "problem_id": "problem-1",
+          "episode_id": "episode-2",
+          "status": "open",
+          "hold": true,
+          "allowed_actions": ["add_evidence"]
+        }
+      },
+      "expect": "Новый эпизод не сбрасывает hold и связанный спор."
+    },
+    {
+      "id": "PROBLEM_OTHER_ID",
+      "covers": ["Q17"],
+      "op": "problem.report",
+      "input": {
+        "project_id": "project-1",
+        "action_id": "act-problem-report-4",
+        "description": "Другая проблема с другим компонентом",
+        "source_refs": ["task-3"]
+      },
+      "response": {
+        "kind": "ok",
+        "data": {
+          "problem_id": "problem-2",
+          "episode_id": "episode-1",
+          "status": "open",
+          "requires_confirmation": false
+        }
+      },
+      "expect": "Иная проблема получает новый project-scoped ID, а не сливается по тексту заголовка."
+    }
+  ]
+}

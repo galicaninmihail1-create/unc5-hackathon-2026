@@ -1,0 +1,214 @@
+{
+  "synthetic": true,
+  "demo_only": true,
+  "area": "groups",
+  "covers": ["Q11", "Q12", "Q13", "Q14", "Q16"],
+  "source": "01_FINAL_DECISIONS.md R-03; contract/operations.json",
+  "cases": [
+    {
+      "id": "GROUP_LIST",
+      "covers": ["Q11"],
+      "op": "group.list",
+      "input": { "project_id": "project-1" },
+      "response": {
+        "kind": "ok",
+        "data": { "groups": [] }
+      },
+      "expect": "Список групп не раскрывает закрытые группы и их участников."
+    },
+    {
+      "id": "GROUP_PROPOSED",
+      "covers": ["Q11"],
+      "op": "group.propose",
+      "input": {
+        "project_id": "project-1",
+        "action_id": "act-group-propose-1",
+        "problem_id": "problem-1",
+        "invitee_ids": ["member-2", "member-3"]
+      },
+      "response": {
+        "kind": "ok",
+        "data": { "proposal_id": "gprop-1", "status": "pending", "version": 1 }
+      },
+      "expect": "Hako только предлагает; TL не имеет вето и не добавляется автоматически."
+    },
+    {
+      "id": "GROUP_ONE_CONSENT",
+      "covers": ["Q11"],
+      "op": "group.consent",
+      "input": {
+        "project_id": "project-1",
+        "proposal_id": "gprop-1",
+        "action_id": "act-group-consent-1",
+        "expected_version": 1,
+        "decision": "accept"
+      },
+      "response": {
+        "kind": "ok",
+        "data": { "proposal_id": "gprop-1", "status": "pending", "group_id": null, "version": 2 }
+      },
+      "expect": "Одно согласие не активирует группу; нужно минимум два человеческих согласия."
+    },
+    {
+      "id": "GROUP_TWO_CONSENTS",
+      "covers": ["Q11"],
+      "op": "group.consent",
+      "input": {
+        "project_id": "project-1",
+        "proposal_id": "gprop-1",
+        "action_id": "act-group-consent-2",
+        "expected_version": 2,
+        "decision": "accept"
+      },
+      "response": {
+        "kind": "ok",
+        "data": { "proposal_id": "gprop-1", "status": "active", "group_id": "group-1", "version": 3 }
+      },
+      "expect": "Два явных согласия активируют группу; отказ TL не блокирует создание."
+    },
+    {
+      "id": "GROUP_LATE_JOIN",
+      "covers": ["Q12"],
+      "op": "group.detail",
+      "input": { "project_id": "project-1", "group_id": "group-1" },
+      "response": {
+        "kind": "ok",
+        "data": {
+          "group_id": "group-1",
+          "status": "active",
+          "version": 3,
+          "admission_id": "admission-2",
+          "history_from": "2026-12-12T10:03:00Z",
+          "problem_id": "problem-1",
+          "hold": false,
+          "allowed_actions": ["invite", "leave", "propose_close"]
+        }
+      },
+      "expect": "Новый участник видит историю только с текущего допуска."
+    },
+    {
+      "id": "GROUP_REJOIN_DENIED",
+      "covers": ["Q12"],
+      "op": "group.detail",
+      "input": { "project_id": "project-1", "group_id": "group-1" },
+      "response": {
+        "kind": "error",
+        "data": { "code": "not_found", "message": "Ресурс недоступен" }
+      },
+      "expect": "После выхода старые сообщения недоступны; 404 не раскрывает метаданные."
+    },
+    {
+      "id": "GROUP_LEAVE",
+      "covers": ["Q12"],
+      "op": "group.membership",
+      "input": {
+        "project_id": "project-1",
+        "group_id": "group-1",
+        "action_id": "act-group-leave-1",
+        "expected_version": 3,
+        "decision": "leave"
+      },
+      "response": {
+        "kind": "ok",
+        "data": { "group_id": "group-1", "version": 4, "status": "left" }
+      },
+      "expect": "Выход доброволен и не удаляет историю; повторный вход даёт новый допуск."
+    },
+    {
+      "id": "GROUP_CLOSE_PROPOSED",
+      "covers": ["Q13"],
+      "op": "group.close_propose",
+      "input": {
+        "project_id": "project-1",
+        "group_id": "group-1",
+        "action_id": "act-group-close-1",
+        "expected_version": 4
+      },
+      "response": {
+        "kind": "ok",
+        "data": { "proposal_id": "closeprop-1", "version": 5, "status": "pending", "eligible_count": 4 }
+      },
+      "expect": "Закрытие — отдельное единогласие, не правило R-01."
+    },
+    {
+      "id": "GROUP_CLOSE_ONE_AGAINST",
+      "covers": ["Q13"],
+      "op": "group.close_vote",
+      "input": {
+        "project_id": "project-1",
+        "proposal_id": "closeprop-1",
+        "action_id": "act-group-close-2",
+        "expected_version": 5,
+        "decision": "reject"
+      },
+      "response": {
+        "kind": "ok",
+        "data": {
+          "proposal_id": "closeprop-1",
+          "status": "pending",
+          "group_status": "active",
+          "version": 6
+        }
+      },
+      "expect": "Один против блокирует закрытие; статус задачи и проблемы независим."
+    },
+    {
+      "id": "GROUP_CLOSED_UNANIMOUS",
+      "covers": ["Q13"],
+      "op": "group.close_vote",
+      "input": {
+        "project_id": "project-1",
+        "proposal_id": "closeprop-1",
+        "action_id": "act-group-close-3",
+        "expected_version": 6,
+        "decision": "accept"
+      },
+      "response": {
+        "kind": "ok",
+        "data": {
+          "proposal_id": "closeprop-1",
+          "status": "accepted",
+          "group_status": "archived",
+          "version": 7
+        }
+      },
+      "expect": "Все текущие участники согласны; архив read-only, задача и проблема не меняются."
+    },
+    {
+      "id": "GROUP_REOPENED",
+      "covers": ["Q13"],
+      "op": "group.reopen",
+      "input": {
+        "project_id": "project-1",
+        "group_id": "group-1",
+        "action_id": "act-group-reopen-1",
+        "expected_version": 7
+      },
+      "response": {
+        "kind": "ok",
+        "data": { "proposal_id": "reopen-1", "status": "pending", "version": 8 }
+      },
+      "expect": "Возобновление требует согласий; hold и спор не сбрасываются."
+    },
+    {
+      "id": "GROUP_EMPTY_ARCHIVED",
+      "covers": ["Q16"],
+      "op": "group.detail",
+      "input": { "project_id": "project-1", "group_id": "group-1" },
+      "response": {
+        "kind": "ok",
+        "data": {
+          "group_id": "group-1",
+          "status": "archived",
+          "version": 9,
+          "admission_id": "admission-3",
+          "history_from": "2026-12-12T10:04:00Z",
+          "problem_id": "problem-1",
+          "hold": true,
+          "allowed_actions": ["view_dispute"]
+        }
+      },
+      "expect": "Принудительно опустевшая группа — технический архив с сохранённым спором; hold нельзя обойти новым чатом."
+    }
+  ]
+}

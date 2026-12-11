@@ -1,0 +1,216 @@
+{
+  "synthetic": true,
+  "demo_only": true,
+  "area": "governance",
+  "covers": ["Q05", "Q06", "Q07", "Q08"],
+  "source": "01_FINAL_DECISIONS.md R-01; contract/operations.json",
+  "cases": [
+    {
+      "id": "GOV_OWNER_READ",
+      "covers": ["Q06"],
+      "op": "governance.read",
+      "input": { "project_id": "project-1" },
+      "response": {
+        "kind": "ok",
+        "data": {
+          "mode": "collective",
+          "owner_id": "member-1",
+          "coordinator_id": null,
+          "eligible_count": 6,
+          "allowed_actions": ["propose", "vote"]
+        }
+      },
+      "expect": "Owner не утверждает план единолично и не получает TL автоматически."
+    },
+    {
+      "id": "GOV_OWNER_BYPASS",
+      "covers": ["Q06"],
+      "op": "governance.propose",
+      "input": {
+        "project_id": "project-1",
+        "action_id": "act-owner-bypass-1",
+        "expected_version": 4,
+        "decision_kind": "plan_approval",
+        "payload": { "plan_version": 4 },
+        "deadline_at": "2026-12-12T10:15:00Z"
+      },
+      "response": {
+        "kind": "error",
+        "data": {
+          "code": "forbidden",
+          "message": "Требуется коллективное согласование"
+        }
+      },
+      "expect": "Владелец не может единолично утвердить план; нужен кворум R-01."
+    },
+    {
+      "id": "GOV_VOTE_PENDING",
+      "covers": ["Q05"],
+      "op": "governance.vote",
+      "input": {
+        "project_id": "project-1",
+        "proposal_id": "vote-1",
+        "action_id": "act-vote-1",
+        "expected_version": 3,
+        "vote": "yes"
+      },
+      "response": {
+        "kind": "ok",
+        "data": {
+          "proposal_id": "vote-1",
+          "version": 4,
+          "status": "pending",
+          "yes": 3,
+          "no": 1,
+          "abstain": 0,
+          "eligible_count": 6,
+          "deadline_at": "2026-12-12T10:15:00Z"
+        }
+      },
+      "expect": "3 из 6: не принято; нужно 4 за при кворуме ceil(2N/3)."
+    },
+    {
+      "id": "GOV_VOTE_ACCEPTED",
+      "covers": ["Q05"],
+      "op": "governance.vote",
+      "input": {
+        "project_id": "project-1",
+        "proposal_id": "vote-1",
+        "action_id": "act-vote-2",
+        "expected_version": 6,
+        "vote": "yes"
+      },
+      "response": {
+        "kind": "ok",
+        "data": {
+          "proposal_id": "vote-1",
+          "version": 7,
+          "status": "accepted",
+          "yes": 4,
+          "no": 1,
+          "abstain": 1,
+          "eligible_count": 6,
+          "deadline_at": "2026-12-12T10:15:00Z"
+        }
+      },
+      "expect": "4 за при кворуме 4 (воздержание в кворум, но не за)."
+    },
+    {
+      "id": "GOV_VOTE_TIE",
+      "covers": ["Q05"],
+      "op": "governance.vote",
+      "input": {
+        "project_id": "project-1",
+        "proposal_id": "vote-2",
+        "action_id": "act-vote-3",
+        "expected_version": 5,
+        "vote": "yes"
+      },
+      "response": {
+        "kind": "ok",
+        "data": {
+          "proposal_id": "vote-2",
+          "version": 6,
+          "status": "pending",
+          "yes": 3,
+          "no": 3,
+          "abstain": 0,
+          "eligible_count": 6,
+          "deadline_at": "2026-12-12T10:15:00Z"
+        }
+      },
+      "expect": "Ничья не принята; при отсутствии кворума сохраняется прежний план."
+    },
+    {
+      "id": "GOV_VOTE_EXPIRED",
+      "covers": ["Q05"],
+      "op": "governance.vote",
+      "input": {
+        "project_id": "project-1",
+        "proposal_id": "vote-3",
+        "action_id": "act-vote-4",
+        "expected_version": 4,
+        "vote": "yes"
+      },
+      "response": {
+        "kind": "ok",
+        "data": {
+          "proposal_id": "vote-3",
+          "version": 5,
+          "status": "expired",
+          "yes": 2,
+          "no": 0,
+          "abstain": 0,
+          "eligible_count": 6,
+          "deadline_at": "2026-12-12T10:15:00Z"
+        }
+      },
+      "expect": "Срок истёк: старый утверждённый план сохраняется, срок нельзя сокращать ради обхода."
+    },
+    {
+      "id": "GOV_COMPOSITION_CHANGED",
+      "covers": ["Q07"],
+      "op": "governance.vote",
+      "input": {
+        "project_id": "project-1",
+        "proposal_id": "vote-1",
+        "action_id": "act-vote-5",
+        "expected_version": 7,
+        "vote": "yes"
+      },
+      "response": {
+        "kind": "error",
+        "data": {
+          "code": "version_conflict",
+          "message": "Состав или режим изменились"
+        }
+      },
+      "expect": "Старое голосование недействительно; нужен новый запрос и явное принятие ответственности."
+    },
+    {
+      "id": "GOV_DELEGATED",
+      "covers": ["Q08"],
+      "op": "governance.delegate",
+      "input": {
+        "project_id": "project-1",
+        "action_id": "act-delegate-1",
+        "expected_version": 8,
+        "proposal_id": "vote-4",
+        "recipient_id": "mentor-1",
+        "scope": "task review",
+        "expires_at": "2026-12-12T18:00:00Z"
+      },
+      "response": {
+        "kind": "ok",
+        "data": {
+          "delegation_id": "delegation-1",
+          "status": "active",
+          "allowed_actions": ["review_task", "recommend"]
+        }
+      },
+      "expect": "Ментор получает только явно делегированную область и срок; передоверия нет."
+    },
+    {
+      "id": "GOV_DELEGATION_EXPIRED",
+      "covers": ["Q08"],
+      "op": "governance.delegate",
+      "input": {
+        "project_id": "project-1",
+        "action_id": "act-delegate-2",
+        "expected_version": 9,
+        "proposal_id": "vote-4",
+        "recipient_id": "mentor-1",
+        "scope": "task review",
+        "expires_at": "2026-12-12T18:00:00Z"
+      },
+      "response": {
+        "kind": "error",
+        "data": {
+          "code": "invalid_state",
+          "message": "Делегирование отозвано или истекло"
+        }
+      },
+      "expect": "Истечение или отзыв сразу лишает прав; кэши и задания инвалидируются."
+    }
+  ]
+}

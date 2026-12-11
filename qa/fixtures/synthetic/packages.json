@@ -1,0 +1,108 @@
+{
+  "synthetic": true,
+  "demo_only": true,
+  "area": "packages",
+  "covers": ["Q20", "Q27", "Q28"],
+  "source": "ТЗ §37; DR-009/R-07; contract/operations.json",
+  "cases": [
+    {
+      "id": "PKG_REQUEST_BIG",
+      "covers": ["Q27"],
+      "op": "package.request",
+      "input": {
+        "project_id": "project-1",
+        "action_id": "act-package-request-1",
+        "task_id": "task-1",
+        "kind": "integration"
+      },
+      "response": {
+        "kind": "ok",
+        "data": { "package_id": "pkg-1", "status": "queued", "version": 1 }
+      },
+      "expect": "Большая реализация уходит в пакет внешнему AI; Hako сам код не исполняет."
+    },
+    {
+      "id": "PKG_QUEUED",
+      "covers": ["Q20"],
+      "op": "package.read",
+      "input": { "project_id": "project-1", "package_id": "pkg-1" },
+      "response": {
+        "kind": "ok",
+        "data": {
+          "package_id": "pkg-1",
+          "kind": "integration",
+          "status": "queued",
+          "version": 2,
+          "source_refs": ["contract-1"],
+          "allowed_actions": []
+        }
+      },
+      "expect": "Пока пакет queued, скачивание недоступно и не имитируется."
+    },
+    {
+      "id": "PKG_READY",
+      "covers": ["Q20"],
+      "op": "package.read",
+      "input": { "project_id": "project-1", "package_id": "pkg-1" },
+      "response": {
+        "kind": "ok",
+        "data": {
+          "package_id": "pkg-1",
+          "kind": "integration",
+          "status": "ready",
+          "version": 2,
+          "source_refs": ["contract-1"],
+          "allowed_actions": ["download"]
+        }
+      },
+      "expect": "Готовый пакет выдаётся только в разрешённом объёме и с актуальной версией."
+    },
+    {
+      "id": "PKG_STALE",
+      "covers": ["Q20", "Q28"],
+      "op": "package.read",
+      "input": { "project_id": "project-1", "package_id": "pkg-1" },
+      "response": {
+        "kind": "ok",
+        "data": {
+          "package_id": "pkg-1",
+          "kind": "integration",
+          "status": "stale",
+          "version": 2,
+          "source_refs": ["contract-1"],
+          "allowed_actions": ["regenerate"]
+        }
+      },
+      "expect": "Изменение контракта делает пакет stale; старый файл не считается актуальным."
+    },
+    {
+      "id": "PKG_REVOKED",
+      "covers": ["Q20"],
+      "op": "package.download",
+      "input": { "project_id": "project-1", "package_id": "pkg-1", "version": 2 },
+      "response": {
+        "kind": "error",
+        "data": { "code": "not_found", "message": "Пакет недоступен" }
+      },
+      "expect": "Отзыв доступа блокирует выдачу; сервер отвечает безопасно, без метаданных."
+    },
+    {
+      "id": "PKG_UNAVAILABLE",
+      "covers": ["Q20"],
+      "op": "package.read",
+      "input": { "project_id": "project-1", "package_id": "pkg-1" },
+      "response": {
+        "kind": "ok",
+        "data": {
+          "package_id": "pkg-1",
+          "kind": "integration",
+          "status": "unavailable",
+          "version": 2,
+          "source_refs": [],
+          "allowed_actions": []
+        }
+      },
+      "expect": "Недоступность показывается как unavailable, без выдуманного файла и стоимости."
+    }
+  ]
+}

@@ -1,0 +1,108 @@
+{
+  "synthetic": true,
+  "demo_only": true,
+  "area": "data_rights",
+  "covers": ["Q21", "Q22", "Q23"],
+  "source": "01_FINAL_DECISIONS.md R-06/DR-018; contract/operations.json",
+  "cases": [
+    {
+      "id": "CONSENT_REFUSED",
+      "covers": ["Q21"],
+      "op": "data.consent",
+      "input": {
+        "project_id": "project-1",
+        "action_id": "act-consent-1",
+        "expected_version": 1,
+        "scope": "external_processing",
+        "decision": "refuse"
+      },
+      "response": {
+        "kind": "ok",
+        "data": { "status": "denied", "version": 2 }
+      },
+      "expect": "Отказ сохраняет ручную работу; zero outbound до отдельного допуска."
+    },
+    {
+      "id": "CONSENT_REVOKED",
+      "covers": ["Q22"],
+      "op": "data.consent",
+      "input": {
+        "project_id": "project-1",
+        "action_id": "act-consent-2",
+        "expected_version": 1,
+        "scope": "personal_memory",
+        "decision": "revoke"
+      },
+      "response": {
+        "kind": "ok",
+        "data": { "status": "revoked", "version": 2 }
+      },
+      "expect": "Отзыв немедленный: зависимые кэши, jobs и сводки инвалидируются."
+    },
+    {
+      "id": "EXPORT_DENIED",
+      "covers": ["Q22"],
+      "op": "data.export",
+      "input": {
+        "project_id": "project-1",
+        "action_id": "act-export-1",
+        "scope": "revoked_material"
+      },
+      "response": {
+        "kind": "error",
+        "data": { "code": "not_found", "message": "Материал недоступен" }
+      },
+      "expect": "Отозванное и чужое не экспортируется; ошибка не раскрывает содержимое."
+    },
+    {
+      "id": "TRANSFER_SELECTED",
+      "covers": ["Q22"],
+      "op": "data.transfer",
+      "input": {
+        "project_id": "project-1",
+        "action_id": "act-transfer-1",
+        "selected_fields": ["skills", "interests", "tool_preferences"],
+        "expected_version": 2
+      },
+      "response": {
+        "kind": "ok",
+        "data": { "status": "transferred", "version": 3 }
+      },
+      "expect": "Перенос только выбранных полей; чужие сообщения, код и решения не переносятся."
+    },
+    {
+      "id": "DELETE_PENDING",
+      "covers": ["Q23"],
+      "op": "data.delete",
+      "input": {
+        "project_id": "project-1",
+        "action_id": "act-delete-1",
+        "scope": "memory",
+        "object_id": "memory-1",
+        "expected_version": 2
+      },
+      "response": {
+        "kind": "ok",
+        "data": { "status": "pending_physical_deletion", "receipt_id": "receipt-1" }
+      },
+      "expect": "Физическое удаление до 30 дней; интерфейс не обещает мгновенное уничтожение."
+    },
+    {
+      "id": "DELETE_ACCOUNT_NO_SUCCESSOR",
+      "covers": ["Q23"],
+      "op": "data.delete",
+      "input": {
+        "project_id": "project-1",
+        "action_id": "act-delete-2",
+        "scope": "account",
+        "object_id": "member-1",
+        "expected_version": 3
+      },
+      "response": {
+        "kind": "ok",
+        "data": { "status": "pending_physical_deletion", "receipt_id": "receipt-2" }
+      },
+      "expect": "Защищённый архив без активного владельца; передача владения предлагается, но не блокирует удаление."
+    }
+  ]
+}
