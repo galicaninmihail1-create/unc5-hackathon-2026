@@ -731,3 +731,100 @@ def test_accept_and_withdraw_in_each_commit_order(settings, first_commit):
         with db.transaction() as repo:
             count = repo.connection.execute("SELECT COUNT(*) FROM discussions").fetchone()[0]
             assert count == int(first_commit == "accept")
+
+
+def test_empty_voluntary_archive_reopens_without_restoring_old_history(settings):
+    app = create_app(settings)
+    db = app.state.auth.database
+    with browser(app) as lead, browser(app) as first:
+        lead_id = register(lead, "lead").json()["id"]
+        first_id = register(first, "first").json()["id"]
+        path, _, issue = work_issue(lead, first)
+        project = path.rsplit("/", 1)[-1]
+        members = {row["user_id"]: row["id"] for row in require(lead.get(path + "/members"), 200)}
+        with db.transaction(write=True) as repo:
+            conn = repo.connection
+            invite = discussions.propose(
+                conn, project, lead_id, issue, {members[first_id]}, "open", join_self=True, now=NOW
+            )
+            group = vote(conn, project, first_id, invite, "agree")["discussion_id"]
+            old_period = period(conn, group, members[lead_id])
+            discussions.append(
+                conn,
+                project,
+                lead_id,
+                group,
+                "old",
+                "Old conversation",
+                expected_period=old_period,
+                now=NOW,
+            )
+            for actor in (first_id, lead_id):
+                discussions.leave_or_remove(
+                    conn,
+                    project,
+                    actor,
+                    group,
+                    "leave",
+                    expected_period=period(conn, group, members[actor]),
+                    now=NOW,
+                )
+            assert conn.execute("SELECT state FROM discussions").fetchone()[0] == "archived"
+            with pytest.raises(DomainError, match="найти"):
+                discussions.history(conn, project, lead_id, group)
+
+            reopening = discussions.propose(
+                conn, project, lead_id, issue, {members[first_id]}, "reopen", reopen=True, now=NOW
+            )
+            assert vote(conn, project, lead_id, reopening, "first-vote")["discussion_id"] is None
+            assert vote(conn, project, first_id, reopening, "second-vote")["discussion_id"] == group
+            assert period(conn, group, members[lead_id]) != old_period
+            assert discussions.history_page(conn, project, lead_id, group)["messages"] == []
+
+
+def test_project_exclusion_invalidates_close_votes_and_leaves_hold(settings):
+    app = create_app(settings)
+    db = app.state.auth.database
+    with browser(app) as lead, browser(app) as first:
+        lead_id = register(lead, "lead").json()["id"]
+        first_id = register(first, "first").json()["id"]
+        path, _, issue = work_issue(lead, first)
+        project = path.rsplit("/", 1)[-1]
+        members = {row["user_id"]: row["id"] for row in require(lead.get(path + "/members"), 200)}
+        with db.transaction(write=True) as repo:
+            conn = repo.connection
+            invite = discussions.propose(
+                conn, project, lead_id, issue, {members[first_id]}, "open", join_self=True, now=NOW
+            )
+            group = vote(conn, project, first_id, invite, "agree")["discussion_id"]
+            close = discussions.propose_change(
+                conn,
+                project,
+                lead_id,
+                group,
+                "close",
+                kind="close",
+                expected_roster_version=roster(conn, group),
+                now=NOW,
+            )
+            vote(conn, project, lead_id, close, "first-to-close")
+
+        removal = lead.delete(path + "/members/" + members[first_id])
+        assert removal.status_code == 204, removal.text
+        with db.transaction(write=True) as repo:
+            conn = repo.connection
+            assert discussions.invitation(conn, project, lead_id, close, NOW)["state"] == "stale"
+            with pytest.raises(DomainError, match="найти"):
+                discussions.history_page(conn, project, first_id, group)
+            with pytest.raises(DomainError, match="модерации"):
+                discussions.propose_change(
+                    conn,
+                    project,
+                    lead_id,
+                    group,
+                    "close-again",
+                    kind="close",
+                    expected_roster_version=roster(conn, group),
+                    now=NOW,
+                )
+            assert conn.execute("SELECT state FROM discussions").fetchone()[0] == "active"
