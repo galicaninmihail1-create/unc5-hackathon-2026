@@ -95,3 +95,45 @@ def test_private_initiative_reuses_history_and_requires_explicit_answer(settings
             unrelated["id"],
             question_id,
         ]
+
+
+def test_mini_creation_and_answer_roll_back_with_personal_event(settings, monkeypatch):
+    app = create_app(settings)
+    db = app.state.auth.database
+    with browser(app) as lead:
+        owner = register(lead, "lead").json()["id"]
+        path, approved, (task, _) = materialize(lead)
+        project = path.rsplit("/", 1)[-1]
+        task_id = UUID(task["id"])
+        url = messages(path, spaces(lead, path)["private"])
+        publish = hako_mini.sync_publish.publish
+
+        def fail_after_event(*args, **kwargs):
+            publish(*args, **kwargs)
+            raise RuntimeError("Injected private publication failure")
+
+        def open_question():
+            with db.transaction(write=True) as repo:
+                return hako_mini.open_for_task(
+                    repo.connection, project, owner, task_id, approved["version"], now=NOW
+                )
+
+        cursor = snapshot(lead, path)["cursor"]
+        with monkeypatch.context() as patch:
+            patch.setattr(hako_mini.sync_publish, "publish", fail_after_event)
+            with pytest.raises(RuntimeError, match="publication failure"):
+                open_question()
+        assert get_history(lead, url)["messages"] == []
+        assert feed(lead, path, cursor)["events"] == []
+
+        question_id = open_question()["question_id"]
+        cursor = snapshot(lead, path)["cursor"]
+        with monkeypatch.context() as patch:
+            patch.setattr(hako_mini.sync_publish, "publish", fail_after_event)
+            with pytest.raises(RuntimeError, match="publication failure"):
+                send(lead, url, "answer", "Checked the log", reply_to=question_id)
+        with db.transaction() as repo:
+            assert hako_mini.get(repo.connection, project, owner, question_id)["state"] == "pending"
+        assert [row["id"] for row in get_history(lead, url)["messages"]] == [question_id]
+        assert feed(lead, path, cursor)["events"] == []
+        assert require(send(lead, url, "answer", "Checked the log", reply_to=question_id), 201)
