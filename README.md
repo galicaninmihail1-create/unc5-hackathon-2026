@@ -39,6 +39,31 @@ python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000 --reload
 `AUTH_SECURE_COOKIE=false`. Для HTTPS оставьте `true` и задайте доверенные
 origin через `CORS_ORIGINS`. Описание сессий и миграции: [ADR BE-001](docs/BE-001_ADR.md).
 
+### Локальная интеграция без ключей
+
+```bash
+AI_DISABLED=true HAKO_ENABLED=false GIGACHAT_CREDENTIALS='' GIGACHAT_FREE_QUOTA_CONFIRMED=false \
+  AUTH_SECURE_COOKIE=false CORS_ORIGINS=http://localhost:5173 \
+  DATABASE_PATH=/private/tmp/hakai-local-integration.sqlite3 \
+  .venv/bin/python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
+```
+
+Доступны ручные маршруты из [действующего OpenAPI](docs/OPENAPI_BE-009.2D.json).
+Для регистрации и записи отправляйте `X-Hakai-CSRF: 1`. Методы, для которых
+в OpenAPI указан `Idempotency-Key`, требуют отдельный ключ на каждую команду.
+Запросы после входа используют сессионную cookie.
+
+Воспроизводимый офлайн-сценарий от регистрации до проверенного результата
+использует синтетический провайдер и отдельную временную БД:
+
+```bash
+AI_DISABLED=true HAKO_ENABLED=false GIGACHAT_CREDENTIALS='' GIGACHAT_FREE_QUOTA_CONFIRMED=false \
+  .venv/bin/python -m pytest -q tests/test_backend_completion_flow.py
+```
+
+[Текущее состояние интеграции](BACKEND_COMPLETION_STATUS.md) ·
+[проект контракта BE-009.2E](docs/API_CONTRACT_BE-009.2E_PROPOSAL.md).
+
 ## Подключение ИИ
 
 Ручной сценарий работает без ключей. Для Hako используется GigaChat.
@@ -81,8 +106,8 @@ CORS, AI-контекст, ошибки провайдера и запрет а�
 
 ## Документы проекта
 
-Действует [ТЗ 2.3](docs/SPECIFICATION.md) и Feature Freeze.
-[ТЗ 2.2](docs/SPECIFICATION_2.2.md) и [ТЗ 2.1.1](docs/SPECIFICATION_2.1.1.md) сохранены для истории.
+Действует [ТЗ 2.3.1](docs/SPECIFICATION.md) и Feature Freeze.
+[ТЗ 2.3](docs/SPECIFICATION_2.3.md), [ТЗ 2.2](docs/SPECIFICATION_2.2.md) и [ТЗ 2.1.1](docs/SPECIFICATION_2.1.1.md) сохранены для истории.
 [Правила поведения Hako](docs/AI_BEHAVIOR.md) · [архитектура ядра](docs/HAKO_CORE_ARCHITECTURE.md) ·
 [план BE-009](docs/BE-009_IMPLEMENTATION_PLAN.md) · [состояние backend](docs/BACKEND_STATE.md).
 [Итог BE-006B](docs/BE-006B_REPORT.md) и
