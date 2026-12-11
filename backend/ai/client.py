@@ -56,7 +56,7 @@ class GigaChatClient:
 
     @staticmethod
     def _clean_json_string(raw_text: str) -> str:
-        """Очищает ответ модели от markdown-оберток ```json ... ```."""
+        """Очищает ответ модели от markdown-оберток."""
         cleaned = raw_text.lstrip("\ufeff").strip()
         fenced = re.fullmatch(
             r"```(?:json)?\s*(.*?)\s*```", cleaned, flags=re.IGNORECASE | re.DOTALL
@@ -65,7 +65,7 @@ class GigaChatClient:
 
     @classmethod
     def _build_simple_schema_hint(cls, schema_cls: type[BaseModel], indent: int = 0) -> str:
-        """Формирует компактный, но полный пример JSON со всеми вложенными полями."""
+        """Формирует компактный пример JSON со всеми вложенными полями."""
         pad = "  " * indent
         inner_pad = "  " * (indent + 1)
         lines: list[str] = ["{"]
@@ -124,7 +124,7 @@ class GigaChatClient:
         *,
         max_chars: int = 100_000,
     ) -> AnalysisReply:
-        """Return response text and actual SDK usage when present."""
+        """Возвращает текст ответа и реальный расход токенов SDK."""
         payload = Chat(
             model=self.model,
             messages=[
@@ -167,15 +167,23 @@ class GigaChatClient:
             status = getattr(exc, "status_code", None)
             if status is None:
                 status = getattr(getattr(exc, "response", None), "status_code", None)
+            if status in (401, 403):
+                raise AIClientError(
+                    "Ошибка авторизации GigaChat.", 503, "ai_auth_failed"
+                ) from None
             if status == 429:
                 raise AIClientError("Лимит ИИ исчерпан.", 429, "ai_rate_limited") from None
             if status in (408, 504):
                 raise AIClientError("ИИ не ответил вовремя.", 504, "ai_timeout") from None
+            if "CERTIFICATE_VERIFY_FAILED" in str(exc) or "SSL" in type(exc).__name__.upper():
+                raise AIClientError(
+                    "Ошибка проверки TLS-сертификата ИИ.", 503, "ai_connect_failed"
+                ) from None
             raise AIClientError("ИИ-сервис временно недоступен.") from None
 
     @staticmethod
     def _coach_text_fallback(data: object) -> CoachAdvice | None:
-        """Recover textual advice only; never recover an unvalidated draft."""
+        """Восстанавливает только текстовые советы; невалидный черновик отбрасывает."""
         parts: list[str] = []
         if isinstance(data, str):
             parts.append(data)
@@ -216,9 +224,7 @@ class GigaChatClient:
         response_schema: type[T],
         temperature: float = 0.3,
     ) -> T:
-        """
-        Генерирует ответ и валидирует его через Pydantic-схему.
-        """
+        """Генерирует ответ и валидирует его через Pydantic-схему."""
         schema_hint = json.dumps(response_schema.model_json_schema(), ensure_ascii=False)
         enforced_system_prompt = (
             f"{system_prompt}\n\n"
@@ -237,8 +243,9 @@ class GigaChatClient:
         try:
             data = json.loads(cleaned_json)
         except json.JSONDecodeError as exc:
-            logger.warning("GigaChat invalid JSON: line=%d column=%d", exc.lineno, exc.colno)
-            # Do not reinterpret broken JSON or incomplete code as advice.
+            logger.warning(
+                "GigaChat invalid JSON: line=%d column=%d", exc.lineno, exc.colno
+            )
             if response_schema is CoachAdvice and not cleaned_json.startswith(
                 ("{", "[", '"', "\x60")
             ):
@@ -247,13 +254,14 @@ class GigaChatClient:
                     logger.info("GigaChat using text-only advice")
                     return response_schema.model_validate(fallback.model_dump())
             raise AIClientError(
-                "ИИ вернул некорректный JSON. Повторите запрос.", 502, "ai_invalid_response"
+                "ИИ вернул некорректный JSON. Повторите запрос.",
+                502,
+                "ai_invalid_response",
             ) from None
 
         try:
             return response_schema.model_validate(data)
         except ValidationError as exc:
-            # Never log field values, unknown field names, messages or input.
             known_types = {
                 "missing",
                 "extra_forbidden",
@@ -266,7 +274,9 @@ class GigaChatClient:
                 "too_long",
             }
             counts: dict[str, int] = {}
-            for error in exc.errors(include_input=False, include_context=False, include_url=False):
+            for error in exc.errors(
+                include_input=False, include_context=False, include_url=False
+            ):
                 kind = error["type"] if error["type"] in known_types else "other"
                 counts[kind] = counts.get(kind, 0) + 1
             logger.warning("GigaChat schema validation failed: categories=%s", counts)
