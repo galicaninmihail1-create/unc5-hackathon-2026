@@ -54,10 +54,13 @@ def _authorized_result(
         ).fetchone()
         if row is None:
             raise not_found("Сводка")
-        for basis in conn.execute(
+        sources = conn.execute(
             "SELECT kind,source_id,digest FROM discussion_result_sources WHERE result_id=?",
             (identifier,),
-        ):
+        ).fetchall()
+        if not sources:
+            raise not_found("Сводка")
+        for basis in sources:
             try:
                 current = _source(conn, project, group, period, basis["kind"], basis["source_id"])
             except DomainError:

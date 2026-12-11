@@ -289,7 +289,7 @@ def decide(
         if team.get(row[0]) == row[1]
     }
     group = proposal["discussion_id"]
-    if proposal["kind"] == "create" and len(accepted) >= 2:
+    if proposal["kind"] == "create" and group is None and len(accepted) >= 2:
         group = str(uuid4())
         conn.execute(
             "INSERT INTO discussions (id,project_id,issue_id,state) VALUES (?,?,?,'active')",
@@ -371,7 +371,20 @@ def history(
 ) -> list[dict]:
     member, _, _ = _actor(conn, project, actor)
     discussion, period = _access(conn, project, group, member)
-    ceiling = period["ceiling"] if period["ceiling"] is not None else discussion["last_sequence"]
+    return _history_rows(
+        conn, group, period, discussion["last_sequence"], before, min(max(limit, 1), 50)
+    )
+
+
+def _history_rows(
+    conn: Connection,
+    group: str,
+    period: Row,
+    last_sequence: int,
+    before: int | None,
+    limit: int,
+) -> list[dict]:
+    ceiling = period["ceiling"] if period["ceiling"] is not None else last_sequence
     return [
         dict(row)
         for row in conn.execute(
@@ -386,11 +399,56 @@ def history(
                 group,
                 period["floor"],
                 ceiling,
-                before or ceiling + 1,
-                min(max(limit, 1), 50),
+                ceiling + 1 if before is None else before,
+                limit,
             ),
         )
     ]
+
+
+def history_page(
+    conn: Connection,
+    project: str,
+    actor: str,
+    group: str,
+    *,
+    cursor: str | None = None,
+    limit: int = 30,
+) -> dict:
+    member, _, epoch = _actor(conn, project, actor)
+    discussion, period = _access(conn, project, group, member)
+    limit = min(max(limit, 1), 50)
+    scope = sync_feed.encode_cursor(
+        conn,
+        "discussion-history-scope",
+        [project, group, member, epoch, period["id"], period["ceiling"]],
+    )
+    fingerprint = hashlib.sha256(scope.encode()).hexdigest()
+    before = None
+    if cursor:
+        boundary = sync_feed.decode_cursor(conn, "discussion-history", cursor)
+        if len(boundary) != 2 or boundary[0] != fingerprint or not isinstance(boundary[1], str):
+            raise DomainError("cursor_invalid", "Позиция истории недействительна.")
+        row = conn.execute(
+            """SELECT sequence FROM discussion_messages
+               WHERE discussion_id=? AND id=? AND sequence>? AND sequence<=?""",
+            (
+                group,
+                boundary[1],
+                period["floor"],
+                period["ceiling"] if period["ceiling"] is not None else discussion["last_sequence"],
+            ),
+        ).fetchone()
+        if row is None:
+            raise DomainError("cursor_invalid", "Позиция истории недействительна.")
+        before = row["sequence"]
+    rows = _history_rows(conn, group, period, discussion["last_sequence"], before, limit + 1)
+    next_cursor = (
+        sync_feed.encode_cursor(conn, "discussion-history", [fingerprint, rows[limit - 1]["id"]])
+        if len(rows) > limit
+        else None
+    )
+    return {"messages": rows[:limit], "next_cursor": next_cursor}
 
 
 def _text(body: str, maximum: int) -> str:
@@ -477,6 +535,11 @@ def _advance_roster(conn: Connection, group: str, *, except_proposal: str = "") 
 
 def _archive(conn: Connection, group: str) -> None:
     conn.execute("UPDATE discussions SET state='archived' WHERE id=?", (group,))
+    conn.execute(
+        """UPDATE discussion_proposals SET state='stale'
+           WHERE discussion_id=? AND state='accepted' AND kind IN ('create','reopen')""",
+        (group,),
+    )
     conn.execute(
         """UPDATE discussion_periods SET ceiling=(SELECT last_sequence FROM discussions WHERE id=?)
            WHERE discussion_id=? AND ended_reason IS NULL AND ceiling IS NULL""",

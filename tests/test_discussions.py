@@ -7,7 +7,7 @@ from test_conversations import messages, send, spaces
 from test_execution import add, decision, materialize, route
 from test_lobby import joined
 from test_planning import create_app
-from test_sync import feed, snapshot
+from test_sync import INBOX, feed, snapshot, watch
 from test_verification import require
 
 from backend.services import discussion_excerpts, discussion_results, discussions
@@ -67,7 +67,14 @@ def test_atomic_activation_late_admission_archive_and_reopen(settings):
         second_member = joined(lead, second, path)["id"]
         viewer_member = joined(lead, viewer, path)["id"]
         project = path.rsplit("/", 1)[-1]
-        viewer_cursor = snapshot(viewer, path)["cursor"]
+        viewer_snapshot = snapshot(viewer, path)
+        viewer_snapshot.pop("server_time")
+        viewer_cursor = viewer_snapshot["cursor"]
+        viewer_inbox = watch(viewer, path)
+        unread = require(viewer.get(INBOX + "/unread-count", params={"project_id": project}), 200)
+        work = require(viewer.get(path + "/work-state"), 200)
+        decisions = require(viewer.get(path + "/decisions"), 200)
+        viewer_jobs = require(viewer.get(path + "/jobs"), 200)
         members = require(lead.get(path + "/members"), 200)
         first_member = next(m["id"] for m in members if m["user_id"] == first_id)
 
@@ -163,6 +170,18 @@ def test_atomic_activation_late_admission_archive_and_reopen(settings):
                 expected_roster_version=roster(conn, group),
                 now=NOW,
             )
+            conn.execute(
+                """INSERT INTO discussion_results
+                   (id,project_id,discussion_id,author_id,body,created_at)
+                   VALUES ('legacy',?,?,?,'Unproven content',?)""",
+                (project, group, first_member, NOW),
+            )
+            conn.execute(
+                "INSERT INTO discussion_result_audience VALUES ('legacy',?)",
+                (period(conn, group, second_member),),
+            )
+            with pytest.raises(DomainError, match="найти"):
+                discussion_results.read(conn, project, second_id, group, "legacy")
             revision = discussion_results.publish(
                 conn,
                 project,
@@ -182,7 +201,19 @@ def test_atomic_activation_late_admission_archive_and_reopen(settings):
             )
             with pytest.raises(DomainError, match="найти"):
                 discussions.history(conn, project, lead_id, group)
-        assert feed(viewer, path, viewer_cursor)["events"] == []
+        timeline = feed(viewer, path, viewer_cursor)
+        assert timeline["events"] == [] and timeline["cursor"] == viewer_cursor
+        assert watch(viewer, path) == viewer_inbox
+        assert (
+            require(viewer.get(INBOX + "/unread-count", params={"project_id": project}), 200)
+            == unread
+        )
+        assert require(viewer.get(path + "/work-state"), 200) == work
+        assert require(viewer.get(path + "/decisions"), 200) == decisions
+        assert require(viewer.get(path + "/jobs"), 200) == viewer_jobs
+        after = snapshot(viewer, path)
+        after.pop("server_time")
+        assert after == viewer_snapshot
 
         with db.transaction(write=True) as repo:
             conn = repo.connection
@@ -292,6 +323,18 @@ def test_atomic_activation_late_admission_archive_and_reopen(settings):
                 expected_period=period(conn, group, first_member),
                 now=NOW,
             )
+            with pytest.raises(DomainError, match="больше не принимает"):
+                discussions.decide(
+                    conn,
+                    project,
+                    lead_id,
+                    invitation,
+                    "expired-round",
+                    decision="accept",
+                    expected_version=1,
+                    expected_decision_version=1,
+                    now=NOW,
+                )
             assert discussions.history(conn, project, viewer_id, group) == []
         assert require(lead.get(task_url), 200)["status"] == "blocked"
 
@@ -361,6 +404,19 @@ def test_exclusion_holds_closure_and_last_voluntary_exit(settings):
             )
             with pytest.raises(DomainError, match="найти"):
                 discussions.invitation(conn, project, lead_id, duplicate, NOW)
+            reopen = discussions.propose(
+                conn,
+                project,
+                lead_id,
+                issue,
+                {by_user[first_id]},
+                "bypass-reopen",
+                reopen=True,
+                now=NOW,
+            )
+            with pytest.raises(DomainError, match="найти"):
+                discussions.invitation(conn, project, first_id, reopen, NOW)
+            assert conn.execute("SELECT COUNT(*) FROM discussions").fetchone()[0] == 1
 
 
 def test_v19_migration_rollback_preserves_v18_material_and_events(settings, monkeypatch):
@@ -501,3 +557,177 @@ def test_expiry_cancel_and_activation_publish_are_transactional(settings, monkey
             )
             with pytest.raises(DomainError, match="найти"):
                 discussions.history(repo.connection, project, first_id, group)
+
+
+def test_third_creation_vote_uses_existing_group_and_fresh_period(settings):
+    app = create_app(settings)
+    db = app.state.auth.database
+    with browser(app) as lead, browser(app) as first, browser(app) as late:
+        lead_id = register(lead, "lead").json()["id"]
+        first_id = register(first, "first").json()["id"]
+        late_id = register(late, "late").json()["id"]
+        path, _, issue = work_issue(lead, first)
+        project = path.rsplit("/", 1)[-1]
+        late_member = joined(lead, late, path)["id"]
+        members = require(lead.get(path + "/members"), 200)
+        by_user = {row["user_id"]: row["id"] for row in members}
+
+        with db.transaction(write=True) as repo:
+            conn = repo.connection
+            proposal = discussions.propose(
+                conn,
+                project,
+                lead_id,
+                issue,
+                {by_user[first_id], late_member},
+                "create",
+                join_self=True,
+                now=NOW,
+            )
+            group = vote(conn, project, first_id, proposal, "first")["discussion_id"]
+            lead_period = period(conn, group, by_user[lead_id])
+            hidden = discussions.append(
+                conn,
+                project,
+                lead_id,
+                group,
+                "before",
+                "Before admission",
+                expected_period=lead_period,
+                now=NOW,
+            )
+            assert vote(conn, project, late_id, proposal, "late")["discussion_id"] == group
+            assert discussions.history(conn, project, late_id, group) == []
+            child = discussions.append(
+                conn,
+                project,
+                lead_id,
+                group,
+                "after",
+                "After admission",
+                expected_period=lead_period,
+                now=NOW,
+                reply_to=hidden,
+            )
+            rows = discussions.history(conn, project, late_id, group)
+            assert [(row["id"], row["reply_to"]) for row in rows] == [(child, None)]
+
+
+def test_group_cursor_is_private_and_invalid_after_repeat_admission(settings):
+    app = create_app(settings)
+    db = app.state.auth.database
+    with browser(app) as lead, browser(app) as first:
+        lead_id = register(lead, "lead").json()["id"]
+        first_id = register(first, "first").json()["id"]
+        path, _, issue = work_issue(lead, first)
+        project = path.rsplit("/", 1)[-1]
+        members = {row["user_id"]: row["id"] for row in require(lead.get(path + "/members"), 200)}
+        with db.transaction(write=True) as repo:
+            conn = repo.connection
+            proposal = discussions.propose(
+                conn, project, lead_id, issue, {members[first_id]}, "open", join_self=True, now=NOW
+            )
+            group = vote(conn, project, first_id, proposal, "agree")["discussion_id"]
+            lead_period = period(conn, group, members[lead_id])
+            first_period = period(conn, group, members[first_id])
+            for i in range(2):
+                discussions.append(
+                    conn,
+                    project,
+                    lead_id,
+                    group,
+                    f"msg-{i}",
+                    f"Private {i}",
+                    expected_period=lead_period,
+                    now=NOW,
+                )
+            page = discussions.history_page(conn, project, first_id, group, limit=1)
+            token = page["next_cursor"]
+            assert token and page["messages"][0]["body"] == "Private 1"
+            assert (
+                discussions.history_page(conn, project, first_id, group, cursor=token, limit=1)[
+                    "messages"
+                ][0]["body"]
+                == "Private 0"
+            )
+            with pytest.raises(DomainError, match="Позиция") as foreign:
+                discussions.history_page(conn, project, lead_id, group, cursor=token)
+            assert foreign.value.code == "cursor_invalid"
+
+            discussions.leave_or_remove(
+                conn, project, first_id, group, "leave", expected_period=first_period, now=NOW
+            )
+            with pytest.raises(DomainError) as gone:
+                discussions.history_page(conn, project, first_id, group, cursor=token)
+            with pytest.raises(DomainError) as missing:
+                discussions.history_page(conn, project, first_id, str(issue), cursor=token)
+            assert (gone.value.status, gone.value.code, gone.value.message) == (
+                missing.value.status,
+                missing.value.code,
+                missing.value.message,
+            )
+            join = discussions.propose_change(
+                conn,
+                project,
+                lead_id,
+                group,
+                "reinvite",
+                kind="join",
+                target=members[first_id],
+                now=NOW,
+                expected_roster_version=roster(conn, group),
+            )
+            vote(conn, project, first_id, join, "return")
+            assert period(conn, group, members[first_id]) != first_period
+            with pytest.raises(DomainError, match="Позиция"):
+                discussions.history_page(conn, project, first_id, group, cursor=token)
+            assert discussions.history_page(conn, project, first_id, group)["messages"] == []
+
+
+@pytest.mark.parametrize("first_commit", ["withdraw", "accept"])
+def test_accept_and_withdraw_in_each_commit_order(settings, first_commit):
+    app = create_app(settings)
+    db = app.state.auth.database
+    with browser(app) as lead, browser(app) as member:
+        lead_id = register(lead, "lead").json()["id"]
+        member_id = register(member, "member").json()["id"]
+        path, _, issue = work_issue(lead, member)
+        project = path.rsplit("/", 1)[-1]
+        target = next(
+            row["id"]
+            for row in require(lead.get(path + "/members"), 200)
+            if row["user_id"] == member_id
+        )
+        with db.transaction(write=True) as repo:
+            invitation = discussions.propose(
+                repo.connection, project, lead_id, issue, {target}, "open", join_self=True, now=NOW
+            )
+
+        def withdraw():
+            with db.transaction(write=True) as repo:
+                return discussions.decide(
+                    repo.connection,
+                    project,
+                    lead_id,
+                    invitation,
+                    "withdraw",
+                    decision="withdraw",
+                    expected_version=1,
+                    expected_decision_version=1,
+                    now=NOW,
+                )
+
+        def accept():
+            with db.transaction(write=True) as repo:
+                return vote(repo.connection, project, member_id, invitation, "accept")
+
+        if first_commit == "withdraw":
+            assert withdraw()["state"] == "pending"
+            assert accept()["discussion_id"] is None
+        else:
+            assert accept()["state"] == "accepted"
+            with pytest.raises(DomainError, match="выход"):
+                withdraw()
+        with db.transaction() as repo:
+            count = repo.connection.execute("SELECT COUNT(*) FROM discussions").fetchone()[0]
+            assert count == int(first_commit == "accept")
