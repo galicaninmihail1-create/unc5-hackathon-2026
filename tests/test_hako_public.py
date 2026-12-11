@@ -208,8 +208,22 @@ def test_capacity_http_error_and_safe_openapi(settings):
     baseline = json.loads((docs / "OPENAPI_BE-009.2D.json").read_text())
     for path, operations in baseline["paths"].items():
         assert schema["paths"][path] == operations, path
+    # Own projects can omit dates. Keep every other historical response field exact.
+    calendar_fields = {
+        "BoardCard": {"deadline"},
+        "PlannedTask": {"deadline", "planned_end", "planned_start"},
+        "TaskDetail": {"deadline", "planned_end", "planned_start"},
+    }
     for name, model in baseline["components"]["schemas"].items():
-        assert schema["components"]["schemas"][name] == model, name
+        current = schema["components"]["schemas"][name]
+        for field in calendar_fields.get(name, set()):
+            property_schema = current["properties"][field]
+            variants = property_schema.pop("anyOf")
+            assert len(variants) == 2 and {"type": "null"} in variants
+            property_schema.update(
+                next(variant for variant in variants if variant != {"type": "null"})
+            )
+        assert current == model, name
     historical = json.loads((docs / "OPENAPI_BE-009.1B.1.json").read_text())
     models = schema["components"]["schemas"]
     for name in (

@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import Field
+from pydantic import Field, StrictBool
 
 from backend.api.lobby_models import LobbyModel, Version
 
@@ -24,7 +24,7 @@ class ExternalPolicyDescription(LobbyModel):
 class ExternalConsentWrite(LobbyModel):
     expected_version: Version
     policy_version: Version
-    allow: bool
+    allow: StrictBool
 
 
 class ExternalProjectChoice(ExternalConsentWrite):

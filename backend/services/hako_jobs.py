@@ -630,10 +630,17 @@ class JobService:
             ).fetchone()[0]
             if busy >= self.settings.hako_concurrency:
                 return None
+            rotate_projects = conn.execute("PRAGMA user_version").fetchone()[0] >= 25
+            if rotate_projects:
+                ordering = """LEFT JOIN hako_queue_turns t ON t.project_id=j.project_id
+                    WHERE j.state='queued' AND j.next_attempt_at<=?
+                    AND (? OR j.operation<>'conversation')
+                    ORDER BY coalesce(t.position,0),j.next_attempt_at,j.rowid"""
+            else:
+                ordering = """WHERE j.state='queued' AND j.next_attempt_at<=?
+                    AND (? OR j.operation<>'conversation') ORDER BY j.next_attempt_at,j.rowid"""
             candidates = conn.execute(
-                """SELECT * FROM ai_jobs WHERE state='queued' AND next_attempt_at<=?
-                   AND (? OR operation<>'conversation')
-                   ORDER BY next_attempt_at, rowid LIMIT 20""",
+                f"SELECT j.* FROM ai_jobs j {ordering} LIMIT 20",
                 (now, dialogue and self.offline_dialogue),
             ).fetchall()
             for row in candidates:
@@ -648,6 +655,13 @@ class JobService:
                        WHERE id=?""",
                     (now, now + self.lease_seconds, token, row["id"]),
                 )
+                if rotate_projects:
+                    conn.execute(
+                        """INSERT INTO hako_queue_turns VALUES (
+                           ?, (SELECT coalesce(max(position),0)+1 FROM hako_queue_turns))
+                           ON CONFLICT(project_id) DO UPDATE SET position=excluded.position""",
+                        (row["project_id"],),
+                    )
                 return row["id"], token
             return None
 

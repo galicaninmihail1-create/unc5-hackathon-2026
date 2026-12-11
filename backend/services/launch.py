@@ -17,6 +17,7 @@ from backend.api.launch_models import (
     RolesWrite,
 )
 from backend.api.lobby_models import EventDetails
+from backend.database.governance import own_project
 from backend.database.launch import SKILL_FIELDS, latest, participants, stage_basis, stages
 from backend.database.membership import active_role, record_event
 from backend.database.store import Database, Repository, encode
@@ -578,6 +579,7 @@ class LaunchService:
                 }
             if (
                 kind == "passport"
+                and not own_project(conn, project)
                 and EventDetails.model_validate(event_data(conn, project)).missing_fields()
             ):
                 raise DomainError("event_incomplete", "Заполните параметры мероприятия.", 422)

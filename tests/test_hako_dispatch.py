@@ -524,3 +524,21 @@ def test_alternate_transport_requires_admission_for_each_launch_operation(settin
         assert usage_rows(jobs) == [("generate", "not_sent", None, 1)]
         state = require(lead.get(path + "/jobs/" + job["id"]), 200)
         assert (state["operation"], state["state"]) == (operation, "failed")
+
+
+def test_ready_projects_take_turns_without_breaking_project_order(settings):
+    app, _ = enabled(settings)
+    jobs = app.state.hako_jobs
+    with browser(app) as lead:
+        register(lead, "lead")
+        busy = create(lead, "Busy project")
+        quiet = create(lead, "One request")
+        busy_case, quiet_case = manual(lead, busy), manual(lead, quiet)
+        assert run(Worker.for_local_provider(jobs, Fake()))
+        next_busy = require(start(lead, busy, busy_case, "busy-second", force=True), 202)
+        next_quiet = require(start(lead, quiet, quiet_case, "quiet-first"), 202)
+        assert run(Worker.for_local_provider(jobs, Fake()))
+        assert require(lead.get(quiet + "/jobs/" + next_quiet["id"]), 200)["state"] == "succeeded"
+        assert require(lead.get(busy + "/jobs/" + next_busy["id"]), 200)["state"] == "queued"
+        assert run(Worker.for_local_provider(jobs, Fake()))
+        assert require(lead.get(busy + "/jobs/" + next_busy["id"]), 200)["state"] == "succeeded"

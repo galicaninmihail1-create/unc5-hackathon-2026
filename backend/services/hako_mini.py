@@ -10,7 +10,17 @@ from backend.database.store import encode
 from backend.services import conversations, sync_publish
 from backend.services.errors import DomainError, not_found
 
-SCENARIOS = {"task_follow_up": "Что сейчас мешает продвижению по этой задаче?"}
+SCENARIOS = {
+    "task_follow_up": "Что сейчас мешает продвижению по этой задаче?",
+    "critical_blocker": (
+        "В критической задаче зарегистрировано препятствие. Укажите последнее "
+        "воспроизводимое наблюдение и нужную помощь."
+    ),
+    "optional_practice": (
+        "Выберите один критерий задачи. Опишите короткую проверку на учебном примере "
+        "и укажите, по какому наблюдению вы поймёте, что условие выполнено."
+    ),
+}
 OPEN = ("pending", "snoozed")
 
 
@@ -44,6 +54,16 @@ def _has_current_source(conn: Connection, scope: conversations.ChatAccess, quest
         source = conversations._task(conn, scope, UUID(question["task_id"]))
     except DomainError:
         return False
+    if (
+        question["scenario"] == "critical_blocker"
+        and conn.execute(
+            """SELECT 1 FROM task_blockers WHERE project_id=? AND task_id=?
+           AND resolved_at IS NULL LIMIT 1""",
+            (question["project_id"], question["task_id"]),
+        ).fetchone()
+        is None
+    ):
+        return False
     return source.version == question["source_version"]
 
 
@@ -54,6 +74,7 @@ def _view(conn: Connection, scope: conversations.ChatAccess, row: Row) -> dict:
             "question_id",
             "thread_id",
             "task_id",
+            "scenario",
             "state",
             "version",
             "read_at",
@@ -84,6 +105,23 @@ def open_for_task(
     conn.row_factory = Row
     _, scope = conversations._spaces(conn, project, actor)
     source = conversations._task(conn, scope, task_id)
+    if scenario == "optional_practice":
+        from backend.services.planning import _working_tasks
+
+        member = str(scope.member.membership_id)
+        owned = [
+            task
+            for task in _working_tasks(conn, project)
+            if task["assignee_membership_id"] == member
+            or member in task["additional_assignee_membership_ids"]
+        ]
+        candidate = next((task for task in owned if task["id"] == str(task_id)), None)
+        if candidate is None:
+            raise not_found("Задача")
+        if candidate["priority"] == "critical" or any(
+            task["status"] in {"in_progress", "review"} for task in owned
+        ):
+            raise DomainError("practice_deferred_for_work", "Сначала продолжите рабочую задачу.")
     if source.version != expected_source_version:
         raise DomainError("version_conflict", "Контекст задачи изменился.")
     member = str(scope.member.membership_id)

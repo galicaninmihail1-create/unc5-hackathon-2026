@@ -12,16 +12,18 @@ from typing import Any
 
 from backend.database.cases import CASE_SCHEMA
 from backend.database.conversations import CHAT_SCHEMA
+from backend.database.defense import DEFENSE_SCHEMA
 from backend.database.discussions import DISCUSSION_SCHEMA
 from backend.database.disputes import DISPUTE_CONTINUATION_SCHEMA, DISPUTE_SCHEMA
 from backend.database.execution import EXECUTION_SCHEMA, PROBLEM_EPISODE_SCHEMA
 from backend.database.external_processing import EXTERNAL_PROCESSING_SCHEMA
 from backend.database.governance import GOVERNANCE_SCHEMA
-from backend.database.hako import HAKO_SCHEMA
+from backend.database.hako import HAKO_SCHEMA, QUEUE_TURNS_SCHEMA
 from backend.database.hako_diagnostics import DIAGNOSTIC_SCHEMA
 from backend.database.hako_dialogue import TEAM_ANSWER_BASIS_SCHEMA, migrate_dialogue
 from backend.database.hako_memory import migrate_memory
 from backend.database.hako_mini import MINI_SCHEMA
+from backend.database.hako_tools import TOOL_PROFILE_SCHEMA
 from backend.database.identity import IDENTITY_SCHEMA
 from backend.database.launch import (
     LAUNCH_SCHEMA,
@@ -32,6 +34,8 @@ from backend.database.launch import (
 )
 from backend.database.lobby import LOBBY_SCHEMA
 from backend.database.membership import MEMBERSHIP_SCHEMA, active_role
+from backend.database.mentor import MENTOR_QUESTIONS_SCHEMA
+from backend.database.personal_data import PERSONAL_DATA_SCHEMA
 from backend.database.planning import PLANNING_SCHEMA
 from backend.database.results import RESULT_SCHEMA
 from backend.database.sync import MARKERS, SYNC_SCHEMA
@@ -42,7 +46,7 @@ from backend.services.errors import DomainError, not_found
 project_scope: ContextVar[tuple[str, str, str] | None] = ContextVar("project_scope", default=None)
 
 TABLES = frozenset({"projects", "tasks", "sprints", "ceremonies", "coach_replies"})
-SCHEMA_VERSION = 24
+SCHEMA_VERSION = 25
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS projects (
@@ -426,6 +430,18 @@ class Database:
                     connection.execute(statement)
                 if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
                     raise RuntimeError("External processing migration left broken foreign keys")
+            if version < 25 <= SCHEMA_VERSION:
+                for statement in (
+                    "ALTER TABLE governance_proposals ADD COLUMN urgency_reason TEXT",
+                    *TOOL_PROFILE_SCHEMA,
+                    QUEUE_TURNS_SCHEMA,
+                    *MENTOR_QUESTIONS_SCHEMA,
+                    *DEFENSE_SCHEMA,
+                    *PERSONAL_DATA_SCHEMA,
+                ):
+                    connection.execute(statement)
+                if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                    raise RuntimeError("Tool profile migration left broken foreign keys")
             if version != SCHEMA_VERSION:
                 connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 

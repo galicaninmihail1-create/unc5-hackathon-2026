@@ -138,6 +138,7 @@ class MiniView(LobbyModel):
     question_id: UUID
     thread_id: UUID
     task_id: UUID
+    scenario: Literal["task_follow_up", "optional_practice", "critical_blocker"]
     state: Literal["pending", "snoozed", "answered", "refused", "canceled", "stale"]
     version: int
     read_at: datetime | None
@@ -148,6 +149,10 @@ class MiniView(LobbyModel):
 class MiniStart(LobbyModel):
     task_id: UUID
     expected_source_version: Version
+
+
+class MiniPractice(MiniStart):
+    explicit_consent: Literal[True]
 
 
 class MiniAction(LobbyModel):
@@ -470,6 +475,28 @@ def start_mini(
             user.id,
             body.task_id,
             body.expected_source_version,
+            now=datetime.now(UTC),
+            command_key=key,
+        )
+
+
+@router.post("/mini-dialogues/practice", response_model=MiniView, status_code=201)
+def start_practice(
+    project_id: UUID,
+    body: MiniPractice,
+    key: Key,
+    user: CurrentUser,
+    token: CookieToken,
+    auth: Auth,
+):
+    with _session(auth, user, token, write=True) as conn:
+        return hako_mini.open_for_task(
+            conn,
+            str(project_id),
+            user.id,
+            body.task_id,
+            body.expected_source_version,
+            scenario="optional_practice",
             now=datetime.now(UTC),
             command_key=key,
         )

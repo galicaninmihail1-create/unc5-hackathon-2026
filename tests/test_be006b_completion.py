@@ -520,7 +520,7 @@ def test_v9_snapshot_with_legacy_json_keeps_history_and_uuid(settings):
         assert "calendar" not in after["approved"]["validation"]
         assert approve(lead, path).json() == after["approved"]
         with db.transaction() as repo:
-            assert repo.connection.execute("PRAGMA user_version").fetchone()[0] == 24
+            assert repo.connection.execute("PRAGMA user_version").fetchone()[0] == 25
             assert repo.connection.execute("PRAGMA foreign_key_check").fetchall() == []
 
 

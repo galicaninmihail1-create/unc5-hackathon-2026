@@ -69,3 +69,10 @@ GOVERNANCE_SCHEMA = (
 
 def installed(conn) -> bool:
     return conn.execute("PRAGMA user_version").fetchone()[0] >= 23
+
+
+def own_project(conn, project: str) -> bool:
+    row = conn.execute(
+        "SELECT json_extract(data,'$.project_kind') FROM projects WHERE id=?", (project,)
+    ).fetchone()
+    return row is not None and row[0] == "own"

@@ -1,6 +1,7 @@
 """Project settings, personal profiles and a consistent lobby snapshot."""
 
 import json
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from sqlite3 import Connection
 
@@ -16,7 +17,7 @@ from backend.api.lobby_models import (
 from backend.config import Settings
 from backend.database.lobby import bump_lobby, lobby_revision
 from backend.database.membership import active_role, record_event
-from backend.database.store import Database, encode
+from backend.database.store import Database, Repository, encode
 from backend.services.auth import forbidden
 from backend.services.cases import case_lobby_state
 from backend.services.errors import DomainError, not_found
@@ -144,8 +145,11 @@ def _snapshot(
                WHERE project_id = ? AND state = 'pending'""",
             (project_id,),
         ).fetchone()[0]
-    missing = event.missing_fields()
+    personal = project.get("project_kind") == "own"
+    missing = [] if personal else event.missing_fields()
     composition = _composition_conditions(event, roster)
+    if personal:
+        composition = [item for item in composition if item != "expected_participants_missing"]
     conditions = [*(f"event.{field}" for field in missing)]
     if status != "confirmed":
         conditions.extend(composition)
@@ -288,8 +292,18 @@ class LobbyService:
             _, raw, version = _own_skill(repo.connection, project, user)
             return _skill(raw, version, _event(require(repo, "projects", project)))
 
-    def save_skills(self, project: str, user: str, body: SkillWrite) -> dict:
-        with self.database.transaction(write=True) as repo:
+    def save_skills(
+        self,
+        project: str,
+        user: str,
+        body: SkillWrite,
+        *,
+        repository: Repository | None = None,
+    ) -> dict:
+        transaction = (
+            nullcontext(repository) if repository else self.database.transaction(write=True)
+        )
+        with transaction as repo:
             conn = repo.connection
             member, raw, version = _own_skill(conn, project, user)
             event = _event(require(repo, "projects", project))

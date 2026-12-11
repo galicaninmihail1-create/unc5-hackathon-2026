@@ -273,7 +273,3 @@ def evidence(conn, prepared, *, now=None) -> TransferEvidence | None:
         digest,
         (personal[4], project_consent[4], source_consent[4]),
     )
-
-
-def admits(conn, prepared):
-    return evidence(conn, prepared) is not None

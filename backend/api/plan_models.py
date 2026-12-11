@@ -135,9 +135,9 @@ class PlannedTask(PlanTask):
     assignment_version: Version
     needs_assignment: bool
     estimate_minutes: int | None
-    planned_start: datetime
-    planned_end: datetime
-    deadline: datetime
+    planned_start: datetime | None
+    planned_end: datetime | None
+    deadline: datetime | None
     depends_on: list[UUID]
     unmet_dependency_ids: list[UUID]
     milestone_id: UUID | None

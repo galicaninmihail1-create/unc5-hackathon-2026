@@ -10,6 +10,7 @@ from uuid import uuid4
 from pydantic import ValidationError
 
 from backend.api.case_models import ApproveRequirements
+from backend.api.defense_models import DefenseSubmission
 from backend.api.external_processing_models import ExternalProjectChoice
 from backend.api.governance_models import (
     GovernanceGrant,
@@ -23,7 +24,7 @@ from backend.api.governance_models import (
 from backend.api.launch_models import ConceptDecision, Decision
 from backend.api.plan_models import ApprovePlan
 from backend.api.technical_models import TechnicalApproval
-from backend.database.governance import installed
+from backend.database.governance import installed, own_project
 from backend.database.hako import stale_jobs
 from backend.database.launch import latest
 from backend.database.membership import record_event
@@ -40,6 +41,7 @@ PAYLOADS = {
     "responsibility": GovernanceResponsibility,
     "replan": GovernanceReplan,
     "external_transfer": ExternalProjectChoice,
+    "submit_project": DefenseSubmission,
     "requirements": ApproveRequirements,
     "concept": ConceptDecision,
     "roles": Decision,
@@ -285,6 +287,11 @@ def _view(conn, row, member, actor, now):
         "abstain": counts.get("abstain", 0),
         "vote": ballot[0] if ballot else None,
         "deadline_at": row["deadline"],
+        "urgency_reason": (
+            row["urgency_reason"]
+            if row["kind"] != "appoint_reviewer" or row["author_id"] == actor
+            else None
+        ),
         "result_ref": row["result_ref"] if row["kind"] != "appoint_reviewer" else None,
         "error_code": row["error_code"],
         "allowed_actions": actions,
@@ -294,7 +301,9 @@ def _view(conn, row, member, actor, now):
 def _deadline(conn, project, requested, urgent, now):
     from backend.services.launch import event_data
 
-    hackathon = bool(event_data(conn, project).get("submission_deadline"))
+    hackathon = not own_project(conn, project) and bool(
+        event_data(conn, project).get("submission_deadline")
+    )
     maximum = (300 if urgent else 900) if hackathon else 86400
     deadline = int(requested.timestamp()) if requested else now + maximum
     if not now < deadline <= now + maximum or (urgent and not hackathon):
@@ -402,6 +411,7 @@ class GovernanceService:
                 "coordinator_id": state.coordinator
                 or (state.leader if state.mode in {"solo", "teamlead"} else None),
                 "version": state.version,
+                "project_kind": "own" if own_project(conn, project) else "hackathon",
                 "eligible_count": len(policy.participants(conn, project)),
                 "allowed_actions": ["propose"]
                 if role in {"member", "teamlead"} or member == state.coordinator
@@ -505,8 +515,8 @@ class GovernanceService:
             proposal = str(uuid4())
             conn.execute(
                 """INSERT INTO governance_proposals
-                   (id,project_id,author_id,kind,payload,basis,status,deadline,collective)
-                   VALUES (?,?,?,?,?,?,'pending',?,?)""",
+                   (id,project_id,author_id,kind,payload,basis,status,deadline,collective,urgency_reason)
+                   VALUES (?,?,?,?,?,?,'pending',?,?,?)""",
                 (
                     proposal,
                     project,
@@ -516,6 +526,7 @@ class GovernanceService:
                     fingerprint,
                     deadline,
                     collective,
+                    body.urgency_reason,
                 ),
             )
             conn.executemany(
@@ -695,6 +706,10 @@ class GovernanceService:
             grant = _grant(conn, project, payload["delegation_id"])
             self._revoke(conn, project, grant, state, now)
             return grant["id"]
+        if kind == "submit_project":
+            from backend.services.defense import submit
+
+            return submit(conn, project, actor, key, DefenseSubmission.model_validate(payload))
         if kind == "external_transfer":
             from backend.services.external_processing import set_project_permissions
 

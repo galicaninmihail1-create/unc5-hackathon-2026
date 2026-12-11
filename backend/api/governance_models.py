@@ -17,6 +17,7 @@ Kind = Literal[
     "ownership",
     "responsibility",
     "external_transfer",
+    "submit_project",
     "requirements",
     "concept",
     "roles",
@@ -103,6 +104,7 @@ class GovernanceState(LobbyModel):
     owner_id: UUID
     coordinator_id: UUID | None
     version: int
+    project_kind: Literal["hackathon", "own"]
     eligible_count: int
     allowed_actions: list[str]
 
@@ -121,6 +123,7 @@ class GovernanceProposalView(LobbyModel):
     abstain: int
     vote: Vote | None
     deadline_at: datetime
+    urgency_reason: str | None
     result_ref: str | None
     error_code: str | None
     allowed_actions: list[str]

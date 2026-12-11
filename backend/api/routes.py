@@ -16,6 +16,7 @@ from backend.api.auth import (
 from backend.api.auth import router as auth_router
 from backend.api.cases import router as cases_router
 from backend.api.conversations import router as conversations_router
+from backend.api.defense import router as defense_router
 from backend.api.external_processing import router as processing_router
 from backend.api.governance import router as governance_router
 from backend.api.hako import router as hako_router
@@ -23,9 +24,11 @@ from backend.api.hako_discussions import router as discussions_router
 from backend.api.hako_disputes import router as disputes_router
 from backend.api.hako_memory import router as memory_router
 from backend.api.hako_packages import router as packages_router
+from backend.api.hako_skills import router as skills_router
 from backend.api.launch import router as launch_router
 from backend.api.lobby import router as lobby_router
 from backend.api.memberships import router as membership_router
+from backend.api.mentor_questions import router as mentor_questions_router
 from backend.api.models import (
     Artifact,
     ArtifactKind,
@@ -50,6 +53,7 @@ from backend.api.models import (
     TaskStatus,
     TaskUpdate,
 )
+from backend.api.personal_data import router as personal_data_router
 from backend.api.planning import router as planning_router
 from backend.api.results import router as results_router
 from backend.api.sync import router as sync_router
@@ -122,6 +126,13 @@ def create_project(body: ProjectCreate, service: Projects, user: CurrentUser) ->
     return service.create_project(body, user.id)
 
 
+@projects_router.post(
+    "/personal-projects", response_model=Project, status_code=201, tags=["projects"]
+)
+def create_personal_project(body: ProjectCreate, service: Projects, user: CurrentUser) -> dict:
+    return service.create_project(body, user.id, own=True)
+
+
 @projects_router.get("/projects", response_model=list[Project], tags=["projects"])
 def list_projects(
     service: Projects,
@@ -137,9 +148,26 @@ def get_project(project_id: str, service: Projects) -> dict:
     return service.get_project(project_id)
 
 
-@project_router.patch("", response_model=Project, tags=["projects"])
-def update_project(project_id: str, body: ProjectUpdate, service: Projects) -> dict:
-    return service.update_project(project_id, body)
+def can_administer_project(
+    project_id: str, service: Projects, user: CurrentUser, token: CookieToken
+) -> None:
+    service.require_admin(project_id, user.id, token)
+
+
+@projects_router.patch(
+    "/projects/{project_id}",
+    response_model=Project,
+    tags=["projects"],
+    dependencies=[Depends(can_administer_project)],
+)
+def update_project(
+    project_id: str,
+    body: ProjectUpdate,
+    service: Projects,
+    user: CurrentUser,
+    token: CookieToken,
+) -> dict:
+    return service.update_project(project_id, user.id, token, body)
 
 
 @projects_router.delete("/projects/{project_id}", status_code=204, tags=["projects"])
@@ -323,3 +351,7 @@ router.include_router(discussions_router)
 router.include_router(disputes_router)
 router.include_router(memory_router)
 router.include_router(packages_router)
+router.include_router(skills_router)
+router.include_router(mentor_questions_router)
+router.include_router(defense_router)
+router.include_router(personal_data_router)

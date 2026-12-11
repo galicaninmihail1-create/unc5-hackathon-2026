@@ -2,6 +2,11 @@
 
 from sqlite3 import Connection
 
+QUEUE_TURNS_SCHEMA = """CREATE TABLE hako_queue_turns (
+    project_id TEXT PRIMARY KEY REFERENCES projects(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL CHECK(position>0)
+)"""
+
 HAKO_SCHEMA = (
     """CREATE TABLE ai_jobs (
         id TEXT PRIMARY KEY NOT NULL,

@@ -331,7 +331,12 @@ def _participants(
         saved = saved | {"task_id": effective}
         recommendation = min(
             (task for task in cards if task["status"] == "todo"),
-            key=lambda task: (priorities[task["priority"]], task["deadline"], task["id"]),
+            key=lambda task: (
+                priorities[task["priority"]],
+                task["deadline"] is None,
+                task["deadline"],
+                task["id"],
+            ),
             default=None,
         )
         submitted = [task["id"] for task in cards if task["execution"]["work_status"] == "review"]

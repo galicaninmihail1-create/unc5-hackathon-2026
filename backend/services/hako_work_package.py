@@ -1,16 +1,22 @@
 """Read-only, version-bound task instructions and report contract for BE-009.4."""
 
 import hashlib
+import json
 from sqlite3 import Connection
 
 from backend.ai.hako_context import check_material, select_fields
 from backend.ai.hako_tools import resolve_tool
 from backend.database.store import encode
-from backend.services import sync_feed
+from backend.services import hako_tool_profile, sync_feed
 from backend.services.errors import DomainError, not_found
-from backend.services.planning import _require_working_task
+from backend.services.planning import _require_working_task, _working_tasks
 from backend.services.task_execution import can_execute
-from backend.services.technical_state import task_technical_basis
+from backend.services.task_results import revision_for
+from backend.services.technical_state import (
+    current_resources,
+    task_technical_basis,
+    version_links_current,
+)
 
 _REPORT_FIELDS = (
     "goal",
@@ -30,6 +36,7 @@ def _project_package(
     actor: str,
     task_id: str,
     tool: str | None,
+    kind: str,
 ) -> tuple[str, dict]:
     member, role, epoch = sync_feed.scope_for(conn, project, actor)
     task = _require_working_task(conn, project, task_id)
@@ -45,7 +52,7 @@ def _project_package(
     contracts, _ = task_technical_basis(conn, project)
     manifest = {
         "schema_version": 1,
-        "purpose": "task",
+        "purpose": kind,
         "target": target,
         "sources": {
             **task["result_basis"],
@@ -76,10 +83,97 @@ def _project_package(
         ],
         "report_fields": list(_REPORT_FIELDS),
     }
+    declared = next(
+        (row for row in hako_tool_profile.declarations(conn, member, epoch) if row["id"] == target),
+        None,
+    )
+    if declared is not None:
+        if declared["availability"] == "unavailable":
+            raise DomainError(
+                "package_tool_unavailable", "Выберите ручной режим или доступный инструмент."
+            )
+        manifest["tool_declaration"] = select_fields(
+            declared, ("id", "access", "availability", "version")
+        )
+    if kind == "starter":
+        name = conn.execute(
+            "SELECT json_extract(data,'$.name') FROM projects WHERE id=?", (project,)
+        ).fetchone()[0]
+        manifest["starter"] = {
+            "project_name": name,
+            "focus_tasks": [
+                select_fields(item, ("id", "title", "expected_result", "version"))
+                for item in _working_tasks(conn, project)
+                if member == item["assignee_membership_id"]
+                or member in item["additional_assignee_membership_ids"]
+            ][:50],
+            "setup_requests": [
+                "Уточните у команды доступ к рабочим материалам.",
+                "Сверьте среду, версии контрактов и критерии до начала.",
+            ],
+        }
+    elif kind == "continuation":
+        manifest["continuation"] = _continuation(conn, project, task, member)
+    elif kind == "integration":
+        approved = {item["id"]: item for item in current_resources(conn, project)}
+        linked = [approved[id_] for id_ in manifest["sources"]["contract_revision_ids"]]
+        if not linked or not all(version_links_current(item["data"], approved) for item in linked):
+            raise DomainError(
+                "package_source_missing", "Нужны актуальные утверждённые контракты задачи."
+            )
+        manifest["integration"] = [
+            {"revision_id": item["id"], "version": item["version"]}
+            | select_fields(
+                item["data"],
+                (
+                    "title",
+                    "interface_type",
+                    "providers",
+                    "consumers",
+                    "http",
+                    "inline_spec",
+                    "inputs",
+                    "outputs",
+                    "validation_rules",
+                    "error_handling",
+                    "compatibility_notes",
+                    "adaptation",
+                    "dependency_revisions",
+                ),
+            )
+            for item in linked
+        ]
     check_material(manifest)
     scope = sync_feed.encode_cursor(conn, "task-package-scope", [project, member, role, epoch])
     fingerprint = hashlib.sha256(encode([scope, manifest]).encode()).hexdigest()
     return fingerprint, manifest
+
+
+def _continuation(conn, project, task, member):
+    current = task["current_result"]
+    blockers = [
+        select_fields(item, ("id", "kind", "description")) for item in task["execution"]["blockers"]
+    ]
+    if current is None or current["author_membership_id"] != member:
+        return {
+            "work_state": task["status"],
+            "blockers": blockers,
+            "progress": None,
+            "request": "Укажите выполненное, оставшиеся шаги и воспроизводимые проверки.",
+        }
+    own = revision_for(conn, project, current["id"])
+    report = json.loads(own["report"])
+    confirmed = bool(task.get("result") and task["result"]["confirmation_current"])
+    return {
+        "work_state": task["status"],
+        "blockers": blockers,
+        "progress": {
+            "source_id": own["id"],
+            "version": own["version"],
+            "basis": "human_confirmed" if confirmed else "participant_report",
+            **select_fields(report, ("summary", "checks", "issues", "limitations", "impact_notes")),
+        },
+    }
 
 
 def issue(
@@ -89,8 +183,9 @@ def issue(
     task_id: str,
     *,
     tool: str | None = None,
+    kind: str = "task",
 ) -> dict:
-    fingerprint, manifest = _project_package(conn, project, actor, task_id, tool)
+    fingerprint, manifest = _project_package(conn, project, actor, task_id, tool, kind)
     return {
         "manifest": manifest,
         "basis_token": sync_feed.encode_cursor(conn, "task-package", [fingerprint]),
@@ -105,8 +200,9 @@ def reopen(
     basis_token: str,
     *,
     tool: str | None = None,
+    kind: str = "task",
 ) -> dict:
-    fingerprint, manifest = _project_package(conn, project, actor, task_id, tool)
+    fingerprint, manifest = _project_package(conn, project, actor, task_id, tool, kind)
     if sync_feed.decode_cursor(conn, "task-package", basis_token) != [fingerprint]:
         raise DomainError("package_context_changed", "Основание рабочего пакета изменилось.")
     return manifest

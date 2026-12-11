@@ -458,7 +458,7 @@ def test_v19_migration_rollback_preserves_v18_material_and_events(settings, monk
     db.initialize()
     with db.transaction() as repo:
         conn = repo.connection
-        assert conn.execute("PRAGMA user_version").fetchone() == (24,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (25,)
         assert conn.execute("SELECT id,original FROM case_versions").fetchall() == old
         assert (
             conn.execute("SELECT * FROM sync_events ORDER BY ordinal").fetchall() == before_events
@@ -528,12 +528,26 @@ def test_v22_upgrade_is_atomic_and_preserves_existing_dispute_and_blob(settings,
             is None
         )
         assert snapshot(conn) == original
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "SCHEMA_VERSION", 22)
+        db.initialize()
+    with monkeypatch.context() as patch:
+        patch.setattr(store, "PERSONAL_DATA_SCHEMA", (*store.PERSONAL_DATA_SCHEMA, "INVALID DDL"))
+        with pytest.raises(OperationalError):
+            db.initialize()
+    with db.transaction() as repo:
+        conn = repo.connection
+        assert conn.execute("PRAGMA user_version").fetchone() == (22,)
+        assert snapshot(conn) == original
+        assert not conn.execute(
+            "SELECT name FROM sqlite_schema WHERE name IN ('project_governance','defense_records')"
+        ).fetchall()
     db.initialize()
     db.initialize()
     with db.transaction() as repo:
         conn = repo.connection
         assert snapshot(conn) == original
-        assert conn.execute("PRAGMA user_version").fetchone() == (24,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (25,)
         assert conn.execute("PRAGMA quick_check").fetchone() == ("ok",)
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 

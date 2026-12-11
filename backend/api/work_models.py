@@ -58,7 +58,7 @@ class BoardCard(LobbyModel):
     assignee_membership_id: UUID | None
     additional_assignee_membership_ids: list[UUID]
     reviewer_membership_id: UUID | None
-    deadline: datetime
+    deadline: datetime | None
     depends_on: list[UUID]
     milestone_id: UUID | None
     status: PlanTaskStatus

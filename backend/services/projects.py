@@ -92,8 +92,10 @@ class ProjectService:
     def __init__(self, database: Database) -> None:
         self.database = database
 
-    def create_project(self, data: ProjectCreate, user_id: str) -> dict:
+    def create_project(self, data: ProjectCreate, user_id: str, *, own: bool = False) -> dict:
         project = new_record(data.model_dump(mode="json"))
+        if own:
+            project["project_kind"] = "own"
         validate_team(project)
         with self.database.transaction(write=True) as repo:
             repo.save("projects", project)
@@ -112,8 +114,15 @@ class ProjectService:
         with self.database.transaction() as repo:
             return require(repo, "projects", project_id)
 
-    def update_project(self, project_id: str, data: ProjectUpdate) -> dict:
+    def update_project(
+        self,
+        project_id: str,
+        actor: str,
+        token: str | None,
+        data: ProjectUpdate,
+    ) -> dict:
         with self.database.transaction(write=True) as repo:
+            self._require_admin(repo.connection, project_id, actor, token)
             project = require(repo, "projects", project_id)
             previous_name = project["name"]
             project.update(data.model_dump(mode="json", exclude_unset=True))
@@ -128,19 +137,26 @@ class ProjectService:
             project["updated_at"] = now()
             return repo.save("projects", project)
 
-    def delete_project(self, project_id: str, actor: str, token: str | None) -> None:
+    def require_admin(self, project_id: str, actor: str, token: str | None) -> None:
+        with self.database.transaction() as repo:
+            self._require_admin(repo.connection, project_id, actor, token)
+
+    @staticmethod
+    def _require_admin(conn, project_id: str, actor: str, token: str | None) -> None:
         from backend.services.auth import unauthenticated, user_for_session
 
+        if user_for_session(conn, token).id != actor:
+            raise unauthenticated()
+        _, role, _ = governance_policy.identity(conn, project_id, actor)
+        authority = governance_policy.explicit(conn, project_id)
+        if (authority is not None and authority[0] != actor) or (
+            authority is None and role != "teamlead"
+        ):
+            raise DomainError("forbidden", "Требуются полномочия владельца проекта.", 403)
+
+    def delete_project(self, project_id: str, actor: str, token: str | None) -> None:
         with self.database.transaction(write=True) as repo:
-            conn = repo.connection
-            if user_for_session(conn, token).id != actor:
-                raise unauthenticated()
-            _, role, _ = governance_policy.identity(conn, project_id, actor)
-            authority = governance_policy.explicit(conn, project_id)
-            if (authority is not None and authority[0] != actor) or (
-                authority is None and role != "teamlead"
-            ):
-                raise DomainError("forbidden", "Требуются полномочия владельца проекта.", 403)
+            self._require_admin(repo.connection, project_id, actor, token)
             repo.delete("projects", project_id)
 
     def get_artifact(self, project_id: str, kind: ArtifactKind) -> dict:

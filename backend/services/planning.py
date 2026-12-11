@@ -7,7 +7,7 @@ from contextlib import contextmanager, nullcontext
 from datetime import datetime
 from sqlite3 import Connection
 from time import time
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 from backend.api.execution_models import (
     BlockerWrite,
@@ -20,6 +20,7 @@ from backend.api.plan_models import ApprovePlan, DraftWrite, PlanContent, Planne
 from backend.api.result_models import EvidenceWrite, ResultWrite, ReviewWrite
 from backend.api.verification_models import CriticalDecisionWrite
 from backend.config import Settings
+from backend.database.governance import own_project
 from backend.database.launch import candidate_case_id, effective_case_id, participants
 from backend.database.membership import active_role, record_event
 from backend.database.planning import basis, decode_plan, plan_version
@@ -81,6 +82,7 @@ def _validate(
         mentor_reviewers=frozenset(current["mentor_reviewer_ids"]),
         requirements_revision_id=current["requirements_id"],
         as_of=as_of,
+        own=own_project(conn, project),
     )
 
 
@@ -172,11 +174,11 @@ def _task_record(task: PlanTask, project: str, author: str) -> dict:
             "milestone_id",
         },
     )
+    start = task.planned_start or min((part.start for part in task.work_intervals), default=None)
+    end = task.planned_end or max((part.end for part in task.work_intervals), default=None)
     data.update(
-        planned_start=(
-            task.planned_start or min(part.start for part in task.work_intervals)
-        ).isoformat(),
-        planned_end=(task.planned_end or max(part.end for part in task.work_intervals)).isoformat(),
+        planned_start=start.isoformat() if start else None,
+        planned_end=end.isoformat() if end else None,
         status="todo",
         version=1,
         sprint_id=None,
@@ -674,6 +676,37 @@ class PlanningService:
                 "resolved": bool(row[2]),
             }
 
+    def direction_evidence(self, project: str, actor: str, token: str | None) -> list[dict]:
+        with self.database.transaction() as repo:
+            conn = repo.connection
+            if user_for_session(conn, token).id != actor:
+                raise unauthenticated()
+            member, role = _acting_member(conn, project, actor)
+            plan = plan_version(conn, project, state="approved")
+            if role == "mentor" or plan is None:
+                return []
+            tasks, _ = _review_tasks(conn, project, plan, basis(conn, project))
+            result = []
+            for card in tasks:
+                current = card["current_result"]
+                if not current or current["author_membership_id"] != member:
+                    continue
+                summary = card.get("result")
+                if not summary or not summary["confirmation_current"]:
+                    continue
+                if not _has_independent_review(conn, card, current, member):
+                    continue
+                result.append(
+                    {
+                        "direction": card["direction"],
+                        "task_id": card["id"],
+                        "task_version": card["version"],
+                        "result_id": current["id"],
+                        "result_version": current["version"],
+                    }
+                )
+            return result
+
     def mentor_summary(
         self,
         project: str,
@@ -905,6 +938,8 @@ class PlanningService:
         blocker_id: str | None = None,
         revision_id: str | None = None,
         file: tuple[dict, bytes] | None = None,
+        request_scope: str | None = None,
+        verify_source: Callable[[Connection], None] | None = None,
     ) -> dict:
         if isinstance(command, TransitionWrite):
             action = command.action
@@ -926,6 +961,7 @@ class PlanningService:
                 "blocker_id": blocker_id,
                 **({"revision_id": revision_id} if revision_id else {}),
                 **({"file": file[0]} if file else {}),
+                **({"source": request_scope} if request_scope else {}),
                 **command.model_dump(mode="json", exclude={"action"}, exclude_none=True),
             }
         )
@@ -961,6 +997,8 @@ class PlanningService:
                             "idempotency_conflict", "Ключ использован в другом запросе."
                         )
                     return json.loads(replay[3])
+            if verify_source:
+                verify_source(conn)
             if task["version"] != command.expected_version:
                 raise DomainError("version_conflict", "Обновите версию задачи.")
             if (
@@ -1090,6 +1128,12 @@ class PlanningService:
                 previous_status=task["status"],
                 new_status=effective_status(record["status"], blockers),
             )
+            if (
+                kind in {"blocker_added", "blocker_recurred"}
+                and task["priority"] == "critical"
+                and conn.execute("PRAGMA user_version").fetchone()[0] >= 25
+            ):
+                _propose_critical_follow_up(conn, project, task, at)
             result = PlannedTask.model_validate(
                 _public_task(_require_working_task(conn, project, task_id))
             ).model_dump(mode="json", exclude_unset=True)
@@ -1134,3 +1178,39 @@ def _acting_member(conn: Connection, project: str, actor: str) -> tuple[str, str
         (project, actor),
     ).fetchone()
     return member[0], role
+
+
+def _has_independent_review(conn, task, revision, member):
+    reviews = task_results.effective_reviews(task_results.review_rows(conn, revision["id"]))
+    return bool(task["criteria"]) and all(
+        (item := reviews.get(criterion["id"])) is not None
+        and item["reviewer_membership_id"] != member
+        and task_results.current_positive(conn, task, item)
+        for criterion in task["criteria"]
+    )
+
+
+def _propose_critical_follow_up(conn, project, task, at):
+    from backend.services import hako_mini
+
+    assignee = conn.execute(
+        """SELECT m.user_id,p.version FROM project_memberships m
+           JOIN plan_versions p ON p.project_id=m.project_id
+           WHERE m.project_id=? AND m.id=? AND m.state='active' AND p.id=?
+             AND m.role IN ('member','teamlead') AND p.state='approved'""",
+        (project, task["assignee_membership_id"], task["plan_id"]),
+    ).fetchone()
+    if assignee:
+        before = conn.row_factory
+        try:
+            hako_mini.open_for_task(
+                conn,
+                project,
+                assignee[0],
+                UUID(task["id"]),
+                assignee[1],
+                scenario="critical_blocker",
+                now=datetime.fromisoformat(at),
+            )
+        finally:
+            conn.row_factory = before

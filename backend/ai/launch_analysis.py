@@ -18,6 +18,7 @@ from backend.api.launch_models import Assignment, Concept, ConceptsProposal, Cri
 from backend.api.lobby_models import EventDetails
 from backend.api.plan_models import PlanContent
 from backend.api.verification_models import HakoResultReview
+from backend.database.governance import own_project
 from backend.database.launch import participants, stages
 from backend.services.errors import DomainError
 from backend.services.hako_public import public_basis
@@ -123,6 +124,8 @@ def build_launch_context(
     if operation == "plan_generation":
         context["earliest_work_at"] = as_of.isoformat()
         context["mentor_reviewer_ids"] = versions["mentor_reviewer_ids"]
+        if own_project(conn, project):
+            context["project_kind"] = "own"
         data = passport["data"]
         roles = data["working_roles"]
         context["passport"] = {
@@ -149,6 +152,7 @@ def build_launch_context(
         "event": event,
         "requirements_revision_id": versions["requirements_id"],
         "as_of": as_of,
+        "own": context.get("project_kind") == "own",
         "operation": operation,
         "mentor_reviewer_ids": frozenset(context.get("mentor_reviewer_ids", [])),
     }
@@ -201,6 +205,7 @@ def validate_launch(reply: AnalysisReply, context: dict) -> tuple[dict, list[str
                 mentor_reviewers=context["mentor_reviewer_ids"],
                 requirements_revision_id=context["requirements_revision_id"],
                 as_of=context["as_of"],
+                own=context["own"],
             )
             if validation["errors"]:
                 raise InvalidAnalysis(validation["errors"][0]["code"])

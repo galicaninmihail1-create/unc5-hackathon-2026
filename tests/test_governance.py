@@ -161,6 +161,10 @@ def test_roster_change_invalidates_ballots_and_owner_survives_lead_change(settin
         assert state["coordinator_id"] == target
         assert approve(lead, path).status_code == 403
         assert member.delete(path).status_code == 403
+        assert member.patch(path, json={"name": "Unauthorized rename"}).status_code == 403
+        assert require(lead.patch(path, json={"name": "Administrative rename"}), 200)["name"] == (
+            "Administrative rename"
+        )
 
 
 def test_delegation_requires_acceptance_is_scoped_and_can_be_revoked(settings, monkeypatch):
@@ -224,3 +228,98 @@ def test_delegation_requires_acceptance_is_scoped_and_can_be_revoked(settings, m
         assert revoked["status"] == "revoked"
         assert require(lead.get(governance), 200)["mode"] == "collective"
         assert require(mentor.get(governance), 200)["allowed_actions"] == []
+        later = offer(member, governance, "second-grant", "delegate", scope)
+        later = votes([lead, member], governance, later, ["yes", "yes"], "second-grant")
+        second_grant = f"{governance}/delegations/{later['result_ref']}"
+        require(command(mentor, second_grant + "/accept", "accept-later", expected_version=1), 200)
+        t[0] += 90000
+        assert require(mentor.get(governance), 200)["mode"] == "collective"
+        assert require(mentor.get(governance), 200)["coordinator_id"] is None
+
+
+def test_collective_reviewer_election_excludes_parties_and_reveals_no_history(settings):
+    from test_discussions import work_issue
+    from test_hako_discussions_http import write
+
+    app = create_app(settings)
+    with ExitStack() as stack:
+        lead, subject, mentor, voter = [stack.enter_context(browser(app)) for _ in range(4)]
+        for idx, client in enumerate((lead, subject, mentor, voter)):
+            register(client, f"case_person_{idx}")
+        path, _, issue = work_issue(lead, subject)
+        target = next(
+            row["id"]
+            for row in require(lead.get(path + "/members"), 200)
+            if row["role"] == "member"
+        )
+        candidate = joined(lead, mentor, path, "mentor")["id"]
+        joined(lead, voter, path)
+        endpoint = path + "/discussion-proposals"
+        require(
+            write(
+                lead,
+                endpoint,
+                "discussion",
+                problem_id=issue,
+                invitee_ids=[target],
+                intent="propose_and_join",
+            ),
+            202,
+        )
+        ballot = require(subject.get(endpoint), 200)[0]
+        accepted = require(
+            write(
+                subject,
+                f"{endpoint}/{ballot['id']}/decisions",
+                "accept",
+                semantic_version=1,
+                expected_decision_version=0,
+                action="accept",
+            ),
+            200,
+        )
+        group = path + "/discussions/" + accepted["discussion_id"]
+        period = require(subject.get(group), 200)["admission_id"]
+        assert (
+            write(
+                lead,
+                group + "/removals",
+                "remove",
+                basis="safety",
+                target_id=target,
+                expected_period=period,
+                reason="Private facts of the case",
+            ).status_code
+            == 204
+        )
+        disputes = path + "/discussion-disputes"
+        case = require(subject.get(disputes), 200)[0]
+        governance = path + "/governance"
+        election = offer(
+            subject,
+            governance,
+            "elect",
+            "appoint_reviewer",
+            {
+                "recipient_id": candidate,
+                "dispute_id": case["dispute_id"],
+                "expected_version": case["version"],
+                "reason": "Independent appointment",
+            },
+        )
+        assert election["eligible_count"] == 1
+        assert "vote" not in election["allowed_actions"]
+        address = f"{governance}/proposals/{election['proposal_id']}"
+        assert lead.get(address).status_code == 404
+        assert mentor.get(address).status_code == 404
+        brief = require(voter.get(address), 200)
+        assert brief["payload"] == {"recipient_id": candidate}
+        selected = action(voter, governance, brief, "votes", "elect-vote", vote="yes")
+        assert selected["status"] == "accepted"
+        assert selected["result_ref"] is None
+        actions = disputes + "/" + case["dispute_id"] + "/actions"
+        settled = require(
+            write(mentor, actions, "accept", action="accept", expected_version=1), 200
+        )
+        assert settled["status"] == "under_review"
+        assert mentor.get(group + "/messages").status_code == 404

@@ -61,6 +61,7 @@ class ProjectUpdate(Model):
 
 
 class Project(ProjectCreate):
+    project_kind: Literal["own"] | None = Field(default=None, exclude=True)
     event_version: Version = 0
     id: str
     created_at: datetime
