@@ -67,3 +67,15 @@
 
 ## Evaluation protocol
 For real AI cases keep exact versioned fixture, expected rubric, model, prompt/schema/context version, raw redacted outputs, human assessor, date, actual usage and latency where available; repeated runs distinguish stochastic variation. Assess relevance, accuracy/provenance, practical usefulness, objectivity, adaptation, timing, safety, consistency, naturalness and resource use: 0 unmet, 1 partial, 2 met. Critical privacy leak, unauthorized application or fabricated confirmed evidence fails acceptance independently of average. Unknown provider usage remains unknown; don't estimate as actual. Baseline same model and same available source material/constraints, without Hako context orchestration/validators; compare system and answer effects separately. Start with 10–12 representative scenarios in §39, expand regression set. No blanket pass threshold or performance promise before results and team approval. User pilot voluntary and anonymized or permissioned; no ranking. Report PASS/FAIL/BLOCKED/NOT RUN per case, evidence and limits. Real provider run only after owner approves and credential incident resolved.
+
+
+## Серверная проверка BE-009.2D
+
+T06 проверен офлайн через HTTP и общий worker. Для T03 и T05 проверен
+отказ сохранить синтетическое временное ограничение. Для T07 проверены
+личные API, события, попытки доступа тимлида и ментора, границы проекта.
+Для T09 проверены отсрочка, идемпотентность и отсутствие согласия при
+чтении. Для T11 подтверждено сохранение типа `claim` после согласия.
+Новый набор контролирует гонки отзыва и исправления перед разрешением
+и публикацией. Статус модельной и браузерной приёмки остаётся NOT RUN.
+[Отчёт и результаты](BE-009.2D_REPORT.md) · [тесты](../tests/test_hako_memory_runtime.py).
