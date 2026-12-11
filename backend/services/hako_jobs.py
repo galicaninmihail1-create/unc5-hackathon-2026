@@ -721,7 +721,14 @@ class JobService:
         return projected == prepared.text
 
     def authorize_dispatch(
-        self, job: str, token: str, call: str, prepared: PreparedContext, *, repair: bool
+        self,
+        job: str,
+        token: str,
+        call: str,
+        prepared: PreparedContext,
+        *,
+        repair: bool,
+        external_admission: Callable[[Connection, PreparedContext], bool] | None = None,
     ) -> bool:
         """Consume a reservation's single local send authorization in a short transaction."""
         with self.database.transaction(write=True) as repo:
@@ -744,6 +751,14 @@ class JobService:
             if row is not None and not self._matches_projection(conn, row, prepared):
                 self._end(conn, job, "stale", "context_changed", now)
                 row = None
+            if row is not None and external_admission is not None:
+                try:
+                    admitted = external_admission(conn, prepared) is True
+                except Exception:
+                    admitted = False
+                if not admitted:
+                    self._end(conn, job, "failed", "ai_unavailable", now)
+                    row = None
             now = self.clock()
             if row is None or row["lease_until"] <= now:
                 conn.execute(

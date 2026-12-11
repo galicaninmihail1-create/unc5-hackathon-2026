@@ -458,7 +458,7 @@ def test_v19_migration_rollback_preserves_v18_material_and_events(settings, monk
     db.initialize()
     with db.transaction() as repo:
         conn = repo.connection
-        assert conn.execute("PRAGMA user_version").fetchone() == (20,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (21,)
         assert conn.execute("SELECT id,original FROM case_versions").fetchall() == old
         assert (
             conn.execute("SELECT * FROM sync_events ORDER BY ordinal").fetchall() == before_events

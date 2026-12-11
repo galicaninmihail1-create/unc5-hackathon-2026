@@ -6,6 +6,7 @@ import signal
 import sqlite3
 from collections.abc import Awaitable, Callable
 from functools import partial
+from sqlite3 import Connection
 
 from backend.ai.case_analysis import (
     MAX_CONTEXT,
@@ -26,6 +27,11 @@ from backend.services.hako_jobs import SAFE_ERRORS, JobService, PreparedContext
 logger = logging.getLogger(__name__)
 
 
+def deny_unverified_transfer(_conn: Connection, _context: PreparedContext) -> bool:
+    # Read permission and provider configuration are insufficient evidence of consent.
+    return False
+
+
 class Worker:
     def __init__(
         self,
@@ -33,9 +39,13 @@ class Worker:
         provider: AnalysisProvider,
         *,
         offline_reply: Callable[[ComposedPrompt], Awaitable[AnalysisReply]] | None = None,
+        external_admission: Callable[
+            [Connection, PreparedContext], bool
+        ] = deny_unverified_transfer,
     ) -> None:
         self.jobs, self.provider = jobs, provider
         self.offline_reply = offline_reply
+        self.external_admission = external_admission
 
     async def once(self) -> bool:
         claimed = await asyncio.to_thread(self.jobs.claim, dialogue=self.offline_reply is not None)
@@ -91,9 +101,26 @@ class Worker:
             )
             if reserved is None:
                 return
-            if not await asyncio.to_thread(
-                self.jobs.authorize_dispatch, job, token, reserved, prepared, repair=repair
-            ):
+            if isinstance(self.provider, GigaChatProvider) and prepared.operation != "conversation":
+                allowed = await asyncio.to_thread(
+                    self.jobs.authorize_dispatch,
+                    job,
+                    token,
+                    reserved,
+                    prepared,
+                    repair=repair,
+                    external_admission=self.external_admission,
+                )
+            else:
+                allowed = await asyncio.to_thread(
+                    self.jobs.authorize_dispatch,
+                    job,
+                    token,
+                    reserved,
+                    prepared,
+                    repair=repair,
+                )
+            if not allowed:
                 return
             try:
                 async with asyncio.timeout(self.jobs.timeout):

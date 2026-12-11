@@ -201,7 +201,11 @@ def test_capacity_http_error_and_safe_openapi(settings):
         assert "Retry-After" not in overloaded.headers
         schema = require(lead.get("/openapi.json"), 200)
     docs = Path(__file__).resolve().parents[1] / "docs"
-    assert schema == json.loads((docs / "OPENAPI_BE-009.2D.json").read_text())
+    baseline = json.loads((docs / "OPENAPI_BE-009.2D.json").read_text())
+    for path, operations in baseline["paths"].items():
+        assert schema["paths"][path] == operations, path
+    for name, model in baseline["components"]["schemas"].items():
+        assert schema["components"]["schemas"][name] == model, name
     historical = json.loads((docs / "OPENAPI_BE-009.1B.1.json").read_text())
     models = schema["components"]["schemas"]
     for name in (

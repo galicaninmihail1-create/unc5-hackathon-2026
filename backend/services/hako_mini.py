@@ -75,6 +75,7 @@ def open_for_task(
     *,
     scenario: str = "task_follow_up",
     now: datetime,
+    command_key: str | None = None,
 ) -> dict:
     """Open or reuse a trusted self-only initiative, within the caller's write transaction."""
     body = SCENARIOS.get(scenario)
@@ -87,12 +88,31 @@ def open_for_task(
         raise DomainError("version_conflict", "Контекст задачи изменился.")
     member = str(scope.member.membership_id)
     dedup = (member, scope.epoch, str(task_id), source.version, scenario)
+    request_key = "\x00open:" + command_key if command_key else None
+    digest = hashlib.sha256(encode(dedup).encode()).hexdigest()
+    if request_key:
+        former = conn.execute(
+            """SELECT q.*,a.digest FROM chat_mini_actions a
+               JOIN chat_mini_questions q ON q.question_id=a.question_id
+               WHERE q.thread_id=? AND q.membership_epoch=? AND a.key=?""",
+            (scope.thread_id, scope.epoch, request_key),
+        ).fetchone()
+        if former:
+            if former["digest"] != digest:
+                raise DomainError("idempotency_conflict", "Ключ связан с другим запросом.")
+            return _view(conn, scope, former)
+
     prior = conn.execute(
         """SELECT * FROM chat_mini_questions WHERE
            (member_id,membership_epoch,task_id,source_version,scenario)=(?,?,?,?,?)""",
         dedup,
     ).fetchone()
     if prior is not None:
+        if request_key:
+            conn.execute(
+                "INSERT INTO chat_mini_actions VALUES (?,?,?)",
+                (prior["question_id"], request_key, digest),
+            )
         return _view(conn, scope, prior)
     conn.execute(
         """INSERT INTO chat_threads (id,project_id,kind,owner_id) VALUES (?,?,'private',?)
@@ -126,6 +146,10 @@ def open_for_task(
            VALUES (?,?,?,?,?,?,?,?,'pending') RETURNING *""",
         (question, project, scope.thread_id, *dedup),
     ).fetchone()
+    if request_key:
+        conn.execute(
+            "INSERT INTO chat_mini_actions VALUES (?,?,?)", (question, request_key, digest)
+        )
     _notify(conn, scope, now)
     return _view(conn, scope, row)
 
@@ -224,3 +248,16 @@ def record_reply(
            answer_id=?,snooze_until=NULL WHERE question_id=?""",
         (answer_id, reply_to),
     )
+
+
+def list_questions(conn: Connection, project: str, actor: str, limit: int, offset: int) -> list:
+    _, scope = conversations._spaces(conn, project, actor)
+    conn.row_factory = Row
+    rows = conn.execute(
+        """SELECT q.* FROM chat_mini_questions q
+           JOIN chat_messages m ON m.thread_id=q.thread_id AND m.id=q.question_id
+           WHERE q.thread_id=? AND q.member_id=? AND q.membership_epoch=? AND m.sequence>?
+           ORDER BY m.sequence DESC LIMIT ? OFFSET ?""",
+        (scope.thread_id, str(scope.member.membership_id), scope.epoch, scope.floor, limit, offset),
+    ).fetchall()
+    return [_view(conn, scope, row) for row in rows]

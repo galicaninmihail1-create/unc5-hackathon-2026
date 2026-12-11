@@ -33,6 +33,11 @@ def usage_rows(jobs):
         ).fetchall()
 
 
+def admit_synthetic(_conn, _prepared):
+    # The injected transport is an AsyncMock and only receives synthetic fixtures.
+    return True
+
+
 def test_case_analysis_e2e_secure_prompt_usage_and_human_confirmation(settings):
     app, config = enabled(settings, hako_model="synthetic-internal-model")
     client = AsyncMock()
@@ -49,7 +54,9 @@ def test_case_analysis_e2e_secure_prompt_usage_and_human_confirmation(settings):
         assert outsider.get(path + "/jobs/" + job["id"]).status_code == 404
 
         jobs = app.state.hako_jobs
-        assert run(Worker(jobs, GigaChatProvider(config, client)))
+        assert run(
+            Worker(jobs, GigaChatProvider(config, client), external_admission=admit_synthetic)
+        )
         system, user = client.generate_reply.call_args.args
         material = json.loads(json.loads(user)["untrusted_context"])
         assert system.startswith(PERSONA)
@@ -295,7 +302,13 @@ def test_repair_through_adapter_keeps_reason_separate_and_counts_both_calls(sett
         register(lead, "lead")
         path = create(lead)
         manual(lead, path)
-        assert run(Worker(app.state.hako_jobs, GigaChatProvider(config, client)))
+        assert run(
+            Worker(
+                app.state.hako_jobs,
+                GigaChatProvider(config, client),
+                external_admission=admit_synthetic,
+            )
+        )
         assert first_job(lead, path)["state"] == "succeeded"
         normal, repair = [call.args for call in client.generate_reply.call_args_list]
         assert "repair_reason" not in json.loads(normal[1])
@@ -381,7 +394,7 @@ def test_adapter_prepares_before_grant_and_sends_same_prompt(settings, monkeypat
         register(lead, "lead")
         path = create(lead)
         manual(lead, path)
-        assert run(Worker(jobs, adapter))
+        assert run(Worker(jobs, adapter, external_admission=admit_synthetic))
         assert order == ["compose", "authorize", "send"]
         assert client.generate_reply.call_args.args == (prompts[0].system, prompts[0].user)
 
@@ -440,3 +453,17 @@ def test_exhausted_repair_does_not_publish_for_changed_projection(settings):
         assert usage_rows(jobs) == [("generate", "invalid_json", 31, 1)]
         assert require(lead.get(path + "/proposals"), 200) == []
         assert first_job(lead, path)["state"] == "stale"
+
+
+def test_real_transport_adapter_defaults_to_no_external_admission(settings):
+    app, config = enabled(settings)
+    jobs = app.state.hako_jobs
+    transport = AsyncMock()
+    with browser(app) as lead:
+        register(lead, "lead")
+        path = create(lead)
+        manual(lead, path)
+        assert run(Worker(jobs, GigaChatProvider(config, transport)))
+        transport.generate_reply.assert_not_awaited()
+        assert first_job(lead, path)["state"] == "failed"
+        assert usage_rows(jobs) == [("generate", "not_sent", None, 1)]

@@ -45,6 +45,19 @@ def _issue(conn: Connection, project: str, issue: str) -> None:
         raise not_found("Рабочая проблема")
 
 
+def _possible_duplicate_on_hold(conn: Connection, project: str, issue: str) -> bool:
+    """Defer ambiguous reports in the same working scope while a dispute is open."""
+    candidates = conn.execute(
+        """SELECT g.id FROM task_blockers b JOIN task_blockers old
+           ON old.project_id=b.project_id AND old.task_id=b.task_id AND old.kind=b.kind
+              AND old.related_task_id IS b.related_task_id AND old.id<>b.id
+           JOIN discussions g ON g.project_id=old.project_id AND g.issue_id=old.id
+           WHERE b.id=? AND b.project_id=?""",
+        (issue, project),
+    ).fetchall()
+    return any(_held(conn, group[0]) for group in candidates)
+
+
 def _event(conn: Connection, project: str, recipients, now: int) -> None:
     at = datetime.fromtimestamp(now, UTC).isoformat()
     for member in sorted(set(recipients)):
@@ -171,6 +184,8 @@ def propose(
         return receipt
     if existing is not None and _held(conn, existing["id"]):
         return receipt
+    if existing is None and _possible_duplicate_on_hold(conn, project, issue):
+        return receipt
     if conn.execute(
         """SELECT 1 FROM discussion_proposals
            WHERE project_id=? AND kind=? AND scope_key=? AND state='pending'""",
@@ -271,6 +286,10 @@ def decide(
         raise DomainError("proposal_not_open", "Предложение больше не принимает решения.")
     if proposal["kind"] in {"create", "reopen"} and not late_accept:
         _issue(conn, project, proposal["issue_id"])
+        if proposal["kind"] == "create" and _possible_duplicate_on_hold(
+            conn, project, proposal["issue_id"]
+        ):
+            raise DomainError("proposal_not_open", "Предложение больше не принимает решения.")
     if late_accept and view["decision"] == "accept":
         raise DomainError("proposal_not_open", "Используйте выход из обсуждения.")
     conn.execute(
@@ -515,10 +534,13 @@ def append(
 
 
 def _held(conn: Connection, group: str) -> bool:
-    # Each record is unresolved until an authorized independent procedure is established.
+    # An unreviewed, insufficient or unjustified removal keeps the hold.
     return (
         conn.execute(
-            "SELECT 1 FROM discussion_moderation WHERE discussion_id=?", (group,)
+            """SELECT 1 FROM discussion_moderation d
+           LEFT JOIN discussion_dispute_reviews r ON r.dispute_id=d.id
+           WHERE d.discussion_id=? AND r.verdict IS NOT 'justified'""",
+            (group,),
         ).fetchone()
         is not None
     )
@@ -799,3 +821,142 @@ def cancel_proposal(
     )
     _remember(conn, project, member, "cancel_proposal", key, digest, proposal_id)
     _event(conn, project, recipients, now)
+
+
+def _group_preview(conn: Connection, discussion: Row, period: Row, role: str) -> dict:
+    ongoing = discussion["state"] == "active" and period["ceiling"] is None
+    status = discussion["state"] if ongoing else "archived"
+    hold = _held(conn, discussion["id"]) if ongoing else None
+    actions = ["leave"]
+    if ongoing:
+        actions += ["message", "invite"]
+        if not hold:
+            actions.append("propose_close")
+        if role == "teamlead":
+            actions.append("remove")
+    return {
+        "group_id": discussion["id"],
+        "problem_id": discussion["issue_id"],
+        "admission_id": period["id"],
+        "version": discussion["roster_version"] if ongoing else None,
+        "status": status,
+        "hold": hold,
+        "allowed_actions": actions,
+    }
+
+
+def group_view(conn: Connection, project: str, actor: str, group: str) -> dict:
+    member, role, _ = _actor(conn, project, actor)
+    row, period = _access(conn, project, group, member)
+    return _group_preview(conn, row, period, role)
+
+
+def list_groups(conn: Connection, project: str, actor: str, limit: int, offset: int) -> list:
+    member, role, epoch = _actor(conn, project, actor)
+    visible = conn.execute(
+        """SELECT g.id FROM discussions g JOIN discussion_periods p ON p.discussion_id=g.id
+           WHERE g.project_id=? AND p.member_id=? AND p.membership_epoch=?
+             AND p.ended_reason IS NULL
+           ORDER BY p.rowid DESC LIMIT ? OFFSET ?""",
+        (project, member, epoch, limit, offset),
+    ).fetchall()
+    return [_group_preview(conn, *_access(conn, project, row[0], member), role) for row in visible]
+
+
+def list_proposals(conn: Connection, project: str, actor: str, now: int, limit: int, offset: int):
+    member, _, epoch = _actor(conn, project, actor)
+    visible = conn.execute(
+        """SELECT p.id FROM discussion_proposals p
+           JOIN discussion_ballots b ON b.proposal_id=p.id
+           WHERE p.project_id=? AND b.member_id=? AND b.membership_epoch=? AND b.invalidated=0
+           ORDER BY p.rowid DESC LIMIT ? OFFSET ?""",
+        (project, member, epoch, limit, offset),
+    ).fetchall()
+    return [_proposal(conn, project, row[0], member, epoch, now)[1] for row in visible]
+
+
+def active_roster(conn: Connection, project: str, actor: str, group: str) -> list:
+    member, role, _ = _actor(conn, project, actor)
+    discussion, period = _access(conn, project, group, member)
+    if discussion["state"] != "active" or period["ceiling"] is not None:
+        return []
+    return [
+        {"membership_id": member_id, "admission_id": entry["id"] if role == "teamlead" else None}
+        for member_id, entry in sorted(_periods(conn, project, group).items())
+        if entry["ceiling"] is None
+    ]
+
+
+def revise_proposal(
+    conn: Connection,
+    project: str,
+    actor: str,
+    proposal_id: str,
+    key: str,
+    *,
+    expected_version: int,
+    invitees: set[str],
+    join_self: bool,
+    now: int,
+) -> dict:
+    member, _, epoch = _actor(conn, project, actor)
+    row, view = _proposal(conn, project, proposal_id, member, epoch, now)
+    if row["author_id"] != member or row["author_epoch"] != epoch:
+        raise not_found("Предложение")
+    digest, earlier = _command(
+        conn,
+        project,
+        member,
+        "revise_proposal",
+        key,
+        [proposal_id, expected_version, sorted(invitees), join_self, epoch],
+    )
+    if earlier:
+        return view
+    if row["kind"] not in {"create", "reopen"} or view["state"] != "pending":
+        raise DomainError("proposal_not_open", "Предложение больше не принимает решения.")
+    if row["version"] != expected_version:
+        raise DomainError("version_conflict", "Предложение изменилось.")
+    _issue(conn, project, row["issue_id"])
+    team = _team(conn, project)
+    if not invitees <= team.keys() or not (invitees - {member}):
+        raise DomainError("invalid_recipients", "Выберите участников команды.", 422)
+    before = {
+        row[0]
+        for row in conn.execute(
+            "SELECT member_id FROM discussion_ballots WHERE proposal_id=? AND invalidated=0",
+            (proposal_id,),
+        )
+    }
+    active_lead = {
+        row[0]
+        for row in conn.execute(
+            "SELECT id FROM project_memberships "
+            "WHERE project_id=? AND state='active' AND role='teamlead'",
+            (project,),
+        )
+    }
+    targets = set(invitees) | active_lead | {member}
+    conn.execute(
+        "UPDATE discussion_proposals SET version=version+1 WHERE id=? AND version=?",
+        (proposal_id, expected_version),
+    )
+    conn.execute("DELETE FROM discussion_ballots WHERE proposal_id=?", (proposal_id,))
+    conn.executemany(
+        "INSERT INTO discussion_ballots "
+        "(proposal_id,project_id,member_id,membership_epoch,decision,version) VALUES (?,?,?,?,?,?)",
+        [
+            (
+                proposal_id,
+                project,
+                target,
+                team[target],
+                "accept" if target == member and join_self else None,
+                int(target == member and join_self),
+            )
+            for target in targets
+        ],
+    )
+    _remember(conn, project, member, "revise_proposal", key, digest, proposal_id)
+    _event(conn, project, (before | targets) & team.keys(), now)
+    return _proposal(conn, project, proposal_id, member, epoch, now)[1]

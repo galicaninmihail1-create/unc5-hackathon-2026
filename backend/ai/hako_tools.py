@@ -14,9 +14,9 @@ ALIASES = {
     "gemini-cli": ("gemini cli",),
     "gigachat": ("gigachat", "giga chat", "гигачат"),
 }
-_BY_NAME = {name: identifier for identifier, names in ALIASES.items() for name in names}
+_ALIASES_BY_NAME = {name: identifier for identifier, names in ALIASES.items() for name in names}
 
 
 def resolve_tool(value: str) -> str | None:
     name = " ".join(normalize("NFKC", value).casefold().split())
-    return _BY_NAME.get(name)
+    return name if name in ALIASES else _ALIASES_BY_NAME.get(name)
