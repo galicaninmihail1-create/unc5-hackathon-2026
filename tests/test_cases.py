@@ -174,6 +174,7 @@ def test_upload_content_and_boundaries(client, project, name, raw, text, kind):
             "invalid_document",
         ),
     ],
+    ids=lambda val: f"bytes_{len(val)}" if isinstance(val, bytes) else str(val),
 )
 def test_extraction_failure_explicit_and_manual_retry(client, project, name, raw, error):
     path = ROOT + "/projects/" + project["id"]

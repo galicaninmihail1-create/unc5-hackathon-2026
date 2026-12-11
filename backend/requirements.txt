@@ -10,3 +10,4 @@ argon2-cffi==25.1.0
 pypdf==7.1.0
 python-multipart==0.0.34
 defusedxml==0.7.1
+tzdata==2026.6; sys_platform == "win32"
