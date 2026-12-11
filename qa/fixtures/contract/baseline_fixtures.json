@@ -1,0 +1,341 @@
+{
+  "synthetic": true,
+  "routes": [
+    {
+      "path": "/api/v1/auth/register",
+      "method": "POST",
+      "status": 201,
+      "body": {
+        "id": "20000000-0000-4000-8000-000000000001",
+        "username": "demo_user",
+        "display_name": "Демо участник"
+      }
+    },
+    {
+      "path": "/api/v1/auth/login",
+      "method": "POST",
+      "status": 200,
+      "body": {
+        "id": "20000000-0000-4000-8000-000000000001",
+        "username": "demo_user",
+        "display_name": "Демо участник"
+      }
+    },
+    {
+      "path": "/api/v1/auth/me",
+      "method": "GET",
+      "status": 200,
+      "body": {
+        "id": "20000000-0000-4000-8000-000000000001",
+        "username": "demo_user",
+        "display_name": "Демо участник"
+      }
+    },
+    {
+      "path": "/api/v1/projects",
+      "method": "GET",
+      "status": 200,
+      "body": [
+        {
+          "id": "10000000-0000-4000-8000-000000000001",
+          "name": "Синтетический проект",
+          "created_at": "2026-12-12T10:00:00Z",
+          "updated_at": "2026-12-12T10:00:00Z"
+        }
+      ]
+    },
+    {
+      "path": "/api/v1/projects",
+      "method": "POST",
+      "status": 201,
+      "body": {
+        "id": "10000000-0000-4000-8000-000000000001",
+        "name": "Синтетический проект",
+        "created_at": "2026-12-12T10:00:00Z",
+        "updated_at": "2026-12-12T10:00:00Z"
+      }
+    },
+    {
+      "path": "/api/v1/projects/{project_id}",
+      "method": "GET",
+      "status": 200,
+      "body": {
+        "id": "10000000-0000-4000-8000-000000000001",
+        "name": "Синтетический проект",
+        "created_at": "2026-12-12T10:00:00Z",
+        "updated_at": "2026-12-12T10:00:00Z"
+      }
+    },
+    {
+      "path": "/api/v1/projects/{project_id}/snapshot",
+      "method": "GET",
+      "status": 200,
+      "body": {
+        "project_id": "10000000-0000-4000-8000-000000000001",
+        "server_time": "2026-12-12T10:00:00Z",
+        "cursor": "mock-cursor-1",
+        "access": {
+          "membership_id": "20000000-0000-4000-8000-000000000001",
+          "role": "teamlead",
+          "can_manage_project": true,
+          "can_publish_focus": true
+        },
+        "lobby": {
+          "version": 1,
+          "expected_participants": 2,
+          "active_participants": 2,
+          "pending_participants": 0,
+          "team_confirmation": "confirmed"
+        },
+        "work": {
+          "project_id": "10000000-0000-4000-8000-000000000001",
+          "scope": "team",
+          "basis": {
+            "lobby_version": 0,
+            "team_confirmation": "unconfirmed",
+            "expected_participants": null,
+            "active_participants": 0,
+            "missing_event_fields": [],
+            "case_status": "x",
+            "case_version_id": null,
+            "effective_case_version_id": null,
+            "requirements_revision_id": null,
+            "preliminary_roles_id": null,
+            "selected_concept_id": null,
+            "refined_roles_id": null,
+            "passport_id": null,
+            "ready_for_planning": false,
+            "plan_id": null,
+            "plan_version": null,
+            "plan_needs_review": false,
+            "starts_at": null,
+            "submission_deadline": null,
+            "defense_at": null,
+            "post_submission_preparation": null
+          },
+          "chapters": [],
+          "kanban": {
+            "columns": {
+              "todo": [],
+              "in_progress": [],
+              "blocked": [],
+              "review": [],
+              "done": [],
+              "deferred": [],
+              "canceled": []
+            },
+            "cards": []
+          },
+          "milestones": [],
+          "world": {
+            "participants": [],
+            "active_chapter_ids": [
+              "development"
+            ],
+            "available_chapter_ids": [
+              "development"
+            ],
+            "team_focus_chapter_ids": [
+              "development"
+            ],
+            "primary_team_focus_chapter_id": "development",
+            "team_focus_source": "active_work",
+            "hako_availability": "restricted",
+            "hako_activity": [],
+            "recent_events": []
+          },
+          "progress": null,
+          "project_readiness": null
+        },
+        "requirements": null,
+        "technical": null,
+        "notifications_unread": 0
+      }
+    },
+    {
+      "path": "/api/v1/projects/{project_id}/work-state",
+      "method": "GET",
+      "status": 200,
+      "body": {
+        "project_id": "10000000-0000-4000-8000-000000000001",
+        "scope": "team",
+        "basis": {
+          "lobby_version": 0,
+          "team_confirmation": "unconfirmed",
+          "expected_participants": null,
+          "active_participants": 0,
+          "missing_event_fields": [],
+          "case_status": "x",
+          "case_version_id": null,
+          "effective_case_version_id": null,
+          "requirements_revision_id": null,
+          "preliminary_roles_id": null,
+          "selected_concept_id": null,
+          "refined_roles_id": null,
+          "passport_id": null,
+          "ready_for_planning": false,
+          "plan_id": null,
+          "plan_version": null,
+          "plan_needs_review": false,
+          "starts_at": null,
+          "submission_deadline": null,
+          "defense_at": null,
+          "post_submission_preparation": null
+        },
+        "chapters": [],
+        "kanban": {
+          "columns": {
+            "todo": [],
+            "in_progress": [],
+            "blocked": [],
+            "review": [],
+            "done": [],
+            "deferred": [],
+            "canceled": []
+          },
+          "cards": []
+        },
+        "milestones": [],
+        "world": {
+          "participants": [],
+          "active_chapter_ids": [
+            "development"
+          ],
+          "available_chapter_ids": [
+            "development"
+          ],
+          "team_focus_chapter_ids": [
+            "development"
+          ],
+          "primary_team_focus_chapter_id": "development",
+          "team_focus_source": "active_work",
+          "hako_availability": "restricted",
+          "hako_activity": [],
+          "recent_events": []
+        },
+        "progress": null,
+        "project_readiness": null
+      }
+    },
+    {
+      "path": "/api/v1/projects/{project_id}/events",
+      "method": "GET",
+      "status": 200,
+      "body": {
+        "events": [],
+        "cursor": "mock-cursor-1",
+        "has_more": false,
+        "resync_required": false,
+        "reason": null
+      }
+    },
+    {
+      "path": "/api/v1/projects/{project_id}/threads",
+      "method": "GET",
+      "status": 200,
+      "body": [
+        {
+          "id": "30000000-0000-4000-8000-000000000001",
+          "project_id": "10000000-0000-4000-8000-000000000001",
+          "kind": "team"
+        },
+        {
+          "id": "30000000-0000-4000-8000-000000000002",
+          "project_id": "10000000-0000-4000-8000-000000000001",
+          "kind": "private"
+        }
+      ]
+    },
+    {
+      "path": "/api/v1/projects/{project_id}/threads/{thread_id}/messages",
+      "method": "GET",
+      "status": 200,
+      "body": {
+        "messages": [
+          {
+            "id": "40000000-0000-4000-8000-000000000001",
+            "thread_id": "30000000-0000-4000-8000-000000000001",
+            "author_id": "20000000-0000-4000-8000-000000000001",
+            "author_kind": "participant",
+            "created_at": "2026-12-12T10:00:00Z",
+            "body": "Синтетическое сообщение: проверяем API",
+            "task_id": null,
+            "reply_to": null
+          }
+        ],
+        "next_cursor": null
+      }
+    },
+    {
+      "path": "/api/v1/projects/{project_id}/threads/{thread_id}/messages",
+      "method": "POST",
+      "status": 201,
+      "body": {
+        "id": "40000000-0000-4000-8000-000000000001",
+        "thread_id": "30000000-0000-4000-8000-000000000001",
+        "author_id": "20000000-0000-4000-8000-000000000001",
+        "author_kind": "participant",
+        "created_at": "2026-12-12T10:00:00Z",
+        "body": "Синтетическое сообщение: проверяем API",
+        "task_id": null,
+        "reply_to": null
+      }
+    },
+    {
+      "path": "/api/v1/projects/{project_id}/threads/{thread_id}/messages/{message_id}/answer",
+      "method": "POST",
+      "status": 202,
+      "body": {
+        "id": "50000000-0000-4000-8000-000000000001",
+        "state": "failed",
+        "source_id": "40000000-0000-4000-8000-000000000001",
+        "response_id": null,
+        "error_code": "ai_unavailable"
+      }
+    },
+    {
+      "path": "/api/v1/projects/{project_id}/threads/{thread_id}/answers/{job_id}",
+      "method": "GET",
+      "status": 200,
+      "body": {
+        "id": "50000000-0000-4000-8000-000000000001",
+        "state": "failed",
+        "source_id": "40000000-0000-4000-8000-000000000001",
+        "response_id": null,
+        "error_code": "ai_unavailable"
+      }
+    },
+    {
+      "path": "/api/v1/projects/{project_id}/memory",
+      "method": "GET",
+      "status": 200,
+      "body": []
+    },
+    {
+      "path": "/api/v1/notifications",
+      "method": "GET",
+      "status": 200,
+      "body": {
+        "items": [],
+        "unread_count": 0,
+        "next_after": null,
+        "read_through": "x"
+      }
+    },
+    {
+      "path": "/api/v1/notifications/unread-count",
+      "method": "GET",
+      "status": 200,
+      "body": {
+        "unread_count": 0
+      }
+    },
+    {
+      "path": "/api/v1/health",
+      "method": "GET",
+      "status": 200,
+      "body": {}
+    }
+  ],
+  "omitted": []
+}

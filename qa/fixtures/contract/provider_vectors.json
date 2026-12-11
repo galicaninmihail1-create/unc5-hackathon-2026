@@ -1,0 +1,65 @@
+{
+  "status": "PROPOSED_SEMANTIC_SEAM_NOT_PYTHON_SIGNATURE",
+  "vectors": [
+    {
+      "id": "P01",
+      "input": "valid synthetic payload + valid permit",
+      "expected": "known_success, usage optional only actual"
+    },
+    {
+      "id": "P02",
+      "input": "revoked before permit",
+      "expected": "not_sent, zero outbound"
+    },
+    {
+      "id": "P03",
+      "input": "revoked before transport begins",
+      "expected": "not_sent if proven, zero outbound"
+    },
+    {
+      "id": "P04",
+      "input": "timeout after uncertain send",
+      "expected": "unknown, no hidden retry"
+    },
+    {
+      "id": "P05",
+      "input": "known HTTP refusal",
+      "expected": "known_failure, safe error, no raw body"
+    },
+    {
+      "id": "P06",
+      "input": "cancel after send",
+      "expected": "no publication if revoked; unknown if outcome unknown"
+    },
+    {
+      "id": "P07",
+      "input": "repair after revoke",
+      "expected": "new authorization fails; no outbound"
+    },
+    {
+      "id": "P08",
+      "input": "invalid TLS",
+      "expected": "fail closed, no verify=False"
+    },
+    {
+      "id": "P09",
+      "input": "missing usage",
+      "expected": "null/absent, not invented zero"
+    },
+    {
+      "id": "P10",
+      "input": "malformed structured output",
+      "expected": "separate decode and policy validation; safe failure"
+    },
+    {
+      "id": "P11",
+      "input": "secret detected before call",
+      "expected": "blocked before transport"
+    },
+    {
+      "id": "P12",
+      "input": "two workers race revoke/admit",
+      "expected": "one ordered admission; no duplicate send"
+    }
+  ]
+}

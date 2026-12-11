@@ -1,0 +1,7 @@
+COMMAND: cd frontend && npm ci && npm run typecheck && npm run build
+DATE: 2026-12-11 23:35:03 +05
+TYPE: offline
+EXIT: 0
+RESULT: typecheck OK; vite build OK (1586 modules, 884ms)
+LOG: qa/TEST_RESULTS/02_frontend_build.log
+NOTE: dependencies installed from package-lock.json

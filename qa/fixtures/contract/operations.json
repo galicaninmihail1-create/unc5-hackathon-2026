@@ -1,0 +1,458 @@
+{
+  "status": "PROPOSED_LOGICAL_ADAPTER_NOT_HTTP",
+  "version": 1,
+  "operations": [
+    {
+      "op": "governance.read",
+      "input": [
+        "project_id"
+      ],
+      "output": [
+        "mode",
+        " owner_id",
+        " coordinator_id",
+        " eligible_count",
+        " allowed_actions"
+      ]
+    },
+    {
+      "op": "governance.propose",
+      "input": [
+        "project_id",
+        "action_id",
+        "expected_version",
+        "decision_kind",
+        "payload",
+        "deadline_at"
+      ],
+      "output": [
+        "proposal_id",
+        "version",
+        "status",
+        "eligible_count",
+        "quorum",
+        "required_yes",
+        "deadline_at"
+      ]
+    },
+    {
+      "op": "governance.vote",
+      "input": [
+        "project_id",
+        "proposal_id",
+        "action_id",
+        "expected_version",
+        "vote=yes|no|abstain"
+      ],
+      "output": [
+        "proposal_id",
+        "version",
+        "status",
+        "yes",
+        "no",
+        "abstain",
+        "eligible_count",
+        "deadline_at"
+      ]
+    },
+    {
+      "op": "governance.delegate",
+      "input": [
+        "project_id",
+        "action_id",
+        "expected_version",
+        "proposal_id",
+        "recipient_id",
+        "scope",
+        "expires_at"
+      ],
+      "output": [
+        "delegation_id",
+        "status",
+        "allowed_actions"
+      ]
+    },
+    {
+      "op": "mentor.summary",
+      "input": [
+        "project_id",
+        "scope"
+      ],
+      "output": [
+        "scope",
+        "items",
+        "source_refs",
+        "allowed_actions"
+      ]
+    },
+    {
+      "op": "mentor.question",
+      "input": [
+        "project_id",
+        "action_id",
+        "text"
+      ],
+      "output": [
+        "question_id",
+        "status"
+      ]
+    },
+    {
+      "op": "group.list",
+      "input": [
+        "project_id"
+      ],
+      "output": [
+        "groups"
+      ]
+    },
+    {
+      "op": "group.propose",
+      "input": [
+        "project_id",
+        "action_id",
+        "problem_id",
+        "invitee_ids"
+      ],
+      "output": [
+        "proposal_id",
+        "status",
+        "version"
+      ]
+    },
+    {
+      "op": "group.consent",
+      "input": [
+        "project_id",
+        "proposal_id",
+        "action_id",
+        "expected_version",
+        "decision"
+      ],
+      "output": [
+        "proposal_id",
+        "status",
+        "group_id?",
+        "version"
+      ]
+    },
+    {
+      "op": "group.detail",
+      "input": [
+        "project_id",
+        "group_id"
+      ],
+      "output": [
+        "group_id",
+        "status",
+        "version",
+        "admission_id",
+        "history_from",
+        "problem_id",
+        "hold",
+        "allowed_actions"
+      ]
+    },
+    {
+      "op": "group.membership",
+      "input": [
+        "project_id",
+        "group_id",
+        "action_id",
+        "expected_version",
+        "decision",
+        "target_id?",
+        "reason?"
+      ],
+      "output": [
+        "group_id",
+        "version",
+        "status"
+      ]
+    },
+    {
+      "op": "group.close_propose",
+      "input": [
+        "project_id",
+        "group_id",
+        "action_id",
+        "expected_version"
+      ],
+      "output": [
+        "proposal_id",
+        "version",
+        "status",
+        "eligible_count"
+      ]
+    },
+    {
+      "op": "group.close_vote",
+      "input": [
+        "project_id",
+        "proposal_id",
+        "action_id",
+        "expected_version",
+        "decision"
+      ],
+      "output": [
+        "proposal_id",
+        "status",
+        "group_status",
+        "version"
+      ]
+    },
+    {
+      "op": "group.reopen",
+      "input": [
+        "project_id",
+        "group_id",
+        "action_id",
+        "expected_version"
+      ],
+      "output": [
+        "proposal_id",
+        "status",
+        "version"
+      ]
+    },
+    {
+      "op": "dispute.read",
+      "input": [
+        "project_id",
+        "dispute_id"
+      ],
+      "output": [
+        "dispute_id",
+        "status",
+        "hold",
+        "allowed_actions"
+      ]
+    },
+    {
+      "op": "dispute.appoint",
+      "input": [
+        "project_id",
+        "dispute_id",
+        "action_id",
+        "expected_version",
+        "candidate_id"
+      ],
+      "output": [
+        "proposal_id",
+        "status"
+      ]
+    },
+    {
+      "op": "dispute.resolve",
+      "input": [
+        "project_id",
+        "dispute_id",
+        "action_id",
+        "expected_version",
+        "verdict",
+        "reason"
+      ],
+      "output": [
+        "dispute_id",
+        "status",
+        "hold"
+      ]
+    },
+    {
+      "op": "problem.read",
+      "input": [
+        "project_id",
+        "problem_id"
+      ],
+      "output": [
+        "problem_id",
+        "episode_id",
+        "status",
+        "hold",
+        "allowed_actions"
+      ]
+    },
+    {
+      "op": "problem.report",
+      "input": [
+        "project_id",
+        "action_id",
+        "description",
+        "source_refs"
+      ],
+      "output": [
+        "problem_id",
+        "episode_id",
+        "status",
+        "requires_confirmation"
+      ]
+    },
+    {
+      "op": "mini.list",
+      "input": [
+        "project_id"
+      ],
+      "output": [
+        "questions"
+      ]
+    },
+    {
+      "op": "mini.respond",
+      "input": [
+        "project_id",
+        "question_id",
+        "action_id",
+        "expected_version",
+        "text|option_id"
+      ],
+      "output": [
+        "question_id",
+        "status",
+        "version"
+      ]
+    },
+    {
+      "op": "tools.profile",
+      "input": [
+        "project_id"
+      ],
+      "output": [
+        "skills",
+        "tools",
+        "allowed_actions"
+      ]
+    },
+    {
+      "op": "tools.update",
+      "input": [
+        "project_id",
+        "action_id",
+        "expected_version",
+        "declared_tools"
+      ],
+      "output": [
+        "version",
+        "tools"
+      ]
+    },
+    {
+      "op": "package.request",
+      "input": [
+        "project_id",
+        "action_id",
+        "task_id",
+        "kind",
+        "tool_id?"
+      ],
+      "output": [
+        "package_id",
+        "status",
+        "version"
+      ]
+    },
+    {
+      "op": "package.read",
+      "input": [
+        "project_id",
+        "package_id"
+      ],
+      "output": [
+        "package_id",
+        "kind",
+        "status",
+        "version",
+        "source_refs",
+        "allowed_actions"
+      ]
+    },
+    {
+      "op": "package.download",
+      "input": [
+        "project_id",
+        "package_id",
+        "version"
+      ],
+      "output": [
+        "authorized file or safe error"
+      ]
+    },
+    {
+      "op": "defense.read",
+      "input": [
+        "project_id"
+      ],
+      "output": [
+        "status",
+        "items",
+        "risks",
+        "allowed_actions"
+      ]
+    },
+    {
+      "op": "defense.practice",
+      "input": [
+        "project_id",
+        "action_id",
+        "scope",
+        "text"
+      ],
+      "output": [
+        "job_id",
+        "status"
+      ]
+    },
+    {
+      "op": "data.consent",
+      "input": [
+        "project_id",
+        "action_id",
+        "expected_version",
+        "scope",
+        "decision"
+      ],
+      "output": [
+        "status",
+        "version"
+      ]
+    },
+    {
+      "op": "data.export",
+      "input": [
+        "project_id",
+        "action_id",
+        "scope"
+      ],
+      "output": [
+        "export_id",
+        "status"
+      ]
+    },
+    {
+      "op": "data.delete",
+      "input": [
+        "project_id",
+        "action_id",
+        "scope",
+        "object_id",
+        "expected_version"
+      ],
+      "output": [
+        "status",
+        "receipt_id"
+      ]
+    },
+    {
+      "op": "data.transfer",
+      "input": [
+        "project_id",
+        "action_id",
+        "selected_fields",
+        "expected_version"
+      ],
+      "output": [
+        "status",
+        "version"
+      ]
+    }
+  ]
+}

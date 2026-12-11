@@ -1,0 +1,13 @@
+WP1 capability map — baseline BE-009.2D (128 paths / 152 operations)
+OpenAPI: docs/OPENAPI_BE-009.2D.json
+Logical contract: qa/fixtures/contract/operations.json
+
+Verdicts (case counts):
+  ACTUAL: 2 -> Q01, Q02
+  PARTIAL: 8 -> Q03, Q04, Q19, Q21, Q22, Q25, Q26, Q28
+  LOGICAL_ONLY: 17 -> Q05, Q06, Q07, Q08, Q09, Q10, Q11, Q12, Q13, Q14, Q15, Q16, Q17, Q18, Q20, Q24, Q27
+  ABSENT: 1 -> Q23
+  NOT_RUN: 2 -> Q29, Q30
+
+Правило: ACTUAL/PARTIAL — только про наличие маршрутов, не про PASS.
+LOGICAL_ONLY/ABSENT/NOT_RUN не могут быть закрыты на этой базе.

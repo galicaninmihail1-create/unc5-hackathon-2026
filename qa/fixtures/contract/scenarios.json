@@ -1,0 +1,465 @@
+{
+  "synthetic": true,
+  "version": 1,
+  "cases": [
+    {
+      "id": "GOV_PENDING",
+      "op": "governance.vote",
+      "response": {
+        "kind": "ok",
+        "data": {
+          "proposal_id": "vote-1",
+          "version": 3,
+          "status": "pending",
+          "yes": 3,
+          "no": 1,
+          "abstain": 0,
+          "eligible_count": 6,
+          "deadline_at": "2026-12-12T10:15:00Z"
+        }
+      },
+      "expect": "Не применять, требуется 4 за."
+    },
+    {
+      "id": "GOV_ACCEPTED",
+      "op": "governance.vote",
+      "response": {
+        "kind": "ok",
+        "data": {
+          "proposal_id": "vote-1",
+          "version": 7,
+          "status": "accepted",
+          "yes": 4,
+          "no": 1,
+          "abstain": 1,
+          "eligible_count": 6,
+          "deadline_at": "2026-12-12T10:15:00Z"
+        }
+      },
+      "expect": "Принято сервером, после финализации."
+    },
+    {
+      "id": "GOV_EXPIRED",
+      "op": "governance.vote",
+      "response": {
+        "kind": "ok",
+        "data": {
+          "proposal_id": "vote-2",
+          "version": 4,
+          "status": "expired",
+          "yes": 2,
+          "no": 0,
+          "abstain": 0,
+          "eligible_count": 6,
+          "deadline_at": "2026-12-12T10:15:00Z"
+        }
+      },
+      "expect": "Старый план сохраняется."
+    },
+    {
+      "id": "GOV_READ",
+      "op": "governance.read",
+      "response": {
+        "kind": "ok",
+        "data": {
+          "mode": "collective",
+          "owner_id": "member-1",
+          "coordinator_id": null,
+          "eligible_count": 6,
+          "allowed_actions": [
+            "propose",
+            "vote"
+          ]
+        }
+      },
+      "expect": "Owner не утверждает единолично."
+    },
+    {
+      "id": "GROUP_PENDING",
+      "op": "group.consent",
+      "response": {
+        "kind": "ok",
+        "data": {
+          "proposal_id": "gprop-1",
+          "status": "pending",
+          "group_id": null,
+          "version": 2
+        }
+      },
+      "expect": "1 согласие не активирует."
+    },
+    {
+      "id": "GROUP_ACTIVE",
+      "op": "group.detail",
+      "response": {
+        "kind": "ok",
+        "data": {
+          "group_id": "group-1",
+          "status": "active",
+          "version": 3,
+          "admission_id": "admission-2",
+          "history_from": "2026-12-12T10:03:00Z",
+          "problem_id": "problem-1",
+          "hold": false,
+          "allowed_actions": [
+            "invite",
+            "leave",
+            "propose_close"
+          ]
+        }
+      },
+      "expect": "История с текущего допуска."
+    },
+    {
+      "id": "GROUP_ARCHIVE",
+      "op": "group.detail",
+      "response": {
+        "kind": "ok",
+        "data": {
+          "group_id": "group-1",
+          "status": "archived",
+          "version": 6,
+          "admission_id": "admission-2",
+          "history_from": "2026-12-12T10:03:00Z",
+          "problem_id": "problem-1",
+          "hold": false,
+          "allowed_actions": [
+            "propose_reopen"
+          ]
+        }
+      },
+      "expect": "Read-only; задачу не меняет."
+    },
+    {
+      "id": "GROUP_HOLD",
+      "op": "group.detail",
+      "response": {
+        "kind": "ok",
+        "data": {
+          "group_id": "group-1",
+          "status": "active",
+          "version": 4,
+          "admission_id": "admission-3",
+          "history_from": "2026-12-12T10:04:00Z",
+          "problem_id": "problem-1",
+          "hold": true,
+          "allowed_actions": [
+            "leave",
+            "view_dispute"
+          ]
+        }
+      },
+      "expect": "Закрытие заблокировано."
+    },
+    {
+      "id": "GROUP_DENIED",
+      "op": "group.detail",
+      "response": {
+        "kind": "error",
+        "data": {
+          "code": "not_found",
+          "message": "Ресурс недоступен"
+        }
+      },
+      "expect": "Не показывать метаданные."
+    },
+    {
+      "id": "VERSION_CONFLICT",
+      "op": "group.close_vote",
+      "response": {
+        "kind": "error",
+        "data": {
+          "code": "version_conflict",
+          "message": "Состояние изменилось"
+        }
+      },
+      "expect": "Перечитать, новое действие человека."
+    },
+    {
+      "id": "DISPUTE_OPEN",
+      "op": "dispute.read",
+      "response": {
+        "kind": "ok",
+        "data": {
+          "dispute_id": "dispute-1",
+          "status": "open",
+          "hold": true,
+          "allowed_actions": [
+            "submit_statement",
+            "nominate_reviewer"
+          ]
+        }
+      },
+      "expect": "Не закрывать при истечении времени."
+    },
+    {
+      "id": "PROBLEM_REPEAT",
+      "op": "problem.read",
+      "response": {
+        "kind": "ok",
+        "data": {
+          "problem_id": "problem-1",
+          "episode_id": "episode-2",
+          "status": "open",
+          "hold": true,
+          "allowed_actions": [
+            "add_evidence"
+          ]
+        }
+      },
+      "expect": "Новый эпизод не сбрасывает hold."
+    },
+    {
+      "id": "MENTOR_TASK",
+      "op": "mentor.summary",
+      "response": {
+        "kind": "ok",
+        "data": {
+          "scope": "task",
+          "items": [
+            {
+              "kind": "task",
+              "text": "Назначенная проверка API",
+              "status": "requires_review"
+            }
+          ],
+          "source_refs": [
+            "task-1"
+          ],
+          "allowed_actions": [
+            "recommend"
+          ]
+        }
+      },
+      "expect": "Нет общих показателей/личных сведений."
+    },
+    {
+      "id": "MENTOR_TEAM",
+      "op": "mentor.summary",
+      "response": {
+        "kind": "ok",
+        "data": {
+          "scope": "team",
+          "items": [
+            {
+              "kind": "risk",
+              "text": "Интеграция требует проверки",
+              "status": "high"
+            }
+          ],
+          "source_refs": [
+            "requirement-1"
+          ],
+          "allowed_actions": [
+            "recommend"
+          ]
+        }
+      },
+      "expect": "Общая разрешённая сводка."
+    },
+    {
+      "id": "MINI_PENDING",
+      "op": "mini.list",
+      "response": {
+        "kind": "ok",
+        "data": {
+          "questions": [
+            {
+              "question_id": "q-1",
+              "version": 1,
+              "status": "pending",
+              "text": "Возникла ли проблема с задачей?",
+              "options": [
+                {
+                  "id": "help",
+                  "text": "Нужна помощь"
+                }
+              ]
+            }
+          ]
+        }
+      },
+      "expect": "Свободный ввод первичен, сворачивание не согласие."
+    },
+    {
+      "id": "TOOLS_PROFILE",
+      "op": "tools.profile",
+      "response": {
+        "kind": "ok",
+        "data": {
+          "skills": [
+            {
+              "domain": "frontend",
+              "level": "beginner",
+              "basis": "declared"
+            }
+          ],
+          "tools": [
+            {
+              "id": "tool-1",
+              "name": "ChatGPT",
+              "access": "free",
+              "availability": "unknown"
+            }
+          ],
+          "allowed_actions": [
+            "edit"
+          ]
+        }
+      },
+      "expect": "Не считать доступ подтверждённым, не показывать стоимость."
+    },
+    {
+      "id": "PACKAGE_QUEUED",
+      "op": "package.read",
+      "response": {
+        "kind": "ok",
+        "data": {
+          "package_id": "pkg-1",
+          "kind": "integration",
+          "status": "queued",
+          "version": 2,
+          "source_refs": [
+            "contract-1"
+          ],
+          "allowed_actions": []
+        }
+      },
+      "expect": "Только разрешённая выдача, stale не является актуальным."
+    },
+    {
+      "id": "PACKAGE_READY",
+      "op": "package.read",
+      "response": {
+        "kind": "ok",
+        "data": {
+          "package_id": "pkg-1",
+          "kind": "integration",
+          "status": "ready",
+          "version": 2,
+          "source_refs": [
+            "contract-1"
+          ],
+          "allowed_actions": [
+            "download"
+          ]
+        }
+      },
+      "expect": "Только разрешённая выдача, stale не является актуальным."
+    },
+    {
+      "id": "PACKAGE_STALE",
+      "op": "package.read",
+      "response": {
+        "kind": "ok",
+        "data": {
+          "package_id": "pkg-1",
+          "kind": "integration",
+          "status": "stale",
+          "version": 2,
+          "source_refs": [
+            "contract-1"
+          ],
+          "allowed_actions": [
+            "regenerate"
+          ]
+        }
+      },
+      "expect": "Только разрешённая выдача, stale не является актуальным."
+    },
+    {
+      "id": "PACKAGE_UNAVAILABLE",
+      "op": "package.read",
+      "response": {
+        "kind": "ok",
+        "data": {
+          "package_id": "pkg-1",
+          "kind": "integration",
+          "status": "unavailable",
+          "version": 2,
+          "source_refs": [
+            "contract-1"
+          ],
+          "allowed_actions": []
+        }
+      },
+      "expect": "Только разрешённая выдача, stale не является актуальным."
+    },
+    {
+      "id": "DEFENSE",
+      "op": "defense.read",
+      "response": {
+        "kind": "ok",
+        "data": {
+          "status": "needs_review",
+          "items": [
+            {
+              "id": "req-1",
+              "state": "claimed",
+              "text": "Сквозной сценарий заявлен"
+            }
+          ],
+          "risks": [
+            {
+              "severity": "critical",
+              "text": "Нет подтверждения демонстрации"
+            }
+          ],
+          "allowed_actions": [
+            "practice",
+            "submit_evidence"
+          ]
+        }
+      },
+      "expect": "Не считать заявленное проверенным."
+    },
+    {
+      "id": "AI_UNAVAILABLE",
+      "op": "defense.practice",
+      "response": {
+        "kind": "error",
+        "data": {
+          "code": "ai_unavailable",
+          "message": "Интеллектуальная помощь временно недоступна"
+        }
+      },
+      "expect": "Ручной режим, без квот."
+    },
+    {
+      "id": "DATA_REVOKED",
+      "op": "data.consent",
+      "response": {
+        "kind": "ok",
+        "data": {
+          "status": "revoked",
+          "version": 2
+        }
+      },
+      "expect": "Немедленно убрать зависимые сведения/задания."
+    },
+    {
+      "id": "EXPORT_DENIED",
+      "op": "data.export",
+      "response": {
+        "kind": "error",
+        "data": {
+          "code": "not_found",
+          "message": "Материал недоступен"
+        }
+      },
+      "expect": "Не выдавать чужое."
+    },
+    {
+      "id": "DATA_DELETE",
+      "op": "data.delete",
+      "response": {
+        "kind": "ok",
+        "data": {
+          "status": "pending_physical_deletion",
+          "receipt_id": "receipt-1"
+        }
+      },
+      "expect": "Не обещать мгновенное физическое удаление."
+    }
+  ]
+}

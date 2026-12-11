@@ -1,0 +1,7 @@
+COMMAND: .venv/bin/python -m pytest -q
+DATE: 2026-12-11 23:35:03 +05
+TYPE: offline
+EXIT: 0
+RESULT: 444 passed, 1 warning in 152.80s
+LOG: qa/TEST_RESULTS/01_pytest_baseline.log
+NOTE: reproduced on develop_local @ 0f2a2d7, not carried over from history
