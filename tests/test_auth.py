@@ -325,7 +325,7 @@ def test_v2_migration_preserves_data_and_requires_local_assignment(settings):
         assert client.get(ROOT + "/projects/" + project).json()["name"] == "Legacy"
         assert [p["id"] for p in client.get(ROOT + "/projects").json()] == [project]
         with db.transaction() as repo:
-            assert repo.connection.execute("PRAGMA user_version").fetchone() == (17,)
+            assert repo.connection.execute("PRAGMA user_version").fetchone() == (18,)
     db.initialize()
     assert snapshot(db) == old
 

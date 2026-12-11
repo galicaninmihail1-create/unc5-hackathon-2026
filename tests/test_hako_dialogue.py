@@ -416,12 +416,12 @@ def test_upgrade_v15_preserves_chat_critical_review_and_queue_after_rollback(set
         assert replay["id"] == pending["id"] and replay["state"] == "succeeded"
     with db.transaction() as repo:
         conn = repo.connection
-        assert conn.execute("PRAGMA user_version").fetchone() == (17,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (18,)
         assert conn.execute("PRAGMA quick_check").fetchone() == ("ok",)
         assert not conn.execute("PRAGMA foreign_key_check").fetchall()
         assert conn.execute(
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
-        ).fetchone() == (61,)
+        ).fetchone() == (62,)
 
 
 def test_shared_budget_enforced_without_project_availability_signal(settings):
@@ -501,3 +501,174 @@ def test_cancel_after_repair_reservation_prevents_second_send(settings, monkeypa
         assert repo.connection.execute(
             "SELECT purpose,outcome FROM ai_usage ORDER BY rowid"
         ).fetchall() == [("generate", "invalid_schema"), ("repair", "not_sent")]
+
+
+def test_team_reply_uses_only_history_available_to_every_reader(settings):
+    app, _, fake, worker = setup_dialogue(settings)
+    marker = "synthetic history marker"
+
+    async def echo_only_if_in_context(prompt):
+        # The synthetic provider derives its result solely from the inspected projection.
+        value = marker if marker in json.dumps(context(prompt)) else "No shared basis"
+        return AnalysisReply(json.dumps({"body": value}), 31, 7, 38)
+
+    fake.side_effect = echo_only_if_in_context
+    with browser(app) as lead, browser(app) as late:
+        register(lead, "lead")
+        register(late, "late")
+        path = create(lead)
+        url = messages(path, spaces(lead, path)["team"])
+        require(send(lead, url, "before", marker), 201)
+        joined(lead, late, path)
+        source = require(send(lead, url, "source", "What did we learn?"), 201)
+        require(request(lead, url, source), 202)
+        assert run(worker)
+        assert [row["body"] for row in get_history(late, url)["messages"]] == [
+            "No shared basis",
+            source["body"],
+        ]
+
+
+def test_team_derived_answers_preserve_transitive_history_boundary(settings):
+    app, jobs, fake, worker = setup_dialogue(settings)
+    marker = "synthetic history marker"
+
+    async def echo_only_if_in_context(prompt):
+        value = marker if marker in json.dumps(context(prompt)) else "No shared basis"
+        return AnalysisReply(json.dumps({"body": value}), 31, 7, 38)
+
+    fake.side_effect = echo_only_if_in_context
+    with browser(app) as lead, browser(app) as late:
+        register(lead, "lead")
+        register(late, "late")
+        path = create(lead)
+        url = messages(path, spaces(lead, path)["team"])
+        require(send(lead, url, "before", marker), 201)
+        first = require(send(lead, url, "first", "First question"), 201)
+        require(request(lead, url, first, "first"), 202)
+        assert run(worker)
+        reply = get_history(lead, url)["messages"][0]
+        assert reply["body"] == marker
+
+        # Move the first source beyond the context window. Only its derived answer is in range.
+        for index in range(11):
+            require(send(lead, url, f"padding-{index}", "Unrelated"), 201)
+        second = require(send(lead, url, "second", "Second question"), 201)
+        require(request(lead, url, second, "second"), 202)
+        assert run(worker)
+        derived = get_history(lead, url)["messages"][0]
+        assert derived["body"] == marker
+        with jobs.database.transaction() as repo:
+            basis = repo.connection.execute(
+                "SELECT first_sequence,source_ids FROM chat_team_answer_basis WHERE response_id=?",
+                (derived["id"],),
+            ).fetchone()
+        assert basis[0] == 1
+        assert reply["id"] in json.loads(basis[1])
+
+        joined(lead, late, path)
+        third = require(send(lead, url, "third", "Third question"), 201)
+        require(request(lead, url, third, "third"), 202)
+        assert run(worker)
+        assert [row["body"] for row in get_history(late, url)["messages"]] == [
+            "No shared basis",
+            third["body"],
+        ]
+        assert send(late, url, "hidden-reply", reply_to=derived["id"]).status_code == 404
+
+
+@pytest.mark.parametrize("when", ["before_dispatch", "before_save"])
+def test_team_answer_is_stale_when_recipient_rejoins(settings, monkeypatch, when):
+    app, jobs, fake, worker = setup_dialogue(settings)
+    reached, release = Event(), Event()
+    authorize = jobs.authorize_dispatch
+
+    def before_dispatch(*args, **kwargs):
+        reached.set()
+        assert release.wait(5)
+        return authorize(*args, **kwargs)
+
+    async def before_save(_prompt):
+        reached.set()
+        assert await asyncio.to_thread(release.wait, 5)
+        return REPLY
+
+    if when == "before_dispatch":
+        monkeypatch.setattr(jobs, "authorize_dispatch", before_dispatch)
+    else:
+        fake.side_effect = before_save
+    with browser(app) as lead, browser(app) as recipient, ThreadPoolExecutor(max_workers=1) as pool:
+        register(lead, "lead")
+        register(recipient, "recipient")
+        path = create(lead)
+        joined(lead, recipient, path)
+        url = messages(path, spaces(lead, path)["team"])
+        source = require(send(lead, url, "source", "Question for the original audience"), 201)
+        job = require(request(lead, url, source), 202)
+        future = pool.submit(run, worker)
+        try:
+            assert reached.wait(5)
+            assert recipient.post(path + "/leave").status_code == 204
+            joined(lead, recipient, path)
+        finally:
+            release.set()
+        future.result(timeout=5)
+        state = require(lead.get(state_url(url, job)))
+        assert state["state"] == "stale"
+        assert state["response_id"] is None
+        assert get_history(recipient, url)["messages"] == []
+        assert fake.await_count == (when == "before_save")
+
+
+def test_v18_legacy_team_reply_retained_but_not_served_or_reused(settings, monkeypatch):
+    from sqlite3 import OperationalError
+
+    from test_cases import upload
+
+    app, jobs, fake, worker = setup_dialogue(settings)
+    marker = "legacy synthetic result"
+    fake.return_value = AnalysisReply(json.dumps({"body": marker}), 31, 7, 38)
+    with browser(app) as lead:
+        register(lead, "lead")
+        path = create(lead)
+        require(upload(lead, path, "before.txt", b"v17 material bytes"), 201)
+        url = messages(path, spaces(lead, path)["team"])
+        source = require(send(lead, url, "before", "Original question"), 201)
+        job = require(request(lead, url, source), 202)
+        while run(worker):
+            pass
+        old_response = require(lead.get(state_url(url, job)))["response_id"]
+        assert old_response is not None
+        with jobs.database.transaction(write=True) as repo:
+            conn = repo.connection
+            original = conn.execute("SELECT id,original FROM case_versions").fetchall()
+            conn.execute("DROP TABLE chat_team_answer_basis")
+            conn.execute("PRAGMA user_version=17")
+
+        with monkeypatch.context() as patch:
+            patch.setattr(store, "TEAM_ANSWER_BASIS_SCHEMA", "INVALID DDL")
+            with pytest.raises(OperationalError):
+                jobs.database.initialize()
+        with jobs.database.transaction() as repo:
+            assert repo.connection.execute("PRAGMA user_version").fetchone() == (17,)
+        jobs.database.initialize()
+        jobs.database.initialize()
+        with jobs.database.transaction() as repo:
+            conn = repo.connection
+            assert conn.execute("SELECT id,original FROM case_versions").fetchall() == original
+            assert conn.execute(
+                "SELECT body FROM chat_messages WHERE id=?", (old_response,)
+            ).fetchone() == (marker,)
+            assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+            assert conn.execute("PRAGMA quick_check").fetchone() == ("ok",)
+
+        assert get_history(lead, url)["messages"] == [source]
+        state = require(lead.get(state_url(url, job)))
+        assert state["state"] == "stale" and state["response_id"] is None
+        assert send(lead, url, "hidden-reply", reply_to=old_response).status_code == 404
+
+        follow = require(send(lead, url, "follow", "New request"), 201)
+        require(request(lead, url, follow, "follow"), 202)
+        fake.return_value = REPLY
+        assert run(worker)
+        assert marker not in json.dumps(context(fake.await_args.args[0]))

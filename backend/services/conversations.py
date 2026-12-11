@@ -105,13 +105,44 @@ def _scope_tag(conn: Connection, access: ChatAccess, task_id: UUID | None) -> st
     return hashlib.sha256(signed.encode()).hexdigest()
 
 
-# Resolve historical links against today's working plan and the reader's history floor.
-MESSAGE_SELECT = f"""SELECT m.*,
-    CASE WHEN EXISTS (SELECT 1 {APPROVED_TASK}
-        AND pt.project_id=m.project_id AND pt.task_id=m.task_id) THEN m.task_id END AS visible_task,
-    (SELECT p.sequence FROM chat_messages p
-     WHERE p.thread_id=m.thread_id AND p.id=m.reply_to) AS parent_sequence
-    FROM chat_messages m"""
+def team_source_sequence(alias: str) -> str:
+    """Earliest input of a team answer, or zero when it has no proven basis."""
+    return f"""CASE WHEN {alias}.author_kind='hako' THEN
+        coalesce((SELECT b.first_sequence FROM chat_team_answer_basis b
+                  WHERE b.thread_id={alias}.thread_id AND b.response_id={alias}.id),0)
+        ELSE {alias}.sequence END"""
+
+
+def _visible_after(access: ChatAccess, alias: str) -> str:
+    sequence = (
+        team_source_sequence(alias)
+        if access.thread.kind is ThreadKind.TEAM
+        else f"{alias}.sequence"
+    )
+    return f"({sequence})>?"
+
+
+def message_is_visible(conn: Connection, access: ChatAccess, message_id: str) -> bool:
+    return (
+        conn.execute(
+            "SELECT 1 FROM chat_messages m WHERE m.thread_id=? AND m.id=? "
+            f"AND {_visible_after(access, 'm')}",
+            (access.thread_id, message_id, access.floor),
+        ).fetchone()
+        is not None
+    )
+
+
+def _message_select(access: ChatAccess) -> str:
+    # Historical links are resolved against today's working plan and the reader's history floor.
+    parent = team_source_sequence("p") if access.thread.kind is ThreadKind.TEAM else "p.sequence"
+    return f"""SELECT m.*,
+        CASE WHEN EXISTS (SELECT 1 {APPROVED_TASK}
+            AND pt.project_id=m.project_id AND pt.task_id=m.task_id)
+            THEN m.task_id END AS visible_task,
+        (SELECT {parent} FROM chat_messages p
+         WHERE p.thread_id=m.thread_id AND p.id=m.reply_to) AS parent_sequence
+        FROM chat_messages m"""
 
 
 def _public(row: Row, floor: int) -> dict:
@@ -142,13 +173,15 @@ def history(
     task_filter = "" if task_id is None else " AND m.task_id=?"
     params = (thread_id, access.floor, *((str(task_id),) if task_id else ()))
     scope = _scope_tag(conn, access, task_id)
+    visibility = _visible_after(access, "m")
     if cursor:
         data = sync_feed.decode_cursor(conn, "chat-history", cursor)
         if len(data) != 2 or data[0] != scope or not isinstance(data[1], str):
             raise DomainError("cursor_invalid", "Откройте историю чата заново.", 409)
         boundary = conn.execute(
-            "SELECT m.sequence FROM chat_messages m "
-            "WHERE m.thread_id=? AND m.sequence>?" + task_filter + " AND m.history_key=?",
+            f"SELECT m.sequence FROM chat_messages m WHERE m.thread_id=? AND {visibility}"
+            + task_filter
+            + " AND m.history_key=?",
             (*params, data[1]),
         ).fetchone()
         if boundary is None:
@@ -156,8 +189,8 @@ def history(
         task_filter += " AND m.sequence<?"
         params = (*params, boundary[0])
     rows = conn.execute(
-        MESSAGE_SELECT
-        + " WHERE m.thread_id=? AND m.sequence>?"
+        _message_select(access)
+        + f" WHERE m.thread_id=? AND {visibility}"
         + task_filter
         + " ORDER BY m.sequence DESC LIMIT ?",
         (*params, limit + 1),
@@ -177,8 +210,9 @@ def _parent(conn: Connection, access: ChatAccess, reply_to: UUID | None) -> Mess
     if reply_to is None:
         return None
     row = conn.execute(
-        "SELECT * FROM chat_messages WHERE thread_id=? AND sequence>? AND id=?",
-        (access.thread_id, access.floor, str(reply_to)),
+        "SELECT * FROM chat_messages m WHERE m.thread_id=? AND m.id=? "
+        f"AND {_visible_after(access, 'm')}",
+        (access.thread_id, str(reply_to), access.floor),
     ).fetchone()
     if row is None:
         raise not_found("Сообщение")
@@ -203,7 +237,7 @@ def append(
     member_id = str(access.member.membership_id)
     digest = hashlib.sha256(encode(body.model_dump(mode="json")).encode()).hexdigest()
     prior = conn.execute(
-        MESSAGE_SELECT + " WHERE m.thread_id=? AND m.author_id=? AND m.request_key=?",
+        _message_select(access) + " WHERE m.thread_id=? AND m.author_id=? AND m.request_key=?",
         (thread_id, member_id, key),
     ).fetchone()
     if prior:
@@ -277,5 +311,6 @@ def append(
         message.created_at.isoformat(),
     )
     return _public(
-        conn.execute(MESSAGE_SELECT + " WHERE m.id=?", (str(message.id),)).fetchone(), access.floor
+        conn.execute(_message_select(access) + " WHERE m.id=?", (str(message.id),)).fetchone(),
+        access.floor,
     )

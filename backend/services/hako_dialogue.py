@@ -1,6 +1,7 @@
 """Scoped projections and atomic dialogue responses for the shared Hako queue."""
 
 import hashlib
+import json
 from datetime import UTC, datetime
 from sqlite3 import Connection, Row
 from uuid import UUID, uuid4
@@ -38,13 +39,36 @@ def project_context(
         task_data = {"title": title, "revision": task.version}
     else:
         task_data = None
-    messages = conn.execute(
-        """SELECT m.id,m.reply_to,m.body,m.author_kind FROM chat_messages m
-           WHERE m.thread_id=? AND m.sequence>? AND m.sequence<?
-           ORDER BY m.sequence DESC LIMIT ?""",
-        (thread_id, access.floor, source["sequence"], HISTORY_LIMIT + 1),
-    ).fetchall()
     private = access.thread.subject_id is not None
+    floor = access.floor
+    team_basis = None
+    input_sequence = "m.sequence"
+    if not private:
+        audience = conn.execute(
+            """SELECT m.id,m.role,a.team_floor,coalesce(e.version,0)
+               FROM project_memberships m JOIN chat_admissions a ON a.membership_id=m.id
+               LEFT JOIN sync_membership_epochs e ON e.membership_id=m.id
+               WHERE m.project_id=? AND m.state='active' AND m.role IN ('member','teamlead')
+               ORDER BY m.id""",
+            (project,),
+        ).fetchall()
+        floor = max(row[2] for row in audience)
+        if source["sequence"] <= floor:
+            raise not_found("Сообщение")
+        team_basis = {
+            "audience_digest": hashlib.sha256(
+                encode([list(row) for row in audience]).encode()
+            ).hexdigest(),
+            "first_sequence": source["sequence"],
+            "source_ids": [source_id],
+        }
+        input_sequence = conversations.team_source_sequence("m")
+    messages = conn.execute(
+        f"""SELECT m.id,m.reply_to,m.body,m.author_kind,{input_sequence} AS first_sequence
+            FROM chat_messages m WHERE m.thread_id=? AND ({input_sequence})>? AND m.sequence<?
+            ORDER BY m.sequence DESC LIMIT ?""",
+        (thread_id, floor, source["sequence"], HISTORY_LIMIT + 1),
+    ).fetchall()
     history = []
     history_basis = set()
     for row in messages[:HISTORY_LIMIT]:
@@ -53,12 +77,15 @@ def project_context(
             if basis is None or len(history_basis | basis) > HISTORY_MEMORY_REF_LIMIT:
                 continue
             history_basis.update(basis)
+        if team_basis is not None:
+            team_basis["source_ids"].append(row["id"])
+            team_basis["first_sequence"] = min(team_basis["first_sequence"], row["first_sequence"])
         history.append({"body": row["body"], "author_kind": row["author_kind"]})
     history.reverse()
     context = {
         "request": source["body"],
         "history": history,
-        "history_truncated": len(messages) > len(history) or access.floor > 0,
+        "history_truncated": len(messages) > len(history) or floor > 0,
         "task": task_data,
     }
     memory_refs = []
@@ -70,6 +97,7 @@ def project_context(
         memory_refs = [[item["id"], item["version"]] for item in memory]
     text = encode(context)
     return {
+        **({"team_basis": team_basis} if team_basis is not None else {}),
         "thread_id": thread_id,
         "source_id": source_id,
         "member_id": str(access.member.membership_id),
@@ -135,6 +163,18 @@ def publish_answer(conn: Connection, job: Row, result: dict, now: float) -> None
     if scope.thread.subject_id is not None:
         hako_memory.propose(
             conn, scope.member, scope.thread_id, link["source_id"], result.get("memory")
+        )
+    else:
+        basis = json.loads(job["input"])["team_basis"]
+        conn.execute(
+            """INSERT INTO chat_team_answer_basis (thread_id,response_id,first_sequence,source_ids)
+               VALUES (?,?,?,?)""",
+            (
+                scope.thread_id,
+                str(message.id),
+                basis["first_sequence"],
+                encode(basis["source_ids"]),
+            ),
         )
     channel = (
         sync_publish.personal(link["member_id"]) if scope.thread.subject_id is not None else "team"

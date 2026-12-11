@@ -14,7 +14,7 @@ from backend.database.cases import CASE_SCHEMA
 from backend.database.conversations import CHAT_SCHEMA
 from backend.database.execution import EXECUTION_SCHEMA
 from backend.database.hako import HAKO_SCHEMA
-from backend.database.hako_dialogue import migrate_dialogue
+from backend.database.hako_dialogue import TEAM_ANSWER_BASIS_SCHEMA, migrate_dialogue
 from backend.database.hako_memory import migrate_memory
 from backend.database.identity import IDENTITY_SCHEMA
 from backend.database.launch import (
@@ -36,7 +36,7 @@ from backend.services.errors import DomainError, not_found
 project_scope: ContextVar[tuple[str, str, str] | None] = ContextVar("project_scope", default=None)
 
 TABLES = frozenset({"projects", "tasks", "sprints", "ceremonies", "coach_replies"})
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 18
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS projects (
@@ -384,6 +384,10 @@ class Database:
                 migrate_memory(connection)
                 if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
                     raise RuntimeError("Personal memory migration left broken foreign keys")
+            if version < 18 <= SCHEMA_VERSION:
+                connection.execute(TEAM_ANSWER_BASIS_SCHEMA)
+                if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                    raise RuntimeError("Team answer migration left broken foreign keys")
             if version != SCHEMA_VERSION:
                 connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 

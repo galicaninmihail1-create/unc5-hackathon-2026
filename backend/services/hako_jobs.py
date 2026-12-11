@@ -434,11 +434,21 @@ class JobService:
                 state, error = "stale", "context_changed"
             elif not self.offline_dialogue or not self.settings.case_ai_available():
                 state, error = "failed", "ai_unavailable"
+        response_id = link["response_id"]
+        if response_id is not None:
+            from backend.services import conversations
+
+            access = conversations._access(
+                conn, row["project_id"], row["actor_id"], link["thread_id"]
+            )
+            if not conversations.message_is_visible(conn, access, response_id):
+                response_id = None
+                state, error = "stale", "context_changed"
         return {
             "id": row["id"],
             "state": state,
             "source_id": link["source_id"],
-            "response_id": link["response_id"],
+            "response_id": response_id,
             "error_code": public_error(error) if state in ("failed", "stale") else None,
         }
 
