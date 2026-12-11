@@ -1,6 +1,5 @@
 from pydantic import BaseModel, Field
 
-
 # =====================================================================
 # Общий контекст проекта (передается на каждом этапе)
 # =====================================================================
@@ -49,9 +48,10 @@ class IdeaVariant(BaseModel):
     value_proposition: str = Field(
         ..., description="Какую конкретную ценность получает пользователь"
     )
-    pros: list[str] = Field(..., description="Преимущества решения")
+    pros: list[str] = Field(default_factory=list, description="Преимущества решения")
     cons: list[str] = Field(
-        ..., description="Слабые стороны, риски и ограничения решения"
+        default_factory=list,
+        description="Слабые стороны, риски и ограничения решения",
     )
 
 
@@ -172,7 +172,7 @@ class InterviewQuestionItem(BaseModel):
         ..., description="Какую гипотезу или инсайт помогает проверить этот вопрос"
     )
     bad_example_to_avoid: str = Field(
-        ...,
+        default="",
         description="Пример плохого (наводящего) вопроса, который не стоит задавать",
     )
 
@@ -234,7 +234,7 @@ class ResearchAnalysisResponse(BaseModel):
         ..., description="Разбор каждой гипотезы на основе ответов"
     )
     contradictions_and_gaps: list[str] = Field(
-        ...,
+        default_factory=list,
         description="Противоречия в ответах или пробелы, где данных не хватило для вывода",
     )
     coach_explanation: str = Field(
@@ -256,7 +256,8 @@ class SmarterGoalRequest(BaseModel):
         ..., description="Черновая формулировка цели, написанная студентами"
     )
     timeframe: str | None = Field(
-        default=None, description="Планируемый срок реализации проекта (например, 2 недели)"
+        default=None,
+        description="Планируемый срок реализации проекта (например, 2 недели)",
     )
 
 
@@ -269,10 +270,11 @@ class SmarterCriterionCheck(BaseModel):
     )
     status: str = Field(
         ...,
-        description="Статус проверки строго одно из трех значений: Выполнен, Не выполнен или Недостаточно данных",
+        description="Статус проверки: Выполнен, Не выполнен или Недостаточно данных",
     )
     comment: str = Field(
-        ..., description="Пояснение: что именно хорошо или чего не хватает по этому критерию"
+        ...,
+        description="Пояснение: что именно хорошо или чего не хватает по этому критерию",
     )
 
 
@@ -280,13 +282,16 @@ class SmarterGoalResponse(BaseModel):
     """Результат проверки и доработки цели по методу SMARTER."""
 
     criteria_breakdown: list[SmarterCriterionCheck] = Field(
-        ..., description="Пошаговый разбор по всем 7 критериям SMARTER"
+        ...,
+        description="Пошаговый разбор по всем 7 критериям SMARTER",
     )
     improved_goal: str = Field(
-        ..., description="Улучшенная, четкая формулировка цели по SMARTER"
+        ...,
+        description="Улучшенная, четкая формулировка цели по SMARTER",
     )
     key_metrics: list[str] = Field(
-        ..., description="Конкретные метрики для отслеживания достижения этой цели"
+        default_factory=list,
+        description="Конкретные метрики для отслеживания достижения этой цели",
     )
     coach_explanation: str = Field(
         ...,
@@ -296,11 +301,6 @@ class SmarterGoalResponse(BaseModel):
         default_factory=list,
         description="Уточняющие вопросы, если в черновике не указаны сроки или ресурсы",
     )
-
-
-# =====================================================================
-# Этап 5.6: Project Canvas
-# =====================================================================
 
 
 class ProjectCanvasRequest(BaseModel):
@@ -316,27 +316,37 @@ class ProjectCanvasRequest(BaseModel):
 class ProjectCanvasResponse(BaseModel):
     """Заполненный и проверенный Project Canvas."""
 
-    problem: str = Field(..., description="1. Проблема: какую боль пользователя решаем")
+    problem: str = Field(
+        ...,
+        description="1. Проблема: какую боль пользователя решаем",
+    )
     target_audience: str = Field(
-        ..., description="2. Целевая аудитория: ключевые сегменты пользователей"
+        ...,
+        description="2. Целевая аудитория: ключевые сегменты пользователей",
     )
     value_proposition: str = Field(
-        ..., description="3. Ценностное предложение: почему выберут именно наш продукт"
+        ...,
+        description="3. Ценностное предложение: почему выберут именно наш продукт",
     )
     solution_mvp: str = Field(
-        ..., description="4. Решение (MVP): ключевой функционал первой версии"
+        ...,
+        description="4. Решение (MVP): ключевой функционал первой версии",
     )
     channels: str = Field(
-        ..., description="5. Каналы привлечения и взаимодействия с пользователями"
+        ...,
+        description="5. Каналы привлечения и взаимодействия с пользователями",
     )
     key_metrics: str = Field(
-        ..., description="6. Ключевые метрики успеха продукта"
+        ...,
+        description="6. Ключевые метрики успеха продукта",
     )
     resources_and_team: str = Field(
-        ..., description="7. Необходимые ресурсы, технологии и роли в команде"
+        ...,
+        description="7. Необходимые ресурсы, технологии и роли в команде",
     )
     risks_and_constraints: str = Field(
-        ..., description="8. Главные риски и ограничения (время, бюджет, данные)"
+        ...,
+        description="8. Главные риски и ограничения (время, бюджет, данные)",
     )
     consistency_check: str = Field(
         ...,
