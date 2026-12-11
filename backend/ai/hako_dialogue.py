@@ -1,6 +1,5 @@
 """Strict response contract for conversations and optional memory proposals."""
 
-import json
 from typing import Annotated, Literal
 
 from pydantic import Field, StringConstraints, ValidationError, field_validator
@@ -10,8 +9,8 @@ from backend.ai.case_analysis import (
     AnalysisReply,
     InvalidAnalysis,
     StrictModel,
-    _unique_pairs,
 )
+from backend.ai.json_normalize import decode_structured_json
 
 DIALOGUE_VERSION = "conversation-2"
 DIALOGUE_INSTRUCTIONS = (
@@ -59,8 +58,7 @@ def validate_dialogue(reply: AnalysisReply) -> tuple[dict, list[str]]:
     if reply.invalid or not reply.text or len(reply.text) > MAX_RESPONSE:
         raise InvalidAnalysis("response_size_or_format")
     try:
-        value = json.loads(reply.text, object_pairs_hook=_unique_pairs)
-        json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        value = decode_structured_json(reply.text)
     except (ValueError, RecursionError):
         raise InvalidAnalysis("invalid_json") from None
     try:

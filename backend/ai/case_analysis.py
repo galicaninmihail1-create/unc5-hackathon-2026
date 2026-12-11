@@ -6,6 +6,7 @@ from typing import Annotated, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
+from backend.ai.json_normalize import decode_structured_json
 from backend.api.case_models import Category, Origin, RequirementInput
 from backend.services.case_sources import validated_evidence
 from backend.services.errors import DomainError
@@ -122,8 +123,7 @@ def validate_analysis(reply: AnalysisReply, case: dict, project: str) -> tuple[d
         raise InvalidAnalysis("response_size_or_format")
     try:
         # Keep malformed JSON distinct from schema/evidence errors for repair.
-        value = json.loads(reply.text, object_pairs_hook=_unique_pairs)
-        json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        value = decode_structured_json(reply.text)
     except (ValueError, RecursionError):
         raise InvalidAnalysis("invalid_json") from None
     try:
