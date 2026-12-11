@@ -139,6 +139,93 @@ def _candidate(conn: Connection, project: str, case: Row, member: str) -> int:
     return candidate[1]
 
 
+def _nominate(conn, item, actor, member, epoch, version, *, collective):
+    dispute = item["id"]
+    if item["review_version"] is not None:
+        previous = conn.execute(
+            "SELECT * FROM discussion_dispute_reviews WHERE dispute_id=?", (dispute,)
+        ).fetchone()
+        conn.execute(
+            "INSERT INTO discussion_dispute_rounds VALUES (?,?,?)",
+            (dispute, item["review_version"], encode(dict(previous))),
+        )
+    conn.execute(
+        """INSERT INTO discussion_dispute_reviews
+           (dispute_id,candidate_id,candidate_epoch,proposed_by,version,party_approved)
+           VALUES (?,?,?,?,?,?)
+           ON CONFLICT(dispute_id) DO UPDATE SET candidate_id=excluded.candidate_id,
+               candidate_epoch=excluded.candidate_epoch,proposed_by=excluded.proposed_by,
+               version=excluded.version,party_approved=excluded.party_approved,
+               candidate_accepted=0,verdict=NULL,rationale=NULL""",
+        (dispute, member, epoch, actor, version + 1, int(collective)),
+    )
+
+
+def can_propose_collective(conn, project, actor, dispute):
+    item = _case(conn, project, actor, dispute)
+    eligible_party = actor in (item["subject"], item["initiator"])
+    valid_state = item["verdict"] is None or item["verdict"] == "insufficient"
+    if not eligible_party or not valid_state:
+        raise DomainError("moderation_action_unavailable", "Действие недоступно.", 403)
+    return item
+
+
+def _case_reference(conn, project, dispute):
+    initiator = conn.execute(
+        """SELECT m.user_id FROM discussion_moderation d
+           JOIN project_memberships m ON m.id=d.author_id WHERE d.project_id=? AND d.id=?""",
+        (project, dispute),
+    ).fetchone()
+    if initiator is None:
+        raise not_found("Разбор")
+    return _case(conn, project, initiator[0], dispute)
+
+
+def collective_version(conn, project, dispute, candidate):
+    old_factory = conn.row_factory
+    try:
+        item = _case_reference(conn, project, dispute)
+        return [item["version"] or 0, _candidate(conn, project, item, candidate), item["verdict"]]
+    finally:
+        conn.row_factory = old_factory
+
+
+def independent_electorate(conn, project, dispute, candidate):
+    old_factory = conn.row_factory
+    try:
+        item = _case_reference(conn, project, dispute)
+        _candidate(conn, project, item, candidate)
+        return {
+            row[0]
+            for row in conn.execute(
+                """SELECT m.id FROM project_memberships m
+                   WHERE m.project_id=? AND m.state='active' AND m.role IN ('member','teamlead')
+                     AND m.id NOT IN (?,?,?)
+                     AND NOT EXISTS (SELECT 1 FROM discussion_periods p
+                                     WHERE p.discussion_id=? AND p.member_id=m.id)""",
+                (project, item["author_id"], item["target_id"], candidate, item["discussion_id"]),
+            )
+        }
+    finally:
+        conn.row_factory = old_factory
+
+
+def appoint_collectively(conn, project, dispute, candidate, expected, actor, now):
+    old_factory = conn.row_factory
+    try:
+        item = can_propose_collective(conn, project, actor, dispute)
+        if (item["version"] or 0) != expected:
+            raise DomainError("version_conflict", "Разбор изменился.")
+        epoch = _candidate(conn, project, item, candidate)
+        _nominate(conn, item, actor, candidate, epoch, expected, collective=True)
+        team = discussions._team(conn, project)
+        discussions._event(
+            conn, project, set(team) & {item["author_id"], item["target_id"], candidate}, now
+        )
+    finally:
+        conn.row_factory = old_factory
+
+
 def act(
     conn: Connection,
     project: str,
@@ -199,24 +286,7 @@ def act(
         if candidate is None:
             raise DomainError("moderation_candidate_required", "Укажите кандидата.", 422)
         epoch = _candidate(conn, project, item, candidate)
-        if item["review_version"] is not None:
-            previous = conn.execute(
-                "SELECT * FROM discussion_dispute_reviews WHERE dispute_id=?", (dispute,)
-            ).fetchone()
-            conn.execute(
-                "INSERT INTO discussion_dispute_rounds VALUES (?,?,?)",
-                (dispute, item["review_version"], encode(dict(previous))),
-            )
-        conn.execute(
-            """INSERT INTO discussion_dispute_reviews
-               (dispute_id,candidate_id,candidate_epoch,proposed_by,version)
-               VALUES (?,?,?,?,?)
-               ON CONFLICT(dispute_id) DO UPDATE SET candidate_id=excluded.candidate_id,
-                   candidate_epoch=excluded.candidate_epoch,proposed_by=excluded.proposed_by,
-                   version=excluded.version,party_approved=0,candidate_accepted=0,
-                   verdict=NULL,rationale=NULL""",
-            (dispute, candidate, epoch, user, expected_version + 1),
-        )
+        _nominate(conn, item, user, candidate, epoch, expected_version, collective=False)
     else:
         member = item["candidate_id"]
         if _candidate(conn, project, item, member) != item["candidate_epoch"]:

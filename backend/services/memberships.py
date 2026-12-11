@@ -10,6 +10,7 @@ from backend.database.hako import stale_jobs
 from backend.database.lobby import bump_lobby
 from backend.database.membership import active_role, record_event
 from backend.database.store import Database, Repository
+from backend.services import governance_policy
 from backend.services.assignments import end_assignments
 from backend.services.auth import TOKEN_FORMAT, forbidden
 from backend.services.errors import DomainError, not_found
@@ -61,8 +62,16 @@ class MembershipService:
     ) -> dict:
         with self.database.transaction(write=True) as repo:
             conn = self._connection(repo)
-            _role(conn, project, actor, lead=True)
             now = int(time())
+            member, actor_role, _ = governance_policy.identity(conn, project, actor)
+            if role == "mentor":
+                authority = governance_policy.read(conn, project, now)
+                if actor_role == "teamlead":
+                    governance_policy.require_direct(conn, project, actor)
+                elif authority.coordinator != member or "invite_mentor" not in authority.actions:
+                    raise forbidden()
+            elif actor_role != "teamlead":
+                raise forbidden()
             invite, token = str(uuid4()), secrets.token_urlsafe(32)
             conn.execute(
                 """INSERT INTO invitations
@@ -200,6 +209,7 @@ class MembershipService:
                 state, kind = "left", "membership_left"
             else:
                 _role(conn, project, actor, lead=True)
+                governance_policy.require_direct(conn, project, actor)
                 member = _member(conn, project, member_id)
                 state, kind = "removed", "membership_removed"
             if member["role"] == "teamlead":
@@ -236,29 +246,42 @@ class MembershipService:
         with self.database.transaction(write=True) as repo:
             conn = self._connection(repo)
             _role(conn, project, actor, lead=True)
-            target = _member(conn, project, member_id)
-            if target["role"] != "member" or target["state"] != "active":
-                raise DomainError("invalid_successor", "Выберите активного участника команды.")
-            result = conn.execute(
-                """UPDATE project_memberships SET role = 'member'
-                   WHERE project_id = ? AND user_id = ? RETURNING id""",
+            if governance_policy.explicit(conn, project) is not None:
+                raise DomainError("governance_required", "Используйте согласование проекта.", 403)
+            source_id = conn.execute(
+                "SELECT id FROM project_memberships WHERE project_id=? AND user_id=?",
                 (project, actor),
-            ).fetchone()
-            conn.execute(
-                "UPDATE project_memberships SET role = 'teamlead' WHERE id = ?", (member_id,)
-            )
-            if conn.execute("PRAGMA user_version").fetchone()[0] >= 19:
-                from backend.services import discussions
+            ).fetchone()[0]
+            return change_lead(conn, project, actor, source_id, member_id, legacy=True)
 
-                discussions.refresh_project_roles(conn, project, (result[0], member_id))
-            bump_lobby(conn, project)
-            record_event(
-                conn,
-                project,
-                actor,
-                "ownership_transferred",
-                source_id=result[0],
-                target_id=member_id,
-            )
-            stale_jobs(conn, project, time())
-            return target | {"role": "teamlead"}
+
+def change_lead(conn, project, actor, source_id, member_id, *, legacy=False):
+    """Update the working role without changing explicit administrative ownership."""
+    previous = conn.row_factory
+    conn.row_factory = Row
+    try:
+        target = _member(conn, project, member_id)
+    finally:
+        conn.row_factory = previous
+    if target["role"] != "member" or target["state"] != "active":
+        raise DomainError("invalid_successor", "Выберите активного участника команды.")
+    conn.execute(
+        "UPDATE project_memberships SET role='member' WHERE project_id=? AND id=?",
+        (project, source_id),
+    )
+    conn.execute("UPDATE project_memberships SET role='teamlead' WHERE id=?", (member_id,))
+    if conn.execute("PRAGMA user_version").fetchone()[0] >= 19:
+        from backend.services import discussions
+
+        discussions.refresh_project_roles(conn, project, (source_id, member_id))
+    bump_lobby(conn, project)
+    record_event(
+        conn,
+        project,
+        actor,
+        "ownership_transferred" if legacy else "teamlead_changed",
+        source_id=source_id,
+        target_id=member_id,
+    )
+    stale_jobs(conn, project, time())
+    return target | {"role": "teamlead"}

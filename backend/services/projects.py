@@ -20,6 +20,7 @@ from backend.api.models import (
 )
 from backend.database.lobby import bump_lobby
 from backend.database.store import Database, Repository
+from backend.services import governance_policy
 from backend.services.assignments import assign, assignment_for, assignment_view, assignments
 from backend.services.errors import DomainError, not_found
 
@@ -127,9 +128,19 @@ class ProjectService:
             project["updated_at"] = now()
             return repo.save("projects", project)
 
-    def delete_project(self, project_id: str) -> None:
+    def delete_project(self, project_id: str, actor: str, token: str | None) -> None:
+        from backend.services.auth import unauthenticated, user_for_session
+
         with self.database.transaction(write=True) as repo:
-            require(repo, "projects", project_id)
+            conn = repo.connection
+            if user_for_session(conn, token).id != actor:
+                raise unauthenticated()
+            _, role, _ = governance_policy.identity(conn, project_id, actor)
+            authority = governance_policy.explicit(conn, project_id)
+            if (authority is not None and authority[0] != actor) or (
+                authority is None and role != "teamlead"
+            ):
+                raise DomainError("forbidden", "Требуются полномочия владельца проекта.", 403)
             repo.delete("projects", project_id)
 
     def get_artifact(self, project_id: str, kind: ArtifactKind) -> dict:
@@ -246,6 +257,7 @@ class ProjectService:
         with self.database.transaction(write=True) as repo:
             task = require(repo, "tasks", task_id, project_id)
             require_legacy_task(repo, task_id)
+            governance_policy.require_direct(repo.connection, project_id, actor)
             row = assign(
                 repo.connection,
                 project_id,

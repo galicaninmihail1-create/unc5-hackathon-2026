@@ -6,7 +6,7 @@ from sqlite3 import Connection, Row
 from uuid import uuid4
 
 from backend.database.store import encode
-from backend.services import sync_feed, sync_publish
+from backend.services import governance_policy, sync_feed, sync_publish
 from backend.services.errors import DomainError, not_found
 
 DEFAULT_TTL_SECONDS = 24 * 60 * 60
@@ -856,9 +856,18 @@ def leave_or_remove(
     expected_period: str,
     now: int,
 ) -> None:
-    member, role, epoch = _actor(conn, project, actor)
+    conn.row_factory = Row
+    member, role, epoch = governance_policy.identity(conn, project, actor)
     target_id = target if target is not None else member
-    if target is not None and (role != "teamlead" or member == target):
+    delegated = False
+    if target is not None:
+        authority = governance_policy.read(conn, project, now)
+        delegated = authority.coordinator == member and "moderate_discussion" in authority.actions
+        if not delegated:
+            if role != "teamlead" or member == target:
+                raise not_found("Обсуждение")
+            governance_policy.require_direct(conn, project, actor)
+    elif role not in {"member", "teamlead"}:
         raise not_found("Обсуждение")
     if (target is None) != (reason is None):
         raise DomainError("moderation_reason_required", "Укажите причину исключения.", 422)
@@ -867,7 +876,8 @@ def leave_or_remove(
     )
     if earlier:
         return
-    _access(conn, project, group, member)
+    if not delegated:
+        _access(conn, project, group, member)
     _, period = _access(conn, project, group, target_id)
     if expected_period != period["id"]:
         raise DomainError("version_conflict", "Допуск изменился.")

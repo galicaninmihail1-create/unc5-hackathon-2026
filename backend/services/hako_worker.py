@@ -22,6 +22,7 @@ from backend.ai.provider import GigaChatProvider
 from backend.config import Settings
 from backend.database.store import Database
 from backend.services.errors import DomainError
+from backend.services.external_processing import TransferEvidence
 from backend.services.hako_jobs import SAFE_ERRORS, JobService, PreparedContext
 
 logger = logging.getLogger(__name__)
@@ -34,7 +35,8 @@ class Worker:
         provider: AnalysisProvider,
         *,
         offline_reply: Callable[[ComposedPrompt], Awaitable[AnalysisReply]] | None = None,
-        external_admission: Callable[[Connection, PreparedContext], bool] | None = None,
+        external_admission: Callable[[Connection, PreparedContext], bool | TransferEvidence | None]
+        | None = None,
     ) -> None:
         self.jobs, self.provider = jobs, provider
         self.offline_reply = offline_reply
@@ -96,6 +98,21 @@ class Worker:
         if prepared is None:
             return
         case = prepared.validation
+        local = self._local_provider or prepared.operation == "conversation"
+        evidence: TransferEvidence | None = None
+
+        def admit(conn: Connection, scope: PreparedContext) -> bool:
+            nonlocal evidence
+            if self.external_admission is None:
+                return False
+            grant = self.external_admission(conn, scope)
+            if isinstance(grant, TransferEvidence):
+                if evidence is not None and grant != evidence:
+                    return False
+                evidence = grant
+                return True
+            return evidence is None and grant is True
+
         repair_code = None
         for repair in (False, True):
             try:
@@ -117,8 +134,8 @@ class Worker:
                 reserved,
                 prepared,
                 repair=repair,
-                local=self._local_provider or prepared.operation == "conversation",
-                external_admission=self.external_admission,
+                local=local,
+                external_admission=None if local else admit,
             )
             if not allowed:
                 return
@@ -153,11 +170,18 @@ class Worker:
                         error="ai_response_invalid",
                         notes=[repair_code],
                         prepared=prepared,
+                        external_admission=admit if evidence is not None else None,
                     )
             else:
                 await asyncio.to_thread(self.jobs.usage, reserved, reply, "received")
                 await asyncio.to_thread(
-                    self.jobs.complete, job, token, result=result, notes=notes, prepared=prepared
+                    self.jobs.complete,
+                    job,
+                    token,
+                    result=result,
+                    notes=notes,
+                    prepared=prepared,
+                    external_admission=admit if evidence is not None else None,
                 )
                 return
 

@@ -3,6 +3,7 @@
 import hashlib
 import json
 import re
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from graphlib import CycleError, TopologicalSorter
 from sqlite3 import Connection
@@ -10,7 +11,8 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from backend.api.technical_models import TechnicalApproval, TechnicalWrite
 from backend.database.membership import record_event
-from backend.database.store import Database, encode
+from backend.database.store import Database, Repository, encode
+from backend.services import governance_policy
 from backend.services.auth import unauthenticated, user_for_session
 from backend.services.errors import DomainError, not_found
 from backend.services.planning import _acting_member
@@ -422,14 +424,24 @@ class TechnicalService:
         token: str | None,
         body: TechnicalWrite | TechnicalApproval,
         resource: str | None = None,
+        *,
+        governance_repo: Repository | None = None,
     ) -> dict:
         payload = body.model_dump(mode="json")
         request = check_text({"resource": resource, "payload": payload})
-        with self.database.transaction(write=True) as repo:
+        transaction = (
+            nullcontext(governance_repo)
+            if governance_repo
+            else self.database.transaction(write=True)
+        )
+        with transaction as repo:
             conn = repo.connection
-            if user_for_session(conn, token).id != actor:
+            if governance_repo is None and user_for_session(conn, token).id != actor:
                 raise unauthenticated()
-            member, role = require_access(conn, project, actor)
+            if governance_repo is not None and isinstance(body, TechnicalApproval):
+                member, role = _acting_member(conn, project, actor)
+            else:
+                member, role = require_access(conn, project, actor)
             target = resource
             if isinstance(body, TechnicalWrite):
                 if body.data.kind == "workspace":
@@ -451,16 +463,25 @@ class TechnicalService:
                 ),
                 None,
             )
-            self._authorize(
-                conn, project, actor, role, member, body, active or (prior[0] if prior else None)
-            )
+            if governance_repo is None or not isinstance(body, TechnicalApproval):
+                if isinstance(body, TechnicalApproval):
+                    governance_policy.require_direct(conn, project, actor)
+                self._authorize(
+                    conn,
+                    project,
+                    actor,
+                    role,
+                    member,
+                    body,
+                    active or (prior[0] if prior else None),
+                )
             replay = conn.execute(
                 "SELECT actor_id,input,receipt FROM technical_requests "
                 "WHERE project_id=? AND key=?",
                 (project, key),
             ).fetchone()
             if replay:
-                if replay[:2] != (actor, request):
+                if tuple(replay[:2]) != (actor, request):
                     raise DomainError("idempotency_conflict", "Ключ связан с другой операцией.")
                 return json.loads(replay[2])
             version = prior[0]["version"] if prior else 0

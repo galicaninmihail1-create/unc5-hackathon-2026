@@ -858,6 +858,7 @@ class JobService:
         notes: list[str] | None = None,
         retry: bool = False,
         prepared: PreparedContext | None = None,
+        external_admission: Callable[[Connection, PreparedContext], bool] | None = None,
     ) -> bool:
         with self.database.transaction(write=True) as repo:
             conn = repo.connection
@@ -869,6 +870,14 @@ class JobService:
             if prepared is not None and not self._matches_projection(conn, row, prepared):
                 self._end(conn, job, "stale", "context_changed", now)
                 return False
+            if prepared is not None and external_admission is not None:
+                try:
+                    admitted = external_admission(conn, prepared) is True
+                except Exception:
+                    admitted = False
+                if not admitted:
+                    self._end(conn, job, "stale", "context_changed", now)
+                    return False
             if row["lease_until"] <= self.clock():
                 return False
             if retry and error in RETRYABLE and row["attempts"] < row["max_attempts"]:

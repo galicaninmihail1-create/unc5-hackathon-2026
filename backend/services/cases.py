@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from contextlib import nullcontext
 from dataclasses import asdict
 from sqlite3 import Connection, Row
 from time import time
@@ -11,8 +12,8 @@ from uuid import uuid4
 
 from backend.api.case_models import ApproveRequirements, DraftWrite, ManualCase, RequirementInput
 from backend.database.hako import stale_jobs
-from backend.database.store import Database, encode
-from backend.services import case_documents
+from backend.database.store import Database, Repository, encode
+from backend.services import case_documents, governance_policy
 from backend.services.auth import ProjectRole, unauthenticated, user_for_session
 from backend.services.case_sources import validated_evidence
 from backend.services.errors import DomainError, not_found
@@ -431,9 +432,24 @@ class CaseService:
             )
         return items
 
-    def approve(self, project: str, actor: str, key: str, body: ApproveRequirements) -> dict:
-        with self.database.transaction(write=True) as repo:
+    def approve(
+        self,
+        project: str,
+        actor: str,
+        key: str,
+        body: ApproveRequirements,
+        *,
+        governance_repo: Repository | None = None,
+    ) -> dict:
+        transaction = (
+            nullcontext(governance_repo)
+            if governance_repo
+            else self.database.transaction(write=True)
+        )
+        with transaction as repo:
             conn = repo.connection
+            if governance_repo is None:
+                governance_policy.require_direct(conn, project, actor)
             conn.row_factory = Row
             case_id, reason = str(body.case_version_id), body.reason
             replay = conn.execute(

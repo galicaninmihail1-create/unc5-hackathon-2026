@@ -1,5 +1,6 @@
 """Run from the repository root: python -m uvicorn backend.main:app --reload."""
 
+import asyncio
 import logging
 import sqlite3
 from collections.abc import Callable
@@ -23,6 +24,7 @@ from backend.services.auth import AuthService
 from backend.services.cases import CaseService
 from backend.services.coach import CoachService
 from backend.services.errors import DomainError
+from backend.services.governance import GovernanceService
 from backend.services.hako_jobs import JobService
 from backend.services.hako_proposals import ProposalService
 from backend.services.hako_public import UNAVAILABLE, UNAVAILABLE_MESSAGE
@@ -54,7 +56,24 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         database.initialize()
-        yield
+        stop = asyncio.Event()
+
+        async def finalize_governance():
+            while not stop.is_set():
+                try:
+                    await asyncio.wait_for(stop.wait(), timeout=2)
+                except TimeoutError:
+                    try:
+                        await asyncio.to_thread(app.state.governance.finish_due)
+                    except sqlite3.OperationalError:
+                        logger.warning("Governance queue database unavailable")
+
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(finalize_governance())
+            try:
+                yield
+            finally:
+                stop.set()
 
     app = FastAPI(
         title="hakai. — API",
@@ -116,6 +135,9 @@ def create_app(
     app.state.planning = PlanningService(database, planning_clock, settings=settings)
     app.state.cases = CaseService(database, app.state.hako_jobs)
     app.state.coach = CoachService(projects)
+    app.state.governance = GovernanceService(
+        database, app.state.cases, app.state.launch, app.state.planning, app.state.technical
+    )
 
     @app.exception_handler(DomainError)
     async def domain_error(request: Request, exc: DomainError) -> JSONResponse:

@@ -6,6 +6,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query, Request, Response
 
 from backend.api.auth import (
+    CookieToken,
     CurrentUser,
     current_user,
     project_access,
@@ -15,6 +16,8 @@ from backend.api.auth import (
 from backend.api.auth import router as auth_router
 from backend.api.cases import router as cases_router
 from backend.api.conversations import router as conversations_router
+from backend.api.external_processing import router as processing_router
+from backend.api.governance import router as governance_router
 from backend.api.hako import router as hako_router
 from backend.api.hako_discussions import router as discussions_router
 from backend.api.hako_disputes import router as disputes_router
@@ -139,9 +142,11 @@ def update_project(project_id: str, body: ProjectUpdate, service: Projects) -> d
     return service.update_project(project_id, body)
 
 
-@project_router.delete("", status_code=204, tags=["projects"])
-def delete_project(project_id: str, service: Projects) -> Response:
-    service.delete_project(project_id)
+@projects_router.delete("/projects/{project_id}", status_code=204, tags=["projects"])
+def delete_project(
+    project_id: str, service: Projects, user: CurrentUser, token: CookieToken
+) -> Response:
+    service.delete_project(project_id, user.id, token)
     return Response(status_code=204)
 
 
@@ -302,6 +307,8 @@ router.include_router(lobby_router)
 router.include_router(cases_router)
 router.include_router(hako_router)
 router.include_router(launch_router)
+router.include_router(governance_router)
+router.include_router(processing_router)
 planning_router.include_router(results_router)
 router.include_router(planning_router)
 

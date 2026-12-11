@@ -3,7 +3,7 @@
 import json
 from collections import defaultdict
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime
 from sqlite3 import Connection
 from time import time
@@ -24,7 +24,7 @@ from backend.database.launch import candidate_case_id, effective_case_id, partic
 from backend.database.membership import active_role, record_event
 from backend.database.planning import basis, decode_plan, plan_version
 from backend.database.store import Database, Repository, encode
-from backend.services import task_results
+from backend.services import governance_policy, task_results
 from backend.services.assignments import assign, assignment_view, assignments
 from backend.services.auth import unauthenticated, user_for_session
 from backend.services.coverage import accept_gaps
@@ -435,10 +435,25 @@ class PlanningService:
                 conn, project, current, PlanContent.model_validate(draft["data"]), self.clock()
             )
 
-    def approve(self, project: str, actor: str, key: str, body: ApprovePlan) -> dict:
-        with self.database.transaction(write=True) as repo:
+    def approve(
+        self,
+        project: str,
+        actor: str,
+        key: str,
+        body: ApprovePlan,
+        *,
+        governance_repo: Repository | None = None,
+    ) -> dict:
+        transaction = (
+            nullcontext(governance_repo)
+            if governance_repo
+            else self.database.transaction(write=True)
+        )
+        with transaction as repo:
             conn = repo.connection
-            require_lead(conn, project, actor)
+            if governance_repo is None:
+                require_lead(conn, project, actor)
+                governance_policy.require_direct(conn, project, actor)
             payload = body.model_dump_json(
                 exclude=set() if body.accepted_gap_ids else {"accepted_gap_ids"}
             )
@@ -502,6 +517,31 @@ class PlanningService:
                 (project, key, payload, approved["id"]),
             )
             return approved
+
+    def reassign(self, repo: Repository, project: str, actor: str, payload: dict) -> str:
+        conn = repo.connection
+        task_id, target = payload["task_id"], payload["recipient_id"]
+        task = _require_working_task(conn, project, task_id)
+        if task["version"] != payload["expected_version"]:
+            raise DomainError("version_conflict", "Обновите версию задачи.")
+        status = task["execution"]["work_status"]
+        if status not in {"todo", "in_progress", "deferred"}:
+            raise DomainError("invalid_transition", "Назначение для текущего статуса недоступно.")
+        row = conn.execute("SELECT version FROM task_assignments WHERE task_id=?", (task_id,))
+        assign(conn, project, actor, task_id, target, row[0] if row else 0)
+        record_task_change(
+            repo,
+            repo.get("tasks", task_id),
+            actor,
+            "responsibility_changed",
+            now(),
+            previous_work_status=status,
+            reason=payload["reason"],
+            links=[{"kind": "membership", "id": target}],
+            previous_status=task["status"],
+            new_status=task["status"],
+        )
+        return task_id
 
     def versions(self, project: str, limit: int, offset: int) -> list[dict]:
         with self.database.transaction() as repo:
@@ -634,35 +674,59 @@ class PlanningService:
                 "resolved": bool(row[2]),
             }
 
-    def mentor_summary(self, project: str, actor: str, task_id: str, token: str) -> dict:
+    def mentor_summary(
+        self,
+        project: str,
+        actor: str,
+        task_id: str | None,
+        token: str,
+    ) -> dict:
         with self.database.transaction() as repo:
             conn = repo.connection
             if user_for_session(conn, token).id != actor:
                 raise unauthenticated()
-            member, role = _acting_member(conn, project, actor)
+            member, role, epoch = governance_policy.identity(conn, project, actor)
+            if role != "mentor":
+                raise not_found("Область ментора")
+            if task_id is None:
+                if not governance_policy.team_mentor(conn, project, member, epoch, int(time())):
+                    raise not_found("Область ментора")
+                plan = plan_version(conn, project, state="approved")
+                tasks, _ = (
+                    _review_tasks(conn, project, plan, basis(conn, project)) if plan else ([], [])
+                )
+                return self._mentor_projection(tasks, "team", [])
             task = _require_working_task(conn, project, task_id)
-            if role != "mentor" or task["reviewer_membership_id"] != member:
+            if task["reviewer_membership_id"] != member:
                 raise not_found("Область ментора")
             current = task["current_result"]
             in_review = task["execution"]["work_status"] == "review" and current is not None
-            return {
-                "items": [
-                    {key: task[key] for key in ("title", "expected_result", "status", "version")}
-                    | {"task_id": task_id}
-                ],
-                "source_refs": [
-                    {
-                        "task_id": task_id,
-                        "version": task["version"],
-                        "criterion_ids": [criterion["id"] for criterion in task["criteria"]],
-                    }
-                ],
-                "allowed_actions": [
-                    action
-                    for action in ("record_review", "record_critical_review")
-                    if in_review and authorized_action(task, member, role, action)
-                ],
-            }
+            actions = [
+                action
+                for action in ("record_review", "record_critical_review")
+                if in_review and authorized_action(task, member, role, action)
+            ]
+            return self._mentor_projection([task], "task", actions)
+
+    @staticmethod
+    def _mentor_projection(tasks: list[dict], scope: str, actions: list[str]) -> dict:
+        return {
+            "scope": scope,
+            "items": [
+                {key: task[key] for key in ("title", "expected_result", "status", "version")}
+                | {"task_id": task["id"]}
+                for task in tasks
+            ],
+            "source_refs": [
+                {
+                    "task_id": task["id"],
+                    "version": task["version"],
+                    "criterion_ids": [criterion["id"] for criterion in task["criteria"]],
+                }
+                for task in tasks
+            ],
+            "allowed_actions": actions,
+        }
 
     def history(
         self, project: str, actor: str, task_id: str, limit: int, offset: int

@@ -1,0 +1,126 @@
+"""Approval authority derives from project governance, independently of access roles."""
+
+import json
+from dataclasses import dataclass
+from sqlite3 import Connection
+
+from backend.database.governance import installed
+from backend.database.membership import active_role
+from backend.services.errors import DomainError, not_found
+
+
+@dataclass(frozen=True)
+class Authority:
+    owner: str
+    leader: str
+    mode: str
+    version: int
+    coordinator: str | None
+    actions: frozenset[str]
+
+
+def participants(conn: Connection, project: str) -> dict[str, int]:
+    return dict(
+        conn.execute(
+            """SELECT m.id,coalesce(e.version,0) FROM project_memberships m
+               LEFT JOIN sync_membership_epochs e ON e.membership_id=m.id
+               WHERE m.project_id=? AND m.state='active' AND m.role IN ('member','teamlead')
+               ORDER BY m.id""",
+            (project,),
+        )
+    )
+
+
+def identity(conn: Connection, project: str, actor: str) -> tuple[str, str, int]:
+    role = active_role(conn, project, actor)
+    if role is None:
+        raise not_found("Проект")
+    member, epoch = conn.execute(
+        """SELECT m.id,coalesce(e.version,0) FROM project_memberships m
+           LEFT JOIN sync_membership_epochs e ON e.membership_id=m.id
+           WHERE m.project_id=? AND m.user_id=?""",
+        (project, actor),
+    ).fetchone()
+    return member, role, epoch
+
+
+def explicit(conn: Connection, project: str):
+    if not installed(conn):
+        return None
+    return conn.execute(
+        "SELECT owner_id,mode,version FROM project_governance WHERE project_id=?", (project,)
+    ).fetchone()
+
+
+def read(conn: Connection, project: str, now: int) -> Authority:
+    leader = conn.execute(
+        """SELECT id,user_id FROM project_memberships
+           WHERE project_id=? AND role='teamlead' AND state='active'""",
+        (project,),
+    ).fetchone()
+    if leader is None:
+        raise not_found("Проект")
+    stored = explicit(conn, project)
+    if stored is None:
+        team = conn.execute(
+            """SELECT 1 FROM project_memberships
+               WHERE project_id=? AND role='member' AND state='active' LIMIT 1""",
+            (project,),
+        ).fetchone()
+        return Authority(leader[1], leader[0], "teamlead" if team else "solo", 0, None, frozenset())
+    owner, mode, version = stored
+    if mode == "solo" and len(participants(conn, project)) > 1:
+        mode = "teamlead"
+    if mode == "delegated":
+        grant = conn.execute(
+            """SELECT d.recipient_id,d.actions FROM governance_delegations d
+               JOIN project_memberships m ON m.id=d.recipient_id
+               LEFT JOIN sync_membership_epochs e ON e.membership_id=m.id
+               WHERE d.project_id=? AND d.scope='coordinator' AND d.accepted_at IS NOT NULL
+                 AND d.revoked_at IS NULL AND d.expires_at>? AND m.state='active'
+                 AND m.role='mentor' AND d.membership_epoch=coalesce(e.version,0)
+               ORDER BY d.rowid DESC LIMIT 1""",
+            (project, now),
+        ).fetchone()
+        if grant is not None:
+            return Authority(
+                owner, leader[0], mode, version, grant[0], frozenset(json.loads(grant[1]))
+            )
+        mode = "collective"
+    return Authority(owner, leader[0], mode, version, None, frozenset())
+
+
+def requires_collective(authority: Authority, kind: str) -> bool:
+    if authority.mode == "collective":
+        return True
+    if authority.mode == "delegated":
+        return kind not in authority.actions
+    return kind in {"ownership", "appoint_reviewer"}
+
+
+def require_direct(conn: Connection, project: str, actor: str) -> None:
+    """Legacy approval routes keep their old shape and use the explicit authority when present."""
+    if explicit(conn, project) is None:
+        return
+    from time import time
+
+    state = read(conn, project, int(time()))
+    member, _, _ = identity(conn, project, actor)
+    allowed = (state.mode == "teamlead" and member == state.leader) or (
+        state.mode == "solo" and actor == state.owner
+    )
+    if not allowed:
+        raise DomainError("governance_required", "Используйте согласование проекта.", 403)
+
+
+def team_mentor(conn: Connection, project: str, member: str, epoch: int, now: int) -> bool:
+    return (
+        installed(conn)
+        and conn.execute(
+            """SELECT 1 FROM governance_delegations
+           WHERE project_id=? AND recipient_id=? AND membership_epoch=? AND scope='team_mentor'
+             AND accepted_at IS NOT NULL AND revoked_at IS NULL AND expires_at>?""",
+            (project, member, epoch, now),
+        ).fetchone()
+        is not None
+    )

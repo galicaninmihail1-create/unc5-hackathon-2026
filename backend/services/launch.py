@@ -1,6 +1,7 @@
 """Versioned human decisions for roles, concepts and the project passport."""
 
 import json
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from sqlite3 import Connection, Row
 from uuid import uuid4
@@ -18,7 +19,8 @@ from backend.api.launch_models import (
 from backend.api.lobby_models import EventDetails
 from backend.database.launch import SKILL_FIELDS, latest, participants, stage_basis, stages
 from backend.database.membership import active_role, record_event
-from backend.database.store import Database, encode
+from backend.database.store import Database, Repository, encode
+from backend.services import governance_policy
 from backend.services.auth import forbidden
 from backend.services.coverage import accept_gaps, assess_gaps
 from backend.services.errors import DomainError, not_found
@@ -523,13 +525,22 @@ class LaunchService:
         key: str,
         body: Decision | ConceptDecision,
         concept_id: str | None = None,
+        *,
+        governance_repo: Repository | None = None,
     ) -> dict:
         parameters = body.model_dump(mode="json")
         if not parameters.get("accepted_gap_ids"):
             parameters.pop("accepted_gap_ids", None)
         payload = encode({"kind": kind, "concept_id": concept_id} | parameters)
-        with self.database.transaction(write=True) as repo:
+        transaction = (
+            nullcontext(governance_repo)
+            if governance_repo
+            else self.database.transaction(write=True)
+        )
+        with transaction as repo:
             conn = repo.connection
+            if governance_repo is None:
+                governance_policy.require_direct(conn, project, actor)
             replay = _replay(conn, project, key, payload)
             if replay is not None:
                 return replay
@@ -584,10 +595,25 @@ class LaunchService:
             _remember(conn, project, key, payload, result)
             return result
 
-    def reconfirm(self, project: str, actor: str, key: str, body: Decision) -> dict:
+    def reconfirm(
+        self,
+        project: str,
+        actor: str,
+        key: str,
+        body: Decision,
+        *,
+        governance_repo: Repository | None = None,
+    ) -> dict:
         payload = encode({"action": "reconfirm"} | body.model_dump())
-        with self.database.transaction(write=True) as repo:
+        transaction = (
+            nullcontext(governance_repo)
+            if governance_repo
+            else self.database.transaction(write=True)
+        )
+        with transaction as repo:
             conn = repo.connection
+            if governance_repo is None:
+                governance_policy.require_direct(conn, project, actor)
             replay = _replay(conn, project, key, payload)
             if replay is not None:
                 return replay

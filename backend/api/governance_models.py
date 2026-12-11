@@ -1,0 +1,139 @@
+"""Versioned contracts for project approvals, votes and scoped grants."""
+
+from datetime import datetime
+from typing import Annotated, Literal
+from uuid import UUID
+
+from pydantic import Field, JsonValue
+
+from backend.api.lobby_models import Instant, LobbyModel, Version
+
+Mode = Literal["solo", "teamlead", "collective", "delegated"]
+Vote = Literal["yes", "no", "abstain"]
+Kind = Literal[
+    "mode",
+    "delegate",
+    "revoke_delegation",
+    "ownership",
+    "responsibility",
+    "external_transfer",
+    "requirements",
+    "concept",
+    "roles",
+    "roles_reconfirm",
+    "passport",
+    "architecture",
+    "plan",
+    "replan",
+    "appoint_reviewer",
+]
+CoordinatorAction = Literal[
+    "requirements",
+    "concept",
+    "roles",
+    "roles_reconfirm",
+    "passport",
+    "architecture",
+    "plan",
+    "replan",
+    "responsibility",
+    "moderate_discussion",
+    "invite_mentor",
+]
+Reason = Annotated[str, Field(min_length=1, max_length=1000)]
+
+
+class GovernanceModeChange(LobbyModel):
+    mode: Literal["solo", "teamlead", "collective"]
+    leader_id: UUID | None = None
+    reason: Reason
+
+
+class GovernanceGrant(LobbyModel):
+    recipient_id: UUID
+    scope: Literal["coordinator", "team_mentor"]
+    actions: Annotated[set[CoordinatorAction], Field(max_length=12)] = Field(default_factory=set)
+    expires_at: Instant
+    reason: Reason
+
+
+class GovernanceRecipient(LobbyModel):
+    recipient_id: UUID
+    reason: Reason
+
+
+class GovernanceRevoke(LobbyModel):
+    delegation_id: UUID
+    reason: Reason
+
+
+class GovernanceResponsibility(GovernanceRecipient):
+    task_id: UUID
+    expected_version: Version
+
+
+class GovernanceReplan(GovernanceResponsibility):
+    field: Literal["responsibility"] = "responsibility"
+
+
+class GovernanceReviewer(GovernanceRecipient):
+    dispute_id: UUID
+    expected_version: Version
+
+
+class GovernanceProposalWrite(LobbyModel):
+    expected_version: Version
+    decision_kind: Kind
+    payload: dict[str, JsonValue]
+    deadline_at: Instant | None = None
+    urgency_reason: Reason | None = None
+
+
+class GovernanceVoteWrite(LobbyModel):
+    expected_version: Version
+    vote: Vote
+
+
+class GovernanceVersionWrite(LobbyModel):
+    expected_version: Version
+
+
+class GovernanceState(LobbyModel):
+    mode: Mode
+    owner_id: UUID
+    coordinator_id: UUID | None
+    version: int
+    eligible_count: int
+    allowed_actions: list[str]
+
+
+class GovernanceProposalView(LobbyModel):
+    proposal_id: UUID
+    version: int
+    status: Literal["pending", "accepted", "rejected", "stale", "blocked"]
+    decision_kind: Kind
+    payload: dict[str, JsonValue]
+    eligible_count: int
+    quorum: int
+    required_yes: int
+    yes: int
+    no: int
+    abstain: int
+    vote: Vote | None
+    deadline_at: datetime
+    result_ref: str | None
+    error_code: str | None
+    allowed_actions: list[str]
+
+
+class GovernanceDelegationView(LobbyModel):
+    delegation_id: UUID
+    proposal_id: UUID
+    scope: Literal["coordinator", "team_mentor"]
+    recipient_id: UUID
+    actions: list[CoordinatorAction]
+    reason: str
+    status: Literal["offered", "active", "revoked", "expired", "stale"]
+    expires_at: datetime
+    version: int
+    allowed_actions: list[str]

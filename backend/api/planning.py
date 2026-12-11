@@ -156,7 +156,7 @@ class MentorSummarySource(LobbyModel):
 
 
 class ScopedMentorSummary(LobbyModel):
-    scope: Literal["task"] = "task"
+    scope: Literal["task", "team"]
     items: list[MentorSummaryItem]
     source_refs: list[MentorSummarySource]
     allowed_actions: list[str]
@@ -169,14 +169,14 @@ class ScopedMentorSummary(LobbyModel):
 )
 def mentor_summary(
     project_id: str,
-    task_id: UUID,
     service: Planning,
     user: CurrentUser,
     token: CookieToken,
     response: Response,
+    task_id: UUID | None = None,
 ) -> dict:
     response.headers["Cache-Control"] = "no-store"
-    return service.mentor_summary(project_id, user.id, str(task_id), token)
+    return service.mentor_summary(project_id, user.id, str(task_id) if task_id else None, token)
 
 
 @router.get(

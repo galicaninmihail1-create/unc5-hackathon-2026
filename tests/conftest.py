@@ -59,6 +59,14 @@ def drop_chat_schema(conn):
     if any(row[1] == "conversation" for row in conn.execute("PRAGMA table_info(ai_usage)")):
         conn.execute("ALTER TABLE ai_usage DROP COLUMN conversation")
     for name in (
+        "external_processing_requests",
+        "external_processing_consents",
+        "governance_commands",
+        "governance_delegations",
+        "governance_consents",
+        "governance_ballots",
+        "governance_proposals",
+        "project_governance",
         "problem_recurrences",
         "discussion_dispute_materials",
         "discussion_dispute_settlements",
