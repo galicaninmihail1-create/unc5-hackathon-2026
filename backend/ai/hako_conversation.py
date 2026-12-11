@@ -273,11 +273,12 @@ class GroupAction(StrEnum):
 
 @dataclass(frozen=True, slots=True)
 class GroupApproval:
-    """An explicit decision already authorized by the server, scoped to one transition."""
+    """Evidence from server-validated affirmative ballots for one version."""
 
     thread: Thread
     action: GroupAction
     version: int
+    consenting_members: frozenset[Member]
 
 
 @dataclass(frozen=True, slots=True)
@@ -301,13 +302,13 @@ class GroupDiscussion:
     def from_hako(
         cls, thread: Thread, members: frozenset[Member], approval: GroupApproval | None
     ) -> "GroupDiscussion":
-        if approval != GroupApproval(thread, GroupAction.CREATE, 0):
-            raise PermissionError("An explicit creation approval is required.")
+        if len(members) < 2 or approval != GroupApproval(thread, GroupAction.CREATE, 0, members):
+            raise PermissionError("Creation requires two distinct consenting participants.")
         return cls(thread, members)
 
     def archive(self, approval: GroupApproval | None) -> "GroupDiscussion":
         if self.state is GroupState.ARCHIVED:
             raise ValueError("The discussion is already archived.")
-        if approval != GroupApproval(self.thread, GroupAction.ARCHIVE, self.version):
+        if approval != GroupApproval(self.thread, GroupAction.ARCHIVE, self.version, self.members):
             raise PermissionError("An explicit decision for this version is required.")
         return replace(self, state=GroupState.ARCHIVED, version=self.version + 1)

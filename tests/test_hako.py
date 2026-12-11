@@ -503,7 +503,7 @@ def test_v7_migration_preserves_data_and_rolls_back(settings, monkeypatch):
     db.initialize()
     with db.transaction() as repo:
         conn = repo.connection
-        assert conn.execute("PRAGMA user_version").fetchone() == (18,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (19,)
         assert conn.execute("SELECT count(*) FROM ai_jobs").fetchone() == (0,)
         assert conn.execute("SELECT data FROM projects").fetchone() == ('{"name":"old"}',)
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []

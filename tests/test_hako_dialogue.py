@@ -416,12 +416,12 @@ def test_upgrade_v15_preserves_chat_critical_review_and_queue_after_rollback(set
         assert replay["id"] == pending["id"] and replay["state"] == "succeeded"
     with db.transaction() as repo:
         conn = repo.connection
-        assert conn.execute("PRAGMA user_version").fetchone() == (18,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (19,)
         assert conn.execute("PRAGMA quick_check").fetchone() == ("ok",)
         assert not conn.execute("PRAGMA foreign_key_check").fetchall()
         assert conn.execute(
             "SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%'"
-        ).fetchone() == (62,)
+        ).fetchone() == (76,)
 
 
 def test_shared_budget_enforced_without_project_availability_signal(settings):
@@ -642,6 +642,23 @@ def test_v18_legacy_team_reply_retained_but_not_served_or_reused(settings, monke
         with jobs.database.transaction(write=True) as repo:
             conn = repo.connection
             original = conn.execute("SELECT id,original FROM case_versions").fetchall()
+            for table in (
+                "discussion_result_audience",
+                "discussion_result_sources",
+                "discussion_results",
+                "discussion_excerpt_recipients",
+                "discussion_excerpt_grants",
+                "discussion_messages",
+                "discussion_moderation",
+                "discussion_commands",
+                "discussion_ballots",
+                "discussion_proposals",
+                "discussion_periods",
+                "discussions",
+            ):
+                conn.execute(f"DROP TABLE {table}")
+            conn.execute("DROP TABLE chat_mini_actions")
+            conn.execute("DROP TABLE chat_mini_questions")
             conn.execute("DROP TABLE chat_team_answer_basis")
             conn.execute("PRAGMA user_version=17")
 

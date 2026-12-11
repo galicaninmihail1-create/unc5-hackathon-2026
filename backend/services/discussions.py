@@ -1,0 +1,738 @@
+"""Internal discussion commands. Callers use the existing SQLite write transaction."""
+
+import hashlib
+from datetime import UTC, datetime
+from sqlite3 import Connection, Row
+from uuid import uuid4
+
+from backend.database.store import encode
+from backend.services import sync_feed, sync_publish
+from backend.services.errors import DomainError, not_found
+
+DEFAULT_TTL_SECONDS = 24 * 60 * 60
+DECISIONS = {"accept", "refuse", "defer", "withdraw"}
+
+
+def _actor(conn: Connection, project: str, actor: str) -> tuple[str, str, int]:
+    conn.row_factory = Row
+    membership = sync_feed.scope_for(conn, project, actor)
+    if membership[1] not in {"member", "teamlead"}:
+        raise not_found("Обсуждение")
+    return membership
+
+
+def _team(conn: Connection, project: str) -> dict[str, int]:
+    return dict(
+        conn.execute(
+            """SELECT m.id,coalesce(e.version,0) FROM project_memberships m
+               LEFT JOIN sync_membership_epochs e ON e.membership_id=m.id
+               WHERE m.project_id=? AND m.state='active' AND m.role IN ('member','teamlead')""",
+            (project,),
+        )
+    )
+
+
+def _issue(conn: Connection, project: str, issue: str) -> None:
+    if (
+        conn.execute(
+            """SELECT 1 FROM task_blockers b JOIN plan_versions p
+           ON p.id=b.plan_id AND p.project_id=b.project_id
+           WHERE b.id=? AND b.project_id=? AND b.resolved_at IS NULL AND p.state='approved'""",
+            (issue, project),
+        ).fetchone()
+        is None
+    ):
+        raise not_found("Рабочая проблема")
+
+
+def _event(conn: Connection, project: str, recipients, now: int) -> None:
+    at = datetime.fromtimestamp(now, UTC).isoformat()
+    for member in sorted(set(recipients)):
+        sync_publish.publish(
+            conn,
+            project,
+            sync_publish.personal(member),
+            "chat_changed",
+            None,
+            None,
+            None,
+            str(uuid4()),
+            at,
+        )
+
+
+def _periods(conn: Connection, project: str, group: str) -> dict[str, Row]:
+    team = _team(conn, project)
+    return {
+        row["member_id"]: row
+        for row in conn.execute(
+            """SELECT * FROM discussion_periods
+               WHERE project_id=? AND discussion_id=? AND ended_reason IS NULL""",
+            (project, group),
+        )
+        if team.get(row["member_id"]) == row["membership_epoch"]
+    }
+
+
+def _access(conn: Connection, project: str, group: str, member: str) -> tuple[Row, Row]:
+    period = _periods(conn, project, group).get(member)
+    if period is None:
+        raise not_found("Обсуждение")
+    row = conn.execute("SELECT * FROM discussions WHERE id=? AND project_id=?", (group, project))
+    return row.fetchone(), period
+
+
+def _command(conn: Connection, project: str, member: str, op: str, key: str, fields) -> tuple:
+    digest = hashlib.sha256(encode(fields).encode()).hexdigest()
+    prior = conn.execute(
+        """SELECT digest,resource_id FROM discussion_commands
+           WHERE project_id=? AND member_id=? AND operation=? AND key=?""",
+        (project, member, op, key),
+    ).fetchone()
+    if prior and prior[0] != digest:
+        raise DomainError("idempotency_conflict", "Ключ связан с другим запросом.")
+    return digest, prior[1] if prior else None
+
+
+def _remember(
+    conn: Connection, project: str, member: str, op: str, key: str, digest: str, id_: str
+):
+    conn.execute(
+        "INSERT INTO discussion_commands VALUES (?,?,?,?,?,?)",
+        (project, member, op, key, digest, id_),
+    )
+
+
+def _proposal(conn: Connection, project: str, proposal_id: str, member: str, epoch: int, now: int):
+    row = conn.execute(
+        """SELECT p.*,b.decision,b.version AS decision_version FROM discussion_proposals p
+           JOIN discussion_ballots b ON b.proposal_id=p.id
+           WHERE p.project_id=? AND p.id=? AND b.member_id=? AND b.membership_epoch=?
+             AND b.invalidated=0""",
+        (project, proposal_id, member, epoch),
+    ).fetchone()
+    if row is None:
+        raise not_found("Предложение")
+    result = {
+        k: row[k]
+        for k in ("id", "kind", "state", "version", "expires_at", "decision", "decision_version")
+    }
+    if result["state"] == "pending" and row["expires_at"] <= now:
+        result["state"] = "expired"
+    group = row["discussion_id"]
+    result["discussion_id"] = group if group and member in _periods(conn, project, group) else None
+    return row, result
+
+
+def propose(
+    conn: Connection,
+    project: str,
+    actor: str,
+    issue: str,
+    invitees: set[str],
+    key: str,
+    *,
+    now: int,
+    ttl: int = DEFAULT_TTL_SECONDS,
+    join_self: bool = False,
+    reopen: bool = False,
+) -> str:
+    """Create a human proposal against a current blocker. Result is a neutral receipt."""
+    member, _, epoch = _actor(conn, project, actor)
+    _issue(conn, project, issue)
+    if ttl <= 0:
+        raise DomainError("invalid_ttl", "Некорректный срок предложения.", 422)
+    team = _team(conn, project)
+    if not invitees <= team.keys() or not (invitees - {member}):
+        raise DomainError("invalid_recipients", "Выберите участников команды.", 422)
+    digest, earlier = _command(
+        conn,
+        project,
+        member,
+        "propose",
+        key,
+        [issue, sorted(invitees), join_self, ttl, epoch, reopen],
+    )
+    if earlier:
+        return earlier
+    conn.execute(
+        """UPDATE discussion_proposals SET state='expired' WHERE project_id=? AND scope_key=?
+           AND state='pending' AND expires_at<=?""",
+        (project, issue, now),
+    )
+    receipt = str(uuid4())
+    _remember(conn, project, member, "propose", key, digest, receipt)
+    existing = conn.execute(
+        "SELECT * FROM discussions WHERE project_id=? AND issue_id=?", (project, issue)
+    ).fetchone()
+    kind = "reopen" if reopen else "create"
+    joinable_archive = existing is not None and existing["state"] == "archived"
+    if (reopen and not joinable_archive) or (not reopen and existing is not None):
+        return receipt
+    if existing is not None and _held(conn, existing["id"]):
+        return receipt
+    if conn.execute(
+        """SELECT 1 FROM discussion_proposals
+           WHERE project_id=? AND kind=? AND scope_key=? AND state='pending'""",
+        (project, kind, issue),
+    ).fetchone():
+        return receipt
+    conn.execute(
+        """INSERT INTO discussion_proposals
+           (id,project_id,issue_id,discussion_id,kind,state,author_id,author_epoch,
+            scope_key,roster_version,expires_at)
+           VALUES (?,?,?,?,?,'pending',?,?,?,?,?)""",
+        (
+            receipt,
+            project,
+            issue,
+            existing["id"] if existing else None,
+            kind,
+            member,
+            epoch,
+            issue,
+            existing["roster_version"] if existing else None,
+            now + ttl,
+        ),
+    )
+    recipients = set(invitees) | {member}
+    recipients.update(
+        row[0]
+        for row in conn.execute(
+            "SELECT id FROM project_memberships "
+            "WHERE project_id=? AND state='active' AND role='teamlead'",
+            (project,),
+        )
+    )
+    conn.executemany(
+        "INSERT INTO discussion_ballots "
+        "(proposal_id,project_id,member_id,membership_epoch,decision,version) VALUES (?,?,?,?,?,?)",
+        [
+            (
+                receipt,
+                project,
+                target,
+                team[target],
+                "accept" if target == member and join_self else None,
+                int(target == member and join_self),
+            )
+            for target in recipients
+        ],
+    )
+    _event(conn, project, recipients, now)
+    return receipt
+
+
+def invitation(conn: Connection, project: str, actor: str, proposal_id: str, now: int) -> dict:
+    member, _, epoch = _actor(conn, project, actor)
+    return _proposal(conn, project, proposal_id, member, epoch, now)[1]
+
+
+def _admit(conn: Connection, group: str, project: str, members: dict[str, int], floor: int):
+    conn.executemany(
+        """INSERT INTO discussion_periods
+           (id,discussion_id,project_id,member_id,membership_epoch,floor) VALUES (?,?,?,?,?,?)""",
+        [(str(uuid4()), group, project, member, epoch, floor) for member, epoch in members.items()],
+    )
+
+
+def decide(
+    conn: Connection,
+    project: str,
+    actor: str,
+    proposal_id: str,
+    key: str,
+    *,
+    decision: str,
+    expected_version: int,
+    expected_decision_version: int,
+    now: int,
+) -> dict:
+    member, _, epoch = _actor(conn, project, actor)
+    proposal, view = _proposal(conn, project, proposal_id, member, epoch, now)
+    digest, earlier = _command(
+        conn,
+        project,
+        member,
+        "decide",
+        key,
+        [proposal_id, decision, expected_version, expected_decision_version, epoch],
+    )
+    if earlier:
+        return view
+    if decision not in DECISIONS:
+        raise DomainError("invalid_decision", "Недопустимое решение.", 422)
+    if view["version"] != expected_version or view["decision_version"] != expected_decision_version:
+        raise DomainError("version_conflict", "Предложение или решение изменилось.")
+    late_accept = proposal["kind"] in {"create", "reopen"} and view["state"] == "accepted"
+    if view["state"] != "pending" and not late_accept:
+        raise DomainError("proposal_not_open", "Предложение больше не принимает решения.")
+    if proposal["expires_at"] <= now:
+        raise DomainError("proposal_not_open", "Предложение больше не принимает решения.")
+    if proposal["kind"] in {"create", "reopen"} and not late_accept:
+        _issue(conn, project, proposal["issue_id"])
+    if late_accept and view["decision"] == "accept":
+        raise DomainError("proposal_not_open", "Используйте выход из обсуждения.")
+    conn.execute(
+        """UPDATE discussion_ballots SET decision=?,version=version+1
+           WHERE proposal_id=? AND member_id=? AND version=?""",
+        (decision, proposal_id, member, expected_decision_version),
+    )
+    team = _team(conn, project)
+    accepted = {
+        row[0]: row[1]
+        for row in conn.execute(
+            "SELECT member_id,membership_epoch FROM discussion_ballots "
+            "WHERE proposal_id=? AND decision='accept' AND invalidated=0",
+            (proposal_id,),
+        )
+        if team.get(row[0]) == row[1]
+    }
+    group = proposal["discussion_id"]
+    if proposal["kind"] == "create" and len(accepted) >= 2:
+        group = str(uuid4())
+        conn.execute(
+            "INSERT INTO discussions (id,project_id,issue_id,state) VALUES (?,?,?,'active')",
+            (group, project, proposal["issue_id"]),
+        )
+        _admit(conn, group, project, accepted, 0)
+        conn.execute(
+            "UPDATE discussion_proposals SET state='accepted',discussion_id=? "
+            "WHERE id=? AND state='pending'",
+            (group, proposal_id),
+        )
+        _event(conn, project, accepted, now)
+    elif group is not None:
+        discussion = conn.execute("SELECT * FROM discussions WHERE id=?", (group,)).fetchone()
+        periods = _periods(conn, project, group)
+        roster = {m for m, period in periods.items() if period["ceiling"] is None}
+        version_matches = discussion["roster_version"] == proposal["roster_version"]
+        if proposal["kind"] == "close":
+            if not version_matches or member not in roster or _held(conn, group):
+                raise DomainError("version_conflict", "Состав обсуждения изменился.")
+            if roster and set(accepted) == roster:
+                _archive(conn, group)
+                _advance_roster(conn, group, except_proposal=proposal_id)
+                conn.execute(
+                    "UPDATE discussion_proposals SET state='accepted' WHERE id=?", (proposal_id,)
+                )
+                _event(conn, project, roster, now)
+        elif proposal["kind"] == "reopen" and not late_accept:
+            if not version_matches or discussion["state"] != "archived" or _held(conn, group):
+                raise DomainError("version_conflict", "Обсуждение изменилось.")
+            if len(accepted) >= 2:
+                for target in accepted.keys() & periods.keys():
+                    conn.execute(
+                        "UPDATE discussion_periods SET ceiling=NULL WHERE id=?",
+                        (periods[target]["id"],),
+                    )
+                _admit(
+                    conn,
+                    group,
+                    project,
+                    {target: accepted[target] for target in accepted.keys() - periods.keys()},
+                    discussion["last_sequence"],
+                )
+                conn.execute("UPDATE discussions SET state='active' WHERE id=?", (group,))
+                _advance_roster(conn, group, except_proposal=proposal_id)
+                conn.execute(
+                    "UPDATE discussion_proposals SET state='accepted' WHERE id=?", (proposal_id,)
+                )
+                _event(conn, project, accepted, now)
+        elif decision == "accept" and member not in roster:
+            if discussion["state"] != "active":
+                raise DomainError("discussion_read_only", "Обсуждение доступно только для чтения.")
+            if proposal["kind"] == "join" and not version_matches:
+                raise DomainError("version_conflict", "Состав обсуждения изменился.")
+            if member in periods:
+                conn.execute(
+                    "UPDATE discussion_periods SET ended_reason='left' WHERE id=?",
+                    (periods[member]["id"],),
+                )
+            _admit(conn, group, project, {member: epoch}, discussion["last_sequence"])
+            _advance_roster(conn, group, except_proposal=proposal_id)
+            if proposal["kind"] == "join":
+                conn.execute(
+                    "UPDATE discussion_proposals SET state='accepted' WHERE id=?", (proposal_id,)
+                )
+            _event(conn, project, roster | {member}, now)
+    _remember(conn, project, member, "decide", key, digest, proposal_id)
+    return _proposal(conn, project, proposal_id, member, epoch, now)[1]
+
+
+def history(
+    conn: Connection,
+    project: str,
+    actor: str,
+    group: str,
+    *,
+    before: int | None = None,
+    limit: int = 30,
+) -> list[dict]:
+    member, _, _ = _actor(conn, project, actor)
+    discussion, period = _access(conn, project, group, member)
+    ceiling = period["ceiling"] if period["ceiling"] is not None else discussion["last_sequence"]
+    return [
+        dict(row)
+        for row in conn.execute(
+            """SELECT m.id,m.body,m.author_id,m.created_at,
+                      CASE WHEN p.sequence>? THEN p.id END AS reply_to
+               FROM discussion_messages m LEFT JOIN discussion_messages p
+               ON p.discussion_id=m.discussion_id AND p.id=m.reply_to
+               WHERE m.discussion_id=? AND m.sequence>? AND m.sequence<=? AND m.sequence<?
+               ORDER BY m.sequence DESC LIMIT ?""",
+            (
+                period["floor"],
+                group,
+                period["floor"],
+                ceiling,
+                before or ceiling + 1,
+                min(max(limit, 1), 50),
+            ),
+        )
+    ]
+
+
+def _text(body: str, maximum: int) -> str:
+    result = body.strip()
+    try:
+        result.encode("utf-8")
+    except UnicodeError:
+        result = ""
+    if not result or "\x00" in result or len(result) > maximum:
+        raise DomainError("invalid_text", "Некорректный текст.", 422)
+    return result
+
+
+def append(
+    conn: Connection,
+    project: str,
+    actor: str,
+    group: str,
+    key: str,
+    body: str,
+    *,
+    expected_period: str,
+    now: int,
+    reply_to: str | None = None,
+) -> str:
+    member, _, _ = _actor(conn, project, actor)
+    discussion, period = _access(conn, project, group, member)
+    text = _text(body, 4000)
+    if expected_period != period["id"]:
+        raise DomainError("version_conflict", "Допуск изменился.")
+    digest, earlier = _command(
+        conn, project, member, "append", key, [group, period["id"], text, reply_to]
+    )
+    if earlier:
+        return earlier
+    if discussion["state"] != "active" or period["ceiling"] is not None:
+        raise DomainError("discussion_read_only", "Обсуждение доступно только для чтения.")
+    if (
+        reply_to
+        and conn.execute(
+            """SELECT 1 FROM discussion_messages WHERE discussion_id=? AND id=? AND sequence>?""",
+            (group, reply_to, period["floor"]),
+        ).fetchone()
+        is None
+    ):
+        raise not_found("Сообщение")
+    sequence = conn.execute(
+        "UPDATE discussions SET last_sequence=last_sequence+1 WHERE id=? RETURNING last_sequence",
+        (group,),
+    ).fetchone()[0]
+    message = str(uuid4())
+    conn.execute(
+        "INSERT INTO discussion_messages VALUES (?,?,?,?,?,?,?,?)",
+        (message, group, project, sequence, member, text, reply_to, now),
+    )
+    _remember(conn, project, member, "append", key, digest, message)
+    _event(
+        conn,
+        project,
+        (m for m, p in _periods(conn, project, group).items() if p["ceiling"] is None),
+        now,
+    )
+    return message
+
+
+def _held(conn: Connection, group: str) -> bool:
+    # Each record is unresolved until an authorized independent procedure is established.
+    return (
+        conn.execute(
+            "SELECT 1 FROM discussion_moderation WHERE discussion_id=?", (group,)
+        ).fetchone()
+        is not None
+    )
+
+
+def _advance_roster(conn: Connection, group: str, *, except_proposal: str = "") -> None:
+    conn.execute("UPDATE discussions SET roster_version=roster_version+1 WHERE id=?", (group,))
+    conn.execute(
+        """UPDATE discussion_proposals SET state='stale'
+           WHERE discussion_id=? AND state='pending' AND id<>?""",
+        (group, except_proposal),
+    )
+
+
+def _archive(conn: Connection, group: str) -> None:
+    conn.execute("UPDATE discussions SET state='archived' WHERE id=?", (group,))
+    conn.execute(
+        """UPDATE discussion_periods SET ceiling=(SELECT last_sequence FROM discussions WHERE id=?)
+           WHERE discussion_id=? AND ended_reason IS NULL AND ceiling IS NULL""",
+        (group, group),
+    )
+
+
+def propose_change(
+    conn: Connection,
+    project: str,
+    actor: str,
+    group: str,
+    key: str,
+    *,
+    kind: str,
+    now: int,
+    expected_roster_version: int,
+    target: str | None = None,
+    ttl: int = DEFAULT_TTL_SECONDS,
+) -> str:
+    """Open a join invitation or a unanimous close round."""
+    member, _, epoch = _actor(conn, project, actor)
+    discussion, period = _access(conn, project, group, member)
+    if kind not in {"join", "close"} or (kind == "join") != (target is not None) or ttl <= 0:
+        raise DomainError("invalid_proposal", "Некорректное предложение.", 422)
+    digest, earlier = _command(
+        conn,
+        project,
+        member,
+        "propose_change",
+        key,
+        [group, kind, target, expected_roster_version, ttl, epoch],
+    )
+    if earlier:
+        return earlier
+    if discussion["state"] != "active" or period["ceiling"] is not None:
+        raise DomainError("discussion_read_only", "Обсуждение доступно только для чтения.")
+    if discussion["roster_version"] != expected_roster_version:
+        raise DomainError("version_conflict", "Состав обсуждения изменился.")
+    roster = {
+        m: p["membership_epoch"]
+        for m, p in _periods(conn, project, group).items()
+        if p["ceiling"] is None
+    }
+    if kind == "close":
+        if _held(conn, group):
+            raise DomainError("moderation_pending", "Закрытие ожидает разбора модерации.")
+        recipients = roster
+    else:
+        team = _team(conn, project)
+        if target not in team or target in roster:
+            raise not_found("Участник")
+        previous = conn.execute(
+            """SELECT b.decision FROM discussion_ballots b
+               JOIN discussion_proposals q ON q.id=b.proposal_id
+               WHERE q.discussion_id=? AND q.kind='join' AND q.roster_version=?
+                 AND b.member_id=? AND b.membership_epoch=? AND b.invalidated=0
+               ORDER BY q.rowid DESC LIMIT 1""",
+            (group, expected_roster_version, target, team[target]),
+        ).fetchone()
+        if previous is not None and previous[0] in {"refuse", "defer"}:
+            raise DomainError("invitation_not_repeated", "Повторное приглашение недоступно.")
+        recipients = {target: team[target]}
+    scope_key = group if target is None else f"{group}:{target}"
+    conn.execute(
+        """UPDATE discussion_proposals SET state='expired' WHERE project_id=? AND kind=?
+           AND scope_key=? AND state='pending' AND expires_at<=?""",
+        (project, kind, scope_key, now),
+    )
+    prior = conn.execute(
+        """SELECT id FROM discussion_proposals
+           WHERE project_id=? AND kind=? AND scope_key=? AND state='pending'""",
+        (project, kind, scope_key),
+    ).fetchone()
+    proposal = prior[0] if prior else str(uuid4())
+    _remember(conn, project, member, "propose_change", key, digest, proposal)
+    if prior:
+        return proposal
+    conn.execute(
+        """INSERT INTO discussion_proposals
+           (id,project_id,issue_id,discussion_id,kind,state,author_id,author_epoch,
+            scope_key,roster_version,expires_at)
+           VALUES (?,?,?,?,?,'pending',?,?,?,?,?)""",
+        (
+            proposal,
+            project,
+            discussion["issue_id"],
+            group,
+            kind,
+            member,
+            epoch,
+            scope_key,
+            expected_roster_version,
+            now + ttl,
+        ),
+    )
+    conn.executemany(
+        "INSERT INTO discussion_ballots (proposal_id,project_id,member_id,membership_epoch) "
+        "VALUES (?,?,?,?)",
+        [
+            (proposal, project, target_id, target_epoch)
+            for target_id, target_epoch in recipients.items()
+        ],
+    )
+    _event(conn, project, recipients, now)
+    return proposal
+
+
+def _end_period(
+    conn: Connection,
+    project: str,
+    period: Row,
+    author: str,
+    reason: str | None,
+    now: int,
+) -> None:
+    group = period["discussion_id"]
+    target = period["member_id"]
+    conn.execute(
+        "UPDATE discussion_periods SET ended_reason=? WHERE id=?",
+        ("removed" if reason is not None else "left", period["id"]),
+    )
+    if reason is not None:
+        conn.execute(
+            "INSERT INTO discussion_moderation VALUES (?,?,?,?,?,?,?)",
+            (str(uuid4()), group, project, target, author, reason, now),
+        )
+    conn.execute(
+        """UPDATE discussion_ballots SET invalidated=1 WHERE member_id=? AND proposal_id IN
+           (SELECT id FROM discussion_proposals WHERE discussion_id=?)""",
+        (target, group),
+    )
+    _advance_roster(conn, group)
+    periods = _periods(conn, project, group)
+    state = conn.execute("SELECT state FROM discussions WHERE id=?", (group,)).fetchone()[0]
+    if state == "active" and not any(period["ceiling"] is None for period in periods.values()):
+        if _held(conn, group):
+            conn.execute("UPDATE discussions SET state='restricted' WHERE id=?", (group,))
+        else:
+            _archive(conn, group)
+    _event(conn, project, periods, now)
+
+
+def leave_or_remove(
+    conn: Connection,
+    project: str,
+    actor: str,
+    group: str,
+    key: str,
+    *,
+    target: str | None = None,
+    reason: str | None = None,
+    expected_period: str,
+    now: int,
+) -> None:
+    member, role, epoch = _actor(conn, project, actor)
+    target_id = target if target is not None else member
+    if target is not None and (role != "teamlead" or member == target):
+        raise not_found("Обсуждение")
+    if (target is None) != (reason is None):
+        raise DomainError("moderation_reason_required", "Укажите причину исключения.", 422)
+    digest, earlier = _command(
+        conn, project, member, "departure", key, [group, target_id, expected_period, reason, epoch]
+    )
+    if earlier:
+        return
+    _access(conn, project, group, member)
+    _, period = _access(conn, project, group, target_id)
+    if expected_period != period["id"]:
+        raise DomainError("version_conflict", "Допуск изменился.")
+    _end_period(
+        conn, project, period, member, _text(reason, 1000) if reason is not None else None, now
+    )
+    _remember(conn, project, member, "departure", key, digest, group)
+
+
+def end_project_membership(
+    conn: Connection,
+    project: str,
+    target: str,
+    author: str,
+    *,
+    forced: bool,
+    now: int,
+) -> None:
+    conn.row_factory = Row
+    for period in conn.execute(
+        """SELECT * FROM discussion_periods
+           WHERE project_id=? AND member_id=? AND ended_reason IS NULL""",
+        (project, target),
+    ).fetchall():
+        _end_period(
+            conn,
+            project,
+            period,
+            author,
+            "Прекращение членства в проекте." if forced else None,
+            now,
+        )
+
+
+def refresh_project_roles(conn: Connection, project: str, members: tuple[str, str]) -> None:
+    """Preserve continuous access on transfer between the two writable team roles."""
+    team = _team(conn, project)
+    groups = set()
+    for member in members:
+        groups.update(
+            row[0]
+            for row in conn.execute(
+                """UPDATE discussion_periods SET membership_epoch=?
+                   WHERE project_id=? AND member_id=? AND ended_reason IS NULL
+                   RETURNING discussion_id""",
+                (team[member], project, member),
+            )
+        )
+    for group in groups:
+        _advance_roster(conn, group)
+
+
+def cancel_proposal(
+    conn: Connection,
+    project: str,
+    actor: str,
+    proposal_id: str,
+    key: str,
+    *,
+    expected_version: int,
+    now: int,
+) -> None:
+    member, _, epoch = _actor(conn, project, actor)
+    row = conn.execute(
+        """SELECT * FROM discussion_proposals
+           WHERE id=? AND project_id=? AND author_id=? AND author_epoch=?""",
+        (proposal_id, project, member, epoch),
+    ).fetchone()
+    if row is None:
+        raise not_found("Предложение")
+    digest, earlier = _command(
+        conn, project, member, "cancel_proposal", key, [proposal_id, epoch, expected_version]
+    )
+    if earlier:
+        return
+    if row["state"] != "pending" or row["version"] != expected_version or row["expires_at"] <= now:
+        raise DomainError("proposal_not_open", "Предложение больше не принимает решения.")
+    current = _team(conn, project)
+    recipients = [
+        target
+        for target, version in conn.execute(
+            "SELECT member_id,membership_epoch FROM discussion_ballots WHERE proposal_id=?",
+            (proposal_id,),
+        )
+        if current.get(target) == version
+    ]
+    conn.execute(
+        "UPDATE discussion_proposals SET state='canceled',version=version+1 WHERE id=?",
+        (proposal_id,),
+    )
+    _remember(conn, project, member, "cancel_proposal", key, digest, proposal_id)
+    _event(conn, project, recipients, now)

@@ -1,0 +1,226 @@
+"""Deterministic mini-dialogues in the pre-existing personal chat."""
+
+import hashlib
+from datetime import UTC, datetime
+from sqlite3 import Connection, Row
+from uuid import UUID, uuid4
+
+from backend.ai.hako_conversation import ThreadKind
+from backend.database.store import encode
+from backend.services import conversations, sync_publish
+from backend.services.errors import DomainError, not_found
+
+SCENARIOS = {"task_follow_up": "Что сейчас мешает продвижению по этой задаче?"}
+OPEN = ("pending", "snoozed")
+
+
+def _notify(conn: Connection, scope: conversations.ChatAccess, now: datetime) -> None:
+    sync_publish.publish(
+        conn,
+        str(scope.member.project_id),
+        sync_publish.personal(str(scope.member.membership_id)),
+        "chat_changed",
+        None,
+        None,
+        None,
+        str(uuid4()),
+        now.isoformat(),
+    )
+
+
+def _question(conn: Connection, scope: conversations.ChatAccess, question_id: str) -> Row | None:
+    conn.row_factory = Row
+    return conn.execute(
+        """SELECT q.* FROM chat_mini_questions q
+           JOIN chat_messages m ON m.thread_id=q.thread_id AND m.id=q.question_id
+           WHERE q.thread_id=? AND q.member_id=? AND q.membership_epoch=? AND m.sequence>?
+             AND q.question_id=?""",
+        (scope.thread_id, str(scope.member.membership_id), scope.epoch, scope.floor, question_id),
+    ).fetchone()
+
+
+def _has_current_source(conn: Connection, scope: conversations.ChatAccess, question: Row) -> bool:
+    try:
+        source = conversations._task(conn, scope, UUID(question["task_id"]))
+    except DomainError:
+        return False
+    return source.version == question["source_version"]
+
+
+def _view(conn: Connection, scope: conversations.ChatAccess, row: Row) -> dict:
+    item = {
+        key: row[key]
+        for key in (
+            "question_id",
+            "thread_id",
+            "task_id",
+            "state",
+            "version",
+            "read_at",
+            "snooze_until",
+            "answer_id",
+        )
+    }
+    if item["state"] in OPEN and not _has_current_source(conn, scope, row):
+        item["state"] = "stale"
+    return item
+
+
+def open_for_task(
+    conn: Connection,
+    project: str,
+    actor: str,
+    task_id: UUID,
+    expected_source_version: int,
+    *,
+    scenario: str = "task_follow_up",
+    now: datetime,
+) -> dict:
+    """Open or reuse a trusted self-only initiative, within the caller's write transaction."""
+    body = SCENARIOS.get(scenario)
+    if body is None:
+        raise DomainError("unknown_scenario", "Неизвестный сценарий вопроса.", 422)
+    conn.row_factory = Row
+    _, scope = conversations._spaces(conn, project, actor)
+    source = conversations._task(conn, scope, task_id)
+    if source.version != expected_source_version:
+        raise DomainError("version_conflict", "Контекст задачи изменился.")
+    member = str(scope.member.membership_id)
+    dedup = (member, scope.epoch, str(task_id), source.version, scenario)
+    prior = conn.execute(
+        """SELECT * FROM chat_mini_questions WHERE
+           (member_id,membership_epoch,task_id,source_version,scenario)=(?,?,?,?,?)""",
+        dedup,
+    ).fetchone()
+    if prior is not None:
+        return _view(conn, scope, prior)
+    conn.execute(
+        """INSERT INTO chat_threads (id,project_id,kind,owner_id) VALUES (?,?,'private',?)
+           ON CONFLICT(id) DO NOTHING""",
+        (scope.thread_id, project, member),
+    )
+    sequence = conn.execute(
+        "UPDATE chat_threads SET last_sequence=last_sequence+1 WHERE id=? RETURNING last_sequence",
+        (scope.thread_id,),
+    ).fetchone()[0]
+    question = str(uuid4())
+    conn.execute(
+        """INSERT INTO chat_messages
+           (id,project_id,thread_id,sequence,author_kind,created_at,body,task_id,history_key)
+           VALUES (?,?,?,?,'hako',?,?,?,?)""",
+        (
+            question,
+            project,
+            scope.thread_id,
+            sequence,
+            now.isoformat(),
+            body,
+            str(task_id),
+            uuid4().hex,
+        ),
+    )
+    row = conn.execute(
+        """INSERT INTO chat_mini_questions
+           (question_id,project_id,thread_id,member_id,membership_epoch,task_id,source_version,
+            scenario,state)
+           VALUES (?,?,?,?,?,?,?,?,'pending') RETURNING *""",
+        (question, project, scope.thread_id, *dedup),
+    ).fetchone()
+    _notify(conn, scope, now)
+    return _view(conn, scope, row)
+
+
+def get(conn: Connection, project: str, actor: str, question_id: str) -> dict:
+    _, scope = conversations._spaces(conn, project, actor)
+    question = _question(conn, scope, question_id)
+    if question is None:
+        raise not_found("Вопрос")
+    return _view(conn, scope, question)
+
+
+def act(
+    conn: Connection,
+    project: str,
+    actor: str,
+    question_id: str,
+    key: str,
+    *,
+    action: str,
+    expected_version: int,
+    now: datetime,
+    until: datetime | None = None,
+) -> dict:
+    _, scope = conversations._spaces(conn, project, actor)
+    question = _question(conn, scope, question_id)
+    if question is None:
+        raise not_found("Вопрос")
+    if (action == "snooze") != (until is not None) or (
+        until is not None and until.utcoffset() is None
+    ):
+        raise DomainError("invalid_snooze", "Выберите будущее время.", 422)
+    until_value = until.astimezone(UTC).isoformat() if until else None
+    digest = hashlib.sha256(encode([action, expected_version, until_value]).encode()).hexdigest()
+    prior = conn.execute(
+        "SELECT digest FROM chat_mini_actions WHERE question_id=? AND key=?", (question_id, key)
+    ).fetchone()
+    if prior:
+        if prior[0] != digest:
+            raise DomainError("idempotency_conflict", "Ключ связан с другим запросом.")
+        return _view(conn, scope, question)
+
+    if until is not None and until <= now:
+        raise DomainError("invalid_snooze", "Выберите будущее время.", 422)
+
+    current = question["state"]
+    if action == "read":
+        # Reading the prompt is independent of the version of a decision.
+        if question["read_at"] is None:
+            conn.execute(
+                "UPDATE chat_mini_questions SET read_at=? WHERE question_id=?",
+                (now.isoformat(), question_id),
+            )
+            _notify(conn, scope, now)
+    else:
+        allowed = {
+            "snooze": "snoozed",
+            "resume": "pending",
+            "refuse": "refused",
+            "cancel": "canceled",
+        }
+        if action not in allowed:
+            raise DomainError("invalid_action", "Недопустимое действие.", 422)
+        if question["version"] != expected_version or not _has_current_source(
+            conn, scope, question
+        ):
+            raise DomainError("version_conflict", "Состояние вопроса изменилось.")
+        expected_state = {"snooze": "pending", "resume": "snoozed"}.get(action)
+        if current not in OPEN or (expected_state and current != expected_state):
+            raise DomainError("question_not_open", "Действие недоступно для этого вопроса.")
+        conn.execute(
+            """UPDATE chat_mini_questions
+               SET state=?,snooze_until=?,version=version+1 WHERE question_id=? AND version=?""",
+            (allowed[action], until_value, question_id, expected_version),
+        )
+        _notify(conn, scope, now)
+    conn.execute("INSERT INTO chat_mini_actions VALUES (?,?,?)", (question_id, key, digest))
+    return get(conn, project, actor, question_id)
+
+
+def record_reply(
+    conn: Connection,
+    scope: conversations.ChatAccess,
+    reply_to: str,
+    answer_id: str,
+) -> None:
+    if scope.thread.kind is not ThreadKind.PRIVATE:
+        return
+    question = _question(conn, scope, reply_to)
+    if question is None:
+        return
+    if question["state"] not in OPEN or not _has_current_source(conn, scope, question):
+        raise DomainError("question_not_open", "Этот вопрос больше не ожидает ответа.")
+    conn.execute(
+        """UPDATE chat_mini_questions SET state='answered',version=version+1,
+           answer_id=?,snooze_until=NULL WHERE question_id=?""",
+        (answer_id, reply_to),
+    )

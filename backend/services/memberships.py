@@ -211,6 +211,25 @@ class MembershipService:
                 if member["state"] == "active":
                     bump_lobby(conn, project)
                     end_assignments(repo, project, actor, member["id"])
+                if conn.execute("PRAGMA user_version").fetchone()[0] >= 19:
+                    from backend.services import discussions
+
+                    author = (
+                        member["id"]
+                        if member_id is None
+                        else conn.execute(
+                            "SELECT id FROM project_memberships WHERE project_id=? AND user_id=?",
+                            (project, actor),
+                        ).fetchone()[0]
+                    )
+                    discussions.end_project_membership(
+                        conn,
+                        project,
+                        member["id"],
+                        author,
+                        forced=member_id is not None,
+                        now=int(time()),
+                    )
                 record_event(conn, project, actor, kind, member_id=member["id"])
 
     def transfer(self, project: str, actor: str, member_id: str) -> dict:
@@ -228,6 +247,10 @@ class MembershipService:
             conn.execute(
                 "UPDATE project_memberships SET role = 'teamlead' WHERE id = ?", (member_id,)
             )
+            if conn.execute("PRAGMA user_version").fetchone()[0] >= 19:
+                from backend.services import discussions
+
+                discussions.refresh_project_roles(conn, project, (result[0], member_id))
             bump_lobby(conn, project)
             record_event(
                 conn,

@@ -299,6 +299,10 @@ def append(
             digest,
         ),
     )
+    if private and parent is not None:
+        from backend.services import hako_mini
+
+        hako_mini.record_reply(conn, access, str(parent.id), str(message.id))
     sync_publish.publish(
         conn,
         project,
