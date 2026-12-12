@@ -4,6 +4,7 @@ import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
+from conftest import drop_scoped_usage
 from test_auth import browser, register
 from test_conversations import get_history, messages, require, send, spaces
 from test_execution import materialize
@@ -348,6 +349,7 @@ def test_upgrade_v25_keeps_project_order_and_rolls_back_on_invalid_ddl(settings,
         conn.execute("DROP TABLE guest_identities")
         conn.execute("DROP TABLE project_sealed_archives")
         conn.execute("DROP TABLE account_tombstones")
+        drop_scoped_usage(conn)
         conn.execute("DROP TABLE hako_actor_turns")
         conn.execute("PRAGMA user_version=25")
 
@@ -363,7 +365,7 @@ def test_upgrade_v25_keeps_project_order_and_rolls_back_on_invalid_ddl(settings,
     db.initialize()
     db.initialize()
     with db.transaction() as repo:
-        assert repo.connection.execute("PRAGMA user_version").fetchone() == (32,)
+        assert repo.connection.execute("PRAGMA user_version").fetchone() == (33,)
         assert repo.connection.execute("PRAGMA quick_check").fetchone() == ("ok",)
         assert repo.connection.execute("PRAGMA foreign_key_check").fetchall() == []
         assert repo.connection.execute("SELECT * FROM hako_queue_turns").fetchone() == (project, 7)
@@ -423,3 +425,171 @@ def test_external_prompt_uses_permitted_task_without_exposing_private_tool_decla
             == 404
         )
         assert fake.await_count == 2
+
+
+@pytest.mark.parametrize("scope", ["project", "actor"])
+def test_scoped_budgets_are_private_and_isolated(settings, scope):
+    from test_auth import PASSWORD, ROOT
+
+    app, jobs, fake, worker = setup_dialogue(settings, **{f"hako_{scope}_daily_requests": 1})
+    fake.return_value = reply("Synthetic answer.")
+    with browser(app) as lead, browser(app) as member:
+        register(lead, "lead")
+        register(member, "member")
+        project = create(lead)
+        another = create(lead, "Another project")
+        joined(lead, member, project)
+        actor_private = messages(project, spaces(member, project)["private"])
+        lead_private = messages(project, spaces(lead, project)["private"])
+        foreign = messages(another, spaces(lead, another)["private"])
+
+        def submit(client, url, key):
+            source = require(send(client, url, key, "Explain the next step."), 201)
+            queued = require(request(client, url, source, key), 202)
+            assert run(worker)
+            return require(client.get(state_url(url, queued)))
+
+        if scope == "project":
+            assert submit(member, actor_private, "first")["state"] == "succeeded"
+            assert (
+                member.request(
+                    "DELETE",
+                    ROOT + "/auth/account",
+                    json={"password": PASSWORD, "confirm_deletion": True},
+                ).status_code
+                == 204
+            )
+            assert submit(lead, foreign, "unrelated")["state"] == "succeeded"
+            denied = submit(lead, lead_private, "same-project")
+        else:
+            assert submit(lead, lead_private, "first")["state"] == "succeeded"
+            assert submit(member, actor_private, "other-actor")["state"] == "succeeded"
+            denied = submit(lead, foreign, "same-actor")
+        assert (denied["state"], denied["error_code"]) == ("failed", "ai_unavailable")
+        assert fake.await_count == 2
+        with jobs.database.transaction() as repo:
+            usage = repo.connection.execute(
+                "SELECT job_id,charged_project_id,charged_actor_id FROM ai_usage ORDER BY rowid"
+            ).fetchall()
+        assert len(usage) == 2 and all(row[1] for row in usage)
+        if scope == "project":
+            assert usage[0][0] is None and usage[0][2] is None
+            assert usage[1][0] and usage[1][2]
+        else:
+            assert all(row[0] and row[2] for row in usage)
+
+
+def test_personal_defense_reserve_survives_exhaustion_of_project_reserve(settings):
+    app, jobs, fake, worker = setup_dialogue(
+        settings, hako_daily_requests=4, hako_project_daily_requests=4, hako_actor_daily_requests=2
+    )
+    with browser(app) as lead, browser(app) as teammate:
+        register(lead, "lead")
+        register(teammate, "teammate")
+        path, _, _ = materialize(lead, member=teammate)
+        base = path + "/defense"
+        defense = require(lead.get(base))
+        jobs.clock = (datetime.fromisoformat(defense["defense_at"]) - timedelta(hours=3)).timestamp
+        urls = [messages(path, spaces(client, path)["private"]) for client in (lead, teammate)]
+
+        def review(client, url, key):
+            practice = require(
+                command(
+                    client,
+                    base + "/practice",
+                    key,
+                    scope="private",
+                    expected_basis=defense["basis"],
+                    explicit_consent=True,
+                ),
+                201,
+            )
+            source = require(send(client, url, key, "The prototype shows the requirement."), 201)
+            return require(
+                guided(
+                    client,
+                    url,
+                    source,
+                    key,
+                    purpose="defense_review",
+                    practice_id=practice["session_id"],
+                    question_index=0,
+                ),
+                202,
+            )
+
+        first = review(lead, urls[0], "first")
+        fake.side_effect = [reply("Unstructured reply"), assistance("explanation")]
+        assert run(worker)
+        assert response_body(lead, urls[0], first)
+        assert fake.await_count == 2
+
+        fake.side_effect = None
+        fake.return_value = reply("Synthetic ordinary response.")
+        src = require(send(teammate, urls[1], "ordinary", "How do I check it?"), 201)
+        normal = require(request(teammate, urls[1], src, "ordinary"), 202)
+        assert run(worker)
+        assert response_body(teammate, urls[1], normal)
+
+        fake.return_value = assistance("explanation")
+        personal = review(teammate, urls[1], "personal")
+        assert run(worker)
+        assert response_body(teammate, urls[1], personal)
+        assert fake.await_count == 4
+
+
+@pytest.mark.parametrize("env", ["HAKO_PROJECT_DAILY_REQUESTS", "HAKO_ACTOR_DAILY_REQUESTS"])
+def test_scoped_budget_configuration_distinguishes_blank_zero_and_invalid(monkeypatch, env):
+    from backend.config import Settings
+
+    field = env.lower()
+    for value, expected in (("", None), ("0", 0), ("7", 7)):
+        monkeypatch.setenv(env, value)
+        assert getattr(Settings.from_env(), field) == expected
+    for value in ("bad", "-1", "100001"):
+        monkeypatch.setenv(env, value)
+        with pytest.raises(ValueError, match=env):
+            Settings.from_env()
+
+
+def test_v33_backfills_paid_calls_and_rolls_back_transactional_ddl(settings, monkeypatch):
+    from sqlite3 import OperationalError
+
+    from backend.database import store
+
+    app, jobs, fake, worker = setup_dialogue(settings)
+    fake.return_value = reply("This call must retain its scope.")
+    with monkeypatch.context() as old:
+        old.setattr(store, "SCHEMA_VERSION", 32)
+        with browser(app) as lead:
+            actor = register(lead, "lead").json()["id"]
+            path = create(lead)
+            url = messages(path, spaces(lead, path)["private"])
+            source = require(send(lead, url, "legacy", "A legacy question."), 201)
+            require(request(lead, url, source, "legacy"), 202)
+            assert run(worker)
+    db = jobs.database
+    with db.transaction() as repo:
+        original = repo.connection.execute("SELECT id,outcome,reserved_at FROM ai_usage").fetchall()
+    assert len(original) == 1
+    with monkeypatch.context() as broken:
+        broken.setattr(store, "SCOPED_USAGE_SCHEMA", (*store.SCOPED_USAGE_SCHEMA, "INVALID DDL"))
+        with pytest.raises(OperationalError):
+            db.initialize()
+    with db.transaction() as repo:
+        conn = repo.connection
+        assert conn.execute("PRAGMA user_version").fetchone() == (32,)
+        assert conn.execute("SELECT id,outcome,reserved_at FROM ai_usage").fetchall() == original
+        assert "charged_project_id" not in {
+            row[1] for row in conn.execute("PRAGMA table_info(ai_usage)")
+        }
+    db.initialize()
+    db.initialize()
+    with db.transaction() as repo:
+        conn = repo.connection
+        assert conn.execute("SELECT id,outcome,reserved_at FROM ai_usage").fetchall() == original
+        assert conn.execute(
+            "SELECT charged_project_id,charged_actor_id,charged_defense FROM ai_usage"
+        ).fetchone() == (path.rsplit("/", 1)[-1], actor, 0)
+        assert conn.execute("PRAGMA quick_check").fetchone() == ("ok",)
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []

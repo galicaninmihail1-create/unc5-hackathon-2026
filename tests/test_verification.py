@@ -660,7 +660,7 @@ def test_v12_rollback_restores_v11_queue_schema(settings, monkeypatch):
     db.initialize()
     db.initialize()
     with db.transaction() as repo:
-        assert repo.connection.execute("PRAGMA user_version").fetchone() == (32,)
+        assert repo.connection.execute("PRAGMA user_version").fetchone() == (33,)
         assert "result_review" in repo.connection.execute(query).fetchone()[0]
         assert repo.connection.execute("PRAGMA foreign_key_check").fetchall() == []
 

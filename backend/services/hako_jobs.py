@@ -46,6 +46,20 @@ SAFE_ERRORS = RETRYABLE | {
 }
 
 
+def _defense_job(row: Row) -> bool:
+    return json.loads(row["input"]).get("guide", {}).get("purpose") == "defense_review"
+
+
+def _scoped_usage(conn: Connection, field: str, identifier: str, day: int) -> tuple[int, int]:
+    return tuple(
+        conn.execute(
+            f"""SELECT count(*),coalesce(sum(charged_defense),0) FROM ai_usage
+            WHERE {field}=? AND reserved_at>=? AND outcome IS NOT 'not_sent'""",
+            (identifier, day),
+        ).fetchone()
+    )
+
+
 def iso(value: float | None) -> str | None:
     return datetime.fromtimestamp(value, tz=UTC).isoformat() if value is not None else None
 
@@ -643,45 +657,75 @@ class JobService:
         used = daily_reserved_calls(conn, now)
         if used >= limit:
             return False
+        schema = conn.execute("PRAGMA user_version").fetchone()[0]
+        day = int(now) // 86400 * 86400
+        project, actor = job["project_id"], job["actor_id"]
+        scopes = []
+        actor_defense = 0
+        if schema >= 33:
+            if self.settings.hako_project_daily_requests is not None:
+                project_used, _ = _scoped_usage(conn, "charged_project_id", project, day)
+                scopes.append((self.settings.hako_project_daily_requests, project_used, "project"))
+            if self.settings.hako_actor_daily_requests is not None:
+                actor_used, actor_defense = _scoped_usage(conn, "charged_actor_id", actor, day)
+                scopes.append((self.settings.hako_actor_daily_requests, actor_used, "actor"))
+        if any(count >= ceiling for ceiling, count, _ in scopes):
+            return False
         if limit <= 1:
             return True
+
         unfinished = ""
-        if conn.execute("PRAGMA user_version").fetchone()[0] >= 29:
+        if schema >= 29:
             unfinished = """AND NOT EXISTS (
                 SELECT 1 FROM project_outcomes o WHERE o.project_id=p.id
             )"""
         due = conn.execute(
-            f"""SELECT p.id,count(*) AS participants FROM projects p
-               JOIN project_memberships m ON m.project_id=p.id
+            f"""SELECT p.id,count(*) AS participants, max(m.user_id=?) AS actor_participates
+               FROM projects p JOIN project_memberships m ON m.project_id=p.id
                WHERE m.state='active' AND m.role IN ('member','teamlead')
                  AND unixepoch(json_extract(p.data,'$.event.defense_at')) BETWEEN ? AND ?
                  AND EXISTS (SELECT 1 FROM plan_versions v
                              WHERE v.project_id=p.id AND v.state='approved')
                  {unfinished} GROUP BY p.id""",
-            (now, now + DEFENSE_HORIZON_SECONDS),
+            (actor, now, now + DEFENSE_HORIZON_SECONDS),
         ).fetchall()
         if not due:
             return True
-        day = int(now) // 86400 * 86400
-        defense_used = {
-            row["project_id"]: row["calls"]
-            for row in conn.execute(
-                f"""SELECT j.project_id,count(*) AS calls FROM ai_usage u
-                    JOIN ai_jobs j ON j.id=u.job_id
-                    WHERE u.reserved_at>=? AND u.outcome IS NOT 'not_sent' AND {DEFENSE_JOB}
-                    GROUP BY j.project_id""",
+        if schema >= 33:
+            counts = conn.execute(
+                """SELECT charged_project_id,count(*) FROM ai_usage
+                   WHERE reserved_at>=? AND outcome IS NOT 'not_sent' AND charged_defense=1
+                   GROUP BY charged_project_id""",
                 (day,),
             )
-        }
+        else:
+            counts = conn.execute(
+                f"""SELECT j.project_id,count(*) FROM ai_usage u JOIN ai_jobs j ON j.id=u.job_id
+                   WHERE u.reserved_at>=? AND u.outcome IS NOT 'not_sent' AND {DEFENSE_JOB}
+                   GROUP BY j.project_id""",
+                (day,),
+            )
+        defense_used = {id_: count for id_, count in counts}
         remaining = {
-            project: max(0, participants - defense_used.get(project, 0))
-            for project, participants in due
+            id_: max(0, participants - defense_used.get(id_, 0)) for id_, participants, _ in due
         }
-        is_defense = json.loads(job["input"]).get("guide", {}).get("purpose") == "defense_review"
-        if is_defense and remaining.get(job["project_id"], 0):
+        defense = _defense_job(job) and project in remaining
+        if defense and remaining[project]:
             return True
-        reserve = min(sum(remaining.values()), limit - 1)
-        return used < limit - reserve
+        budgets = [(limit, used, sum(remaining.values()))]
+        for ceiling, count, scope in scopes:
+            if defense:
+                requested = 0
+            elif scope == "project":
+                requested = remaining.get(project, 0)
+            else:
+                requested = int(
+                    not actor_defense and any(participates for _, _, participates in due)
+                )
+            budgets.append((ceiling, count, requested))
+        return all(
+            count < ceiling - min(requested, ceiling - 1) for ceiling, count, requested in budgets
+        )
 
     def claim(self, *, dialogue: bool = False) -> tuple[str, str] | None:
         with self.database.transaction(write=True) as repo:
@@ -937,12 +981,22 @@ class JobService:
                 self._end(conn, job, "failed", "ai_budget_exhausted", now)
                 return None
             call_id = str(uuid4())
-            conn.execute(
-                """INSERT INTO ai_usage
-                   (id, job_id, attempt_token, purpose, reserved_at, conversation)
-                   VALUES (?, ?, ?, ?, ?, ?)""",
-                (call_id, job, token, purpose, now, row["operation"] == "conversation"),
-            )
+            reservation = (call_id, job, token, purpose, now, row["operation"] == "conversation")
+            if conn.execute("PRAGMA user_version").fetchone()[0] >= 33:
+                conn.execute(
+                    """INSERT INTO ai_usage
+                       (id,job_id,attempt_token,purpose,reserved_at,conversation,
+                        charged_project_id,charged_actor_id,charged_defense)
+                       VALUES (?,?,?,?,?,?,?,?,?)""",
+                    (*reservation, row["project_id"], row["actor_id"], _defense_job(row)),
+                )
+            else:
+                conn.execute(
+                    """INSERT INTO ai_usage
+                       (id,job_id,attempt_token,purpose,reserved_at,conversation)
+                       VALUES (?,?,?,?,?,?)""",
+                    reservation,
+                )
             if repair:
                 conn.execute("UPDATE ai_jobs SET repair_used=1 WHERE id=?", (job,))
             return call_id

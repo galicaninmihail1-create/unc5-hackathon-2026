@@ -47,6 +47,15 @@ def project(client):
     return response.json()
 
 
+def drop_scoped_usage(conn):
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(ai_usage)")}
+    for index in ("ai_usage_project_day", "ai_usage_actor_day"):
+        conn.execute(f"DROP INDEX IF EXISTS {index}")
+    for field in ("charged_project_id", "charged_actor_id", "charged_defense"):
+        if field in columns:
+            conn.execute(f"ALTER TABLE ai_usage DROP COLUMN {field}")
+
+
 def drop_chat_schema(conn):
     """Remove chat and dialogue objects to simulate an older on-disk database."""
     for name in (
@@ -58,6 +67,7 @@ def drop_chat_schema(conn):
         "chat_task_update",
     ):
         conn.execute(f"DROP TRIGGER IF EXISTS {name}")
+    drop_scoped_usage(conn)
     if any(row[1] == "conversation" for row in conn.execute("PRAGMA table_info(ai_usage)")):
         conn.execute("ALTER TABLE ai_usage DROP COLUMN conversation")
     for name in (

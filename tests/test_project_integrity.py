@@ -90,7 +90,7 @@ def test_failed_schema_creation_rolls_back_without_touching_existing_data(tmp_pa
 
     db.initialize()
     with db.transaction() as repo:
-        assert repo.connection.execute("PRAGMA user_version").fetchone() == (32,)
+        assert repo.connection.execute("PRAGMA user_version").fetchone() == (33,)
         assert repo.project_page(0, 1, "unused") == []
 
 
@@ -162,7 +162,7 @@ def test_v1_reopened_tasks_migrate_on_restart_without_altering_sprint_results(
             assert tasks == old_tasks | {reopened: old_tasks[reopened] | {"sprint_id": None}}
             assert restarted.get(root + "/sprints").json()[0] == closed
             with restarted.app.state.projects.database.transaction() as repo:
-                assert repo.connection.execute("PRAGMA user_version").fetchone() == (32,)
+                assert repo.connection.execute("PRAGMA user_version").fetchone() == (33,)
                 row = repo.connection.execute(
                     "SELECT sprint_id, json_type(data, '$.sprint_id') FROM tasks WHERE id = ?",
                     (reopened,),

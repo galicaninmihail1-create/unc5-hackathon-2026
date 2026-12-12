@@ -23,7 +23,12 @@ from backend.database.external_processing import (
 )
 from backend.database.governance import GOVERNANCE_SCHEMA
 from backend.database.guests import GUEST_SCHEMA
-from backend.database.hako import ACTOR_TURNS_SCHEMA, HAKO_SCHEMA, QUEUE_TURNS_SCHEMA
+from backend.database.hako import (
+    ACTOR_TURNS_SCHEMA,
+    HAKO_SCHEMA,
+    QUEUE_TURNS_SCHEMA,
+    SCOPED_USAGE_SCHEMA,
+)
 from backend.database.hako_diagnostics import DIAGNOSTIC_SCHEMA
 from backend.database.hako_dialogue import TEAM_ANSWER_BASIS_SCHEMA, migrate_dialogue
 from backend.database.hako_memory import migrate_memory
@@ -51,7 +56,7 @@ from backend.services.errors import DomainError, not_found
 project_scope: ContextVar[tuple[str, str, str] | None] = ContextVar("project_scope", default=None)
 
 TABLES = frozenset({"projects", "tasks", "sprints", "ceremonies", "coach_replies"})
-SCHEMA_VERSION = 32
+SCHEMA_VERSION = 33
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS projects (
@@ -481,6 +486,9 @@ class Database:
                 migrate_dialogue_consents(connection)
                 if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
                     raise RuntimeError("Dialogue consent migration left broken foreign keys")
+            if version < 33 <= SCHEMA_VERSION:
+                for statement in SCOPED_USAGE_SCHEMA:
+                    connection.execute(statement)
             if version != SCHEMA_VERSION:
                 connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 

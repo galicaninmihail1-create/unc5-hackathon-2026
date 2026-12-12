@@ -93,6 +93,11 @@ def erase(repo: Repository, actor: str, at: int) -> None:
            WHERE actor_id=? AND state IN ('queued','running')""",
         (at, actor),
     )
+    if conn.execute("PRAGMA user_version").fetchone()[0] >= 33:
+        conn.execute(
+            "UPDATE ai_usage SET job_id=NULL,charged_actor_id=NULL WHERE charged_actor_id=?",
+            (actor,),
+        )
     for item in transfer_impact(conn, actor):
         _seal(conn, item["project_id"], at)
 

@@ -218,7 +218,7 @@ def test_v20_diagnostic_migration_rolls_back_cleanly(settings, monkeypatch):
     db.initialize()
     with db.transaction() as repo:
         conn = repo.connection
-        assert conn.execute("PRAGMA user_version").fetchone() == (32,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (33,)
         assert conn.execute("SELECT original FROM case_versions").fetchone() == (
             b"v19 data before diagnostics",
         )

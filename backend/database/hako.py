@@ -14,6 +14,24 @@ ACTOR_TURNS_SCHEMA = """CREATE TABLE hako_actor_turns (
     PRIMARY KEY(project_id, actor_id)
 )"""
 
+SCOPED_USAGE_SCHEMA = (
+    "ALTER TABLE ai_usage ADD COLUMN charged_project_id TEXT",
+    "ALTER TABLE ai_usage ADD COLUMN charged_actor_id TEXT",
+    "ALTER TABLE ai_usage ADD COLUMN charged_defense INTEGER NOT NULL DEFAULT 0 "
+    "CHECK(charged_defense IN (0,1))",
+    """UPDATE ai_usage AS u SET
+           charged_project_id=(SELECT j.project_id FROM ai_jobs j WHERE j.id=u.job_id),
+           charged_actor_id=(SELECT j.actor_id FROM ai_jobs j WHERE j.id=u.job_id),
+           charged_defense=coalesce((
+               SELECT json_extract(j.input,'$.guide.purpose')='defense_review'
+               FROM ai_jobs j WHERE j.id=u.job_id),0)""",
+    """UPDATE ai_usage SET job_id=NULL,charged_actor_id=NULL
+       WHERE charged_actor_id IN (SELECT id FROM users WHERE username LIKE '!deleted:%')""",
+    "CREATE INDEX ai_usage_project_day ON ai_usage(charged_project_id,reserved_at)",
+    "CREATE INDEX ai_usage_actor_day ON ai_usage(charged_actor_id,reserved_at)",
+)
+
+
 HAKO_SCHEMA = (
     """CREATE TABLE ai_jobs (
         id TEXT PRIMARY KEY NOT NULL,

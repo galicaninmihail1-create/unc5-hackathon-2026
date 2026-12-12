@@ -30,6 +30,19 @@ def _integer(name: str, default: int, lower: int, upper: int) -> int:
     return default
 
 
+def _optional_budget(name: str) -> int | None:
+    value = os.getenv(name, "").strip()
+    if not value:
+        return None
+    try:
+        limit = int(value)
+    except ValueError:
+        limit = -1
+    if not 0 <= limit <= 100000:
+        raise ValueError(f"{name} must be empty or an integer between 0 and 100000")
+    return limit
+
+
 @dataclass(frozen=True)
 class Settings:
     database_path: str = str(ROOT / "backend/database/unc5.sqlite3")
@@ -41,6 +54,8 @@ class Settings:
     hako_enabled: bool = False
     hako_model: str = "GigaChat-2"
     hako_daily_requests: int = 20
+    hako_project_daily_requests: int | None = None
+    hako_actor_daily_requests: int | None = None
     hako_queue_limit: int = 50
     hako_concurrency: int = 1
     hako_max_attempts: int = 3
@@ -76,6 +91,8 @@ class Settings:
             hako_enabled=os.getenv("HAKO_ENABLED", "false").strip().lower() == "true",
             hako_model=(os.getenv("GIGACHAT_MODEL") or cls.hako_model).strip() or cls.hako_model,
             hako_daily_requests=_integer("HAKO_DAILY_REQUESTS", 20, 0, 100000),
+            hako_project_daily_requests=_optional_budget("HAKO_PROJECT_DAILY_REQUESTS"),
+            hako_actor_daily_requests=_optional_budget("HAKO_ACTOR_DAILY_REQUESTS"),
             hako_queue_limit=_integer("HAKO_QUEUE_LIMIT", 50, 1, 1000),
             hako_concurrency=_integer("HAKO_CONCURRENCY", 1, 1, 8),
             hako_max_attempts=_integer("HAKO_MAX_ATTEMPTS", 3, 1, 3),
