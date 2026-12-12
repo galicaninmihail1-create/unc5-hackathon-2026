@@ -23,3 +23,19 @@ EXTERNAL_PROCESSING_SCHEMA = (
         PRIMARY KEY(project_id,actor_id,key)
     )""",
 )
+
+
+def migrate_dialogue_consents(conn) -> None:
+    conn.execute(
+        "ALTER TABLE external_processing_consents RENAME TO external_processing_consents_v31"
+    )
+    conn.execute(
+        EXTERNAL_PROCESSING_SCHEMA[0].replace(
+            "('personal','project','case_source')",
+            "('personal','project','case_source','dialogue_personal','dialogue_project','message_source')",
+        )
+    )
+    conn.execute(
+        "INSERT INTO external_processing_consents SELECT * FROM external_processing_consents_v31"
+    )
+    conn.execute("DROP TABLE external_processing_consents_v31")

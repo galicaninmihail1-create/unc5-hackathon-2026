@@ -232,6 +232,18 @@ def history(
     }
 
 
+def export_private_history(conn: Connection, scope: ChatAccess) -> list[dict]:
+    if scope.thread.kind is not ThreadKind.PRIVATE:
+        raise not_found("Личная история")
+    conn.row_factory = Row
+    rows = conn.execute(
+        _message_select(conn, scope)
+        + f" WHERE m.thread_id=? AND {_visible_after(conn, scope, 'm')} ORDER BY m.sequence",
+        (scope.thread_id, scope.floor),
+    )
+    return [_public(row, scope.floor) for row in rows]
+
+
 def _parent(conn: Connection, access: ChatAccess, reply_to: UUID | None) -> Message | None:
     if reply_to is None:
         return None

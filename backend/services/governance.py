@@ -43,6 +43,7 @@ PAYLOADS = {
     "responsibility": GovernanceResponsibility,
     "replan": GovernanceReplan,
     "external_transfer": ExternalProjectChoice,
+    "external_dialogue_transfer": ExternalProjectChoice,
     "submit_project": DefenseSubmission,
     "finalize_project": ProjectOutcomeWrite,
     "requirements": ApproveRequirements,
@@ -164,11 +165,11 @@ def _decision_source(conn, project, kind, payload):
         lookup = {"concept": "concepts", "roles_reconfirm": "roles"}.get(kind, kind)
         head = latest(conn, project, lookup)
         return [head and head["id"], basis(conn, project)]
-    if kind == "external_transfer":
+    if kind in {"external_transfer", "external_dialogue_transfer"}:
+        scope = "project" if kind == "external_transfer" else "dialogue_project"
         return conn.execute(
-            "SELECT version FROM external_processing_consents "
-            "WHERE project_id=? AND scope='project'",
-            (project,),
+            "SELECT version FROM external_processing_consents WHERE project_id=? AND scope=?",
+            (project, scope),
         ).fetchone()
     if kind == "requirements":
         return conn.execute(
@@ -745,12 +746,17 @@ class GovernanceService:
             from backend.services.defense import submit
 
             return submit(conn, project, actor, key, DefenseSubmission.model_validate(payload))
-        if kind == "external_transfer":
+        if kind in {"external_transfer", "external_dialogue_transfer"}:
             from backend.services.external_processing import set_project_permissions
 
             return str(
                 set_project_permissions(
-                    conn, project, actor, ExternalProjectChoice.model_validate(payload), now
+                    conn,
+                    project,
+                    actor,
+                    ExternalProjectChoice.model_validate(payload),
+                    now,
+                    dialogue=kind == "external_dialogue_transfer",
                 )
             )
         if kind == "requirements":

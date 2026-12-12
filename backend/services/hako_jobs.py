@@ -87,6 +87,7 @@ class PreparedContext:
     as_of: datetime
     text: str = field(repr=False)
     validation: dict = field(repr=False)
+    dialogue_source: tuple[str, str] | None = None
 
 
 def fresh(conn: Connection, job: Row, settings: Settings, *, task: dict | None = None) -> bool:
@@ -821,15 +822,28 @@ class JobService:
             text, validation = self._project_context(conn, row, as_of)
             check_material(json.loads(text))
             return PreparedContext(
-                row["project_id"], row["actor_id"], row["operation"], as_of, text, validation
+                row["project_id"],
+                row["actor_id"],
+                row["operation"],
+                as_of,
+                text,
+                validation,
+                self._dialogue_source(row),
             )
+
+    @staticmethod
+    def _dialogue_source(row) -> tuple[str, str] | None:
+        if row["operation"] != "conversation":
+            return None
+        payload = json.loads(row["input"])
+        return payload["thread_id"], payload["source_id"]
 
     def _matches_projection(self, conn: Connection, row: Row, prepared: PreparedContext) -> bool:
         if (row["project_id"], row["actor_id"], row["operation"]) != (
             prepared.project_id,
             prepared.actor_id,
             prepared.operation,
-        ):
+        ) or self._dialogue_source(row) != prepared.dialogue_source:
             return False
         try:
             projected, _ = self._project_context(conn, row, prepared.as_of)

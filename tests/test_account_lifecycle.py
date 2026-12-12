@@ -203,5 +203,48 @@ def test_lifecycle_v26_ddl_rollback(settings, monkeypatch):
         ).fetchone()
     db.initialize()
     with db.transaction() as repo:
-        assert repo.connection.execute("PRAGMA user_version").fetchone() == (30,)
+        assert repo.connection.execute("PRAGMA user_version").fetchone() == (32,)
         assert repo.connection.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_cleanup_respects_expiry_and_keeps_revocation_provenance(settings):
+    import json
+    from time import time
+
+    from test_hako import run
+    from test_hako_memory_runtime import answer, start
+
+    from backend.account_lifecycle import cleanup_transient_data
+
+    app, jobs, fake, worker = setup_dialogue(settings)
+    jobs.clock = time
+    with browser(app) as lead:
+        register(lead, "lead")
+        path = create(lead)
+        url = messages(path, spaces(lead, path)["private"])
+        item, _ = propose(lead, path, url, fake, worker)
+        require(decide(lead, path, item, "accept", "save"), 200)
+        fake.return_value = answer()
+        _, completed = start(lead, url, "complete", "Python advice")
+        assert run(worker)
+        _, active = start(lead, url, "active", "Python follow up")
+        receipt = require(
+            command(lead, path + "/data/exports", "export", format="json", explicit_consent=True),
+            201,
+        )
+        recorded = int(jobs.clock())
+        assert cleanup_transient_data(jobs.database, recorded)["exports"] == 0
+        data = cleanup_transient_data(jobs.database, recorded + 31 * 86400)
+        assert data["exports"] == 1 and data["ai_usage"] > 0 and data["ai_context"] > 0
+        assert lead.get(f"{path}/data/exports/{receipt['export_id']}/download").status_code == 404
+        assert cleanup_transient_data(jobs.database, recorded + 31 * 86400) == dict.fromkeys(
+            data, 0
+        )
+        with jobs.database.transaction() as repo:
+            conn = repo.connection
+            for job in (completed, active):
+                input_ = json.loads(
+                    conn.execute("SELECT input FROM ai_jobs WHERE id=?", (job["id"],)).fetchone()[0]
+                )
+                assert input_["memory_refs"]
+                assert ("projection_digest" in input_) == (job == active)

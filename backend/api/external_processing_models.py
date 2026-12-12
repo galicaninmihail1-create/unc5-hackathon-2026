@@ -32,7 +32,14 @@ class ExternalProjectChoice(ExternalConsentWrite):
 
 
 class ExternalConsentView(LobbyModel):
-    scope: Literal["personal", "project", "case_source"]
+    scope: Literal[
+        "personal",
+        "project",
+        "case_source",
+        "dialogue_personal",
+        "dialogue_project",
+        "message_source",
+    ]
     source_id: UUID | None
     status: Literal["missing", "allowed", "refused", "stale"]
     version: int

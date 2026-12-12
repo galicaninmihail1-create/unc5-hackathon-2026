@@ -17,7 +17,10 @@ from backend.database.defense import DEFENSE_SCHEMA, OUTCOME_SCHEMA
 from backend.database.discussions import DISCUSSION_SCHEMA
 from backend.database.disputes import DISPUTE_CONTINUATION_SCHEMA, DISPUTE_SCHEMA
 from backend.database.execution import EXECUTION_SCHEMA, PROBLEM_EPISODE_SCHEMA
-from backend.database.external_processing import EXTERNAL_PROCESSING_SCHEMA
+from backend.database.external_processing import (
+    EXTERNAL_PROCESSING_SCHEMA,
+    migrate_dialogue_consents,
+)
 from backend.database.governance import GOVERNANCE_SCHEMA
 from backend.database.guests import GUEST_SCHEMA
 from backend.database.hako import ACTOR_TURNS_SCHEMA, HAKO_SCHEMA, QUEUE_TURNS_SCHEMA
@@ -48,7 +51,7 @@ from backend.services.errors import DomainError, not_found
 project_scope: ContextVar[tuple[str, str, str] | None] = ContextVar("project_scope", default=None)
 
 TABLES = frozenset({"projects", "tasks", "sprints", "ceremonies", "coach_replies"})
-SCHEMA_VERSION = 30
+SCHEMA_VERSION = 32
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS projects (
@@ -469,6 +472,15 @@ class Database:
                     "ALTER TABLE discussion_moderation ADD COLUMN context TEXT "
                     "CHECK(context IS NULL OR json_valid(context))"
                 )
+            if version < 31 <= SCHEMA_VERSION:
+                connection.execute(
+                    "ALTER TABLE personal_data_exports ADD COLUMN sections TEXT NOT NULL "
+                    "DEFAULT '[\"profile\"]' CHECK(json_valid(sections))"
+                )
+            if version < 32 <= SCHEMA_VERSION:
+                migrate_dialogue_consents(connection)
+                if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                    raise RuntimeError("Dialogue consent migration left broken foreign keys")
             if version != SCHEMA_VERSION:
                 connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 

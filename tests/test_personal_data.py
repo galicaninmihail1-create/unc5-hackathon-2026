@@ -65,3 +65,81 @@ def test_selective_profile_transfer_keeps_destination_private_inputs(settings):
         data = require(owner.get(dst + "/skills/me"), 200)["data"]
         assert data["preferred_directions"] == ["DevOps"]
         assert data["private_constraints"] == "Destination private field"
+
+
+def test_private_export_is_bound_to_current_history_and_consent(settings):
+    from test_conversations import messages, send, spaces
+    from test_hako_dialogue import setup_dialogue
+    from test_hako_memory_runtime import decide, propose
+
+    app, _, fake, worker = setup_dialogue(settings)
+    with browser(app) as lead, browser(app) as member:
+        register(lead, "lead")
+        register(member, "member")
+        path = create(lead)
+        joined(lead, member, path)
+        lead_private = messages(path, spaces(lead, path)["private"])
+        owner_private = messages(path, spaces(member, path)["private"])
+        require(send(lead, lead_private, "secret", "Unshared other participant text"), 201)
+        item, _ = propose(member, path, owner_private, fake, worker)
+        consent = require(decide(member, path, item, "accept", "consent"), 200)
+        exports = path + "/data/exports"
+        request = {
+            "format": "json",
+            "explicit_consent": True,
+            "sections": ["personal_history", "personal_memory"],
+        }
+        exported = require(command(member, exports, "open", **request), 201)
+        download = f"{exports}/{exported['export_id']}/download"
+        body = require(member.get(download), 200)
+        assert [row["id"] for row in body["personal_memory"]] == [item["id"]]
+        assert "profile" not in body and "Unshared other participant" not in str(body)
+        assert lead.get(download).status_code == 404
+        assert (
+            command(member, exports, "open", **(request | {"sections": ["profile"]})).status_code
+            == 409
+        )
+        require(decide(member, path, consent, "revoke", "revoke"), 200)
+        assert member.get(download).status_code == 409
+        replacement = require(command(member, exports, "next", **request), 201)
+        renewed = require(member.get(f"{exports}/{replacement['export_id']}/download"), 200)
+        assert renewed["personal_memory"] == []
+        assert "Unshared other participant" not in str(renewed)
+
+
+def test_selective_tool_transfer_requires_both_versions_and_a_local_declaration(settings):
+    app = create_app(settings)
+    with browser(app) as user:
+        register(user, "user")
+        source, target = create(user, "Source"), create(user, "Target")
+        require(
+            user.put(
+                source + "/skills/me/tools/cursor",
+                json={"expected_version": 0, "availability": "available", "access": "paid"},
+            ),
+            200,
+        )
+        request = {
+            "source_project_id": source.rsplit("/", 1)[-1],
+            "source_version": 0,
+            "expected_version": 0,
+            "source_tools": {"cursor": 1},
+            "target_tools": {"cursor": 0},
+            "explicit_consent": True,
+        }
+        address = target + "/data/transfers"
+        assert (
+            command(
+                user, address, "stale", **(request | {"source_tools": {"cursor": 9}})
+            ).status_code
+            == 409
+        )
+        moved = require(command(user, address, "selected", **request), 200)
+        assert moved == {"version": 0, "fields": [], "tools": ["cursor"]}
+        assert require(command(user, address, "selected", **request), 200) == moved
+        item = next(
+            row
+            for row in require(user.get(target + "/skills/me/tools"), 200)
+            if row["id"] == "cursor"
+        )
+        assert (item["availability"], item["access"], item["version"]) == ("unknown", "unknown", 1)

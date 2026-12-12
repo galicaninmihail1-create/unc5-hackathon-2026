@@ -3,6 +3,7 @@
 import argparse
 import json
 from pathlib import Path
+from time import time
 from uuid import UUID
 
 from backend.database.store import Database
@@ -48,11 +49,37 @@ def apply_registry(db: Database, registry: dict) -> int:
     return len(entries)
 
 
+def cleanup_transient_data(db: Database, now: int) -> dict[str, int]:
+    day = 86400
+    with db.transaction(write=True) as repo:
+        conn = repo.connection
+        exports = conn.execute(
+            "DELETE FROM personal_data_exports WHERE expires_at<=? OR revoked_at IS NOT NULL",
+            (now,),
+        ).rowcount
+        context = conn.execute(
+            """UPDATE ai_jobs
+               SET input=json_remove(input,'$.help_request','$.projection_digest')
+               WHERE operation='conversation' AND state NOT IN ('queued','running')
+                 AND finished_at<=? AND
+                 (json_type(input,'$.help_request') IS NOT NULL
+                  OR json_type(input,'$.projection_digest') IS NOT NULL)""",
+            (now - day,),
+        ).rowcount
+        usage = conn.execute(
+            "DELETE FROM ai_usage WHERE completed_at<=? AND reserved_at<=?",
+            (now - 30 * day, now - 30 * day),
+        ).rowcount
+        attempts = conn.execute("DELETE FROM auth_attempts WHERE expires_at<=?", (now,)).rowcount
+    return {"exports": exports, "ai_context": context, "ai_usage": usage, "auth_attempts": attempts}
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db", required=True, type=Path)
     commands = parser.add_subparsers(dest="action", required=True)
     commands.add_parser("export")
+    commands.add_parser("cleanup")
     restore = commands.add_parser("apply")
     restore.add_argument("--registry", required=True, type=Path)
     args = parser.parse_args()
@@ -62,6 +89,8 @@ def main() -> None:
     db.initialize()
     if args.action == "export":
         print(json.dumps(export_registry(db), indent=2))
+    elif args.action == "cleanup":
+        print(json.dumps(cleanup_transient_data(db, int(time())), sort_keys=True))
     else:
         with args.registry.open(encoding="utf-8") as file:
             count = apply_registry(db, json.load(file))

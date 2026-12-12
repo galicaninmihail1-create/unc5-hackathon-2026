@@ -169,3 +169,136 @@ def test_current_source_digest_and_project_revocation_fail_closed(settings):
         )
         transport.generate_reply.assert_not_awaited()
         assert first_job(lead, path)["state"] == "failed"
+
+
+@pytest.mark.parametrize(
+    ("space", "stage"),
+    [("team", "send"), ("private", "dispatch"), ("private", "repair"), ("team", "publication")],
+)
+def test_dialogue_consent_is_bound_to_source_category_audience_and_lease(settings, space, stage):
+    from test_conversations import messages, send, spaces
+    from test_hako_dialogue import request, setup_dialogue, state_url
+
+    app, jobs, _, _ = setup_dialogue(settings)
+    with browser(app) as lead, browser(app) as member:
+        register(lead, "lead")
+        register(member, "member")
+        path = create(lead)
+        joined(lead, member, path)
+        endpoint = path + "/external-processing/dialogue/consent"
+        assert (
+            require(lead.get(path + "/external-processing/dialogue/policy"), 200)[
+                "processing_enabled"
+            ]
+            is False
+        )
+        url = messages(path, spaces(lead, path)[space])
+        source = require(send(lead, url, "source", "Explain the ordinary work step."), 201)
+        source_endpoint = endpoint + "?message_id=" + source["id"]
+        assert member.get(source_endpoint).status_code == 404
+        queued = require(request(lead, url, source, "queued"), 202)
+        job, token = jobs.claim(dialogue=True)
+        assert job == queued["id"]
+        prepared = jobs.context(job, token)
+        with jobs.database.transaction() as repo:
+            assert processing.evidence(repo.connection, prepared) is None
+        assert authorize_project(lead, path)["status"] == "accepted"
+        set_choice(lead, path + "/external-processing/consent", "case-purpose-only")
+        assert (
+            offer(
+                lead,
+                path + "/governance",
+                "dialogue-consent",
+                "external_dialogue_transfer",
+                {
+                    "expected_version": 0,
+                    "policy_version": 1,
+                    "allow": True,
+                    "reason": "Authorize minimal synthetic dialogue only",
+                },
+            )["status"]
+            == "accepted"
+        )
+        set_choice(lead, source_endpoint, "source-consent")
+        with jobs.database.transaction() as repo:
+            assert processing.evidence(repo.connection, prepared) is None
+        set_choice(lead, endpoint, "dialogue-opt-in")
+        with jobs.database.transaction() as repo:
+            proof = processing.evidence(repo.connection, prepared)
+        assert proof.message_id == source["id"] and proof.operation == "conversation"
+        assert proof.category == ("ordinary_project" if space == "team" else "personal")
+        assert bool(proof.audience_digest) == (space == "team")
+
+        def admit(conn, context):
+            return processing.evidence(conn, context) == proof
+
+        if stage == "dispatch":
+            set_choice(lead, source_endpoint, "pre-dispatch-revoke", version=1, allow=False)
+        call = jobs.reserve(job, token, False, prepared=prepared)
+        assert call
+        authorized = jobs.authorize_dispatch(
+            job, token, call, prepared, repair=False, external_admission=admit
+        )
+        assert authorized == (stage != "dispatch")
+        if stage == "dispatch":
+            assert usage_rows(jobs)[-1][:2] == ("generate", "not_sent")
+            return
+        assert not jobs.authorize_dispatch(
+            job, token, call, prepared, repair=False, external_admission=admit
+        )
+        if stage in {"repair", "publication"}:
+            set_choice(lead, source_endpoint, "withdraw", version=1, allow=False)
+            set_choice(lead, source_endpoint, "new-consent", version=2)
+        jobs.usage(call, None, "invalid_json" if stage == "repair" else "received")
+        if stage == "repair":
+            repair = jobs.reserve(job, token, True, prepared=prepared)
+            assert repair and not jobs.authorize_dispatch(
+                job, token, repair, prepared, repair=True, external_admission=admit
+            )
+            assert usage_rows(jobs)[-1][:2] == ("repair", "not_sent")
+        else:
+            assert jobs.complete(
+                job,
+                token,
+                result={"body": "Synthetic response"},
+                prepared=prepared,
+                external_admission=admit,
+            ) == (stage == "send")
+            state = require(lead.get(state_url(url, queued)), 200)
+            assert bool(state["response_id"]) == (stage == "send")
+        derived = require(send(lead, url, "next", "Another message"), 201)
+        assert (
+            command(
+                lead,
+                endpoint + "?message_id=" + derived["id"],
+                "derived",
+                expected_version=0,
+                policy_version=1,
+                allow=True,
+            ).status_code
+            == 409
+        )
+
+
+def test_marked_sensitive_or_payment_content_cannot_receive_message_consent(settings):
+    from test_conversations import messages, send, spaces
+    from test_hako_dialogue import setup_dialogue
+
+    app, _, _, _ = setup_dialogue(settings)
+    with browser(app) as lead:
+        register(lead, "lead")
+        for index, text in enumerate(
+            ("This is confidential: a synthetic note.", "Synthetic card " + "4242 " * 3 + "4242")
+        ):
+            path = create(lead, "Synthetic safety project")
+            url = messages(path, spaces(lead, path)["private"])
+            source = require(send(lead, url, f"source-{index}", text), 201)
+            response = command(
+                lead,
+                path + "/external-processing/dialogue/consent?message_id=" + source["id"],
+                f"deny-{index}",
+                expected_version=0,
+                policy_version=1,
+                allow=True,
+            )
+            assert require(response, 422)["error"]["code"] == "ai_context_restricted"

@@ -18,6 +18,7 @@ Kind = Literal[
     "ownership",
     "responsibility",
     "external_transfer",
+    "external_dialogue_transfer",
     "submit_project",
     "finalize_project",
     "requirements",

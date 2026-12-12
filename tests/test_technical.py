@@ -922,7 +922,7 @@ def test_v13_migration_rollback_preserves_user_version_and_foreign_keys(settings
     db.initialize()
     db.initialize()
     with db.transaction() as repo:
-        assert repo.connection.execute("PRAGMA user_version").fetchone() == (30,)
+        assert repo.connection.execute("PRAGMA user_version").fetchone() == (32,)
         assert repo.connection.execute("PRAGMA foreign_key_check").fetchall() == []
         assert not repo.connection.execute("SELECT id FROM technical_revisions").fetchall()
 
