@@ -149,6 +149,7 @@ class GuidedAnswerWrite(LobbyModel):
     purpose: HelpPurpose
     mode: HelpMode = "explain"
     task_id: UUID | None = None
+    tool: Annotated[str, Field(min_length=1, max_length=80)] | None = None
     practice_id: UUID | None = None
     question_index: Annotated[int, Field(ge=0, le=19)] | None = None
 

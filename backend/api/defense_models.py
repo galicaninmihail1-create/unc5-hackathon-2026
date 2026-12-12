@@ -72,3 +72,34 @@ class DefensePracticeView(LobbyModel):
     status: Literal["ready", "stale"]
     basis: str
     prompts: list[DefensePrompt]
+
+
+class ProjectOutcomeWrite(LobbyModel):
+    expected_basis: str
+    defense: Literal["not_recorded", "confirmed_by_user"]
+    notes: Text
+
+
+class EpilogueTask(LobbyModel):
+    id: UUID
+    title: str
+    status: str
+    version: int
+
+
+class EpilogueView(LobbyModel):
+    project_id: UUID
+    state: Literal["working", "completed"]
+    outcome_id: UUID | None
+    completed_at: datetime | None
+    basis: str
+    plan_id: UUID | None
+    concept_id: UUID | None
+    goals: list[str]
+    submission: DefenseDeliveryView | None
+    defense: Literal["not_recorded", "confirmed_by_user"]
+    notes: str | None
+    confirmed_readiness: Literal["confirmed", "unconfirmed"]
+    requirements: list[DefenseRequirement]
+    results: list[DefenseResult]
+    tasks: list[EpilogueTask]

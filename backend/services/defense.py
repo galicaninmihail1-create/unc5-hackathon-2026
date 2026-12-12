@@ -85,6 +85,10 @@ def _projection(conn, project):
 
 def read(conn, project, actor, now):
     _actor(conn, project, actor, now)
+    return _current(conn, project)
+
+
+def _current(conn, project):
     snapshot = _projection(conn, project)
     row = conn.execute(
         """SELECT id,created_at,snapshot FROM defense_records

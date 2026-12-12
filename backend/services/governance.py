@@ -10,7 +10,7 @@ from uuid import uuid4
 from pydantic import ValidationError
 
 from backend.api.case_models import ApproveRequirements
-from backend.api.defense_models import DefenseSubmission
+from backend.api.defense_models import DefenseSubmission, ProjectOutcomeWrite
 from backend.api.external_processing_models import ExternalProjectChoice
 from backend.api.governance_models import (
     GovernanceCalendarReplan,
@@ -44,6 +44,7 @@ PAYLOADS = {
     "replan": GovernanceReplan,
     "external_transfer": ExternalProjectChoice,
     "submit_project": DefenseSubmission,
+    "finalize_project": ProjectOutcomeWrite,
     "requirements": ApproveRequirements,
     "concept": ConceptDecision,
     "roles": Decision,
@@ -134,6 +135,10 @@ def _electorate(conn, project, kind, payload):
 
 
 def _decision_source(conn, project, kind, payload):
+    if kind == "finalize_project":
+        from backend.services import epilogue
+
+        return epilogue.current(conn, project)["basis"]
     if kind in {"plan", "responsibility", "replan"}:
         draft = plan_version(conn, project, state="draft")
         current = plan_version(conn, project, state="approved")
@@ -730,6 +735,12 @@ class GovernanceService:
             grant = _grant(conn, project, payload["delegation_id"])
             self._revoke(conn, project, grant, state, now)
             return grant["id"]
+        if kind == "finalize_project":
+            from backend.services import epilogue
+
+            return epilogue.finish(
+                conn, project, actor, now, ProjectOutcomeWrite.model_validate(payload)
+            )
         if kind == "submit_project":
             from backend.services.defense import submit
 

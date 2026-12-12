@@ -104,3 +104,91 @@ def test_defense_practice_has_an_explicit_audience_and_submission_preserves_clai
         assert all(
             task["status"] != "done" for task in require(lead.get(path + "/plan"), 200)["tasks"]
         )
+
+
+def test_epilogue_records_human_completion_and_versioned_private_download(settings):
+    from test_conversations import messages, send, spaces
+    from test_governance import activate_collective, votes
+    from test_hako import run
+    from test_hako_dialogue import setup_dialogue
+    from test_planning import before_event
+
+    app, jobs, fake, worker = setup_dialogue(settings)
+    app.state.planning.clock = before_event
+    jobs.planning_clock = before_event
+    with browser(app) as lead, browser(app) as member, browser(app) as outside:
+        register(lead, "lead")
+        register(member, "member")
+        register(outside, "outside")
+        path, approved, (root, child) = materialize(lead, member=member)
+        base = path + "/defense"
+        governance = path + "/governance"
+        address = base + "/epilogue"
+        assert outside.get(address).status_code == 404
+        private = messages(path, spaces(member, path)["private"])
+        require(send(member, private, "private", "ONLY_PRIVATE_CONTENT"), 201)
+        working = require(member.get(address), 200)
+        assert working["state"] == "working" and working["outcome_id"] is None
+        assert working["plan_id"] == approved["id"] and working["submission"] is None
+        assert working["confirmed_readiness"] == "unconfirmed"
+        assert {task["id"] for task in working["tasks"]} == {root["id"], child["id"]}
+
+        draft = require(
+            member.get(
+                address + "/download", params={"format": "json", "expected_basis": working["basis"]}
+            ),
+            200,
+        )
+        assert draft == working
+        assert "ONLY_PRIVATE_CONTENT" not in str(draft)
+        delivery = require(lead.get(base), 200)
+        submission = offer(
+            lead,
+            governance,
+            "submit",
+            "submit_project",
+            {
+                "expected_plan_id": delivery["plan_id"],
+                "expected_requirements_revision_id": delivery["requirements_revision_id"],
+                "expected_basis": delivery["basis"],
+                "claimed_readiness": "partial",
+                "notes": "Explicit partial submission",
+            },
+        )
+        assert submission["status"] == "accepted"
+        published = require(lead.get(address), 200)
+        assert published["submission"]["submission_id"] == submission["result_ref"]
+        assert published["basis"] != working["basis"]
+        assert activate_collective([lead, member], governance)["status"] == "accepted"
+
+        proposal = offer(
+            lead,
+            governance,
+            "finalize",
+            "finalize_project",
+            {
+                "expected_basis": published["basis"],
+                "defense": "confirmed_by_user",
+                "notes": "User recorded the presentation. Some tasks remain unfinished.",
+            },
+        )
+        proposal = votes([lead, member], governance, proposal, ["yes", "yes"], "finish")
+        assert proposal["status"] == "accepted"
+        final = require(member.get(address), 200)
+        assert final["state"] == "completed" and final["outcome_id"] == proposal["result_ref"]
+        assert final["defense"] == "confirmed_by_user"
+        assert final["submission"]["claimed_readiness"] == "partial"
+        assert final["confirmed_readiness"] == "unconfirmed"
+        assert final["basis"] != published["basis"]
+        assert final["tasks"] == published["tasks"]
+        assert all(task["status"] != "done" for task in final["tasks"])
+        for basis, code in ((working["basis"], 409), (final["basis"], 200)):
+            artifact = member.get(
+                address + "/download", params={"format": "markdown", "expected_basis": basis}
+            )
+            assert artifact.status_code == code, artifact.text
+        assert artifact.headers["cache-control"] == "no-store"
+        assert artifact.headers["content-disposition"].endswith('.md"')
+        assert "ONLY_PRIVATE_CONTENT" not in artifact.text
+        assert not run(worker)
+        assert not fake.await_count

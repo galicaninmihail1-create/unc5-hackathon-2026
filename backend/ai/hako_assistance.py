@@ -108,6 +108,15 @@ def enforce_response(result: dict, policy: dict, facts: dict | None) -> dict:
     limited = policy.get("scope") == "guidance_only"
     if purpose == "decision_review":
         _verify_assessment(assessment, facts or {})
+        # The decision view is advisory prose and cannot carry a work artifact.
+        excerpts = [
+            result["body"],
+            assessment["next_step"],
+            *assessment["unknowns"],
+            *(item["implication"] for item in assessment["considerations"]),
+        ]
+        if any(_BLOCK.search(text) for text in excerpts):
+            raise InvalidAnalysis("help_artifact_boundary")
         return result | {"body": _render_assessment(result["body"], assessment)}
     if limited or purpose in {"work_help", "external_prompt", "defense_review"}:
         _verify_assistance(result["body"], structured, policy)

@@ -6,6 +6,7 @@ from sqlite3 import Connection, Row
 from uuid import UUID, uuid4
 
 from backend.ai.hako_conversation import ThreadKind
+from backend.database.defense import project_completed
 from backend.database.store import encode
 from backend.services import conversations, sync_publish
 from backend.services.errors import DomainError, not_found
@@ -54,6 +55,16 @@ def _has_current_source(conn: Connection, scope: conversations.ChatAccess, quest
         source = conversations._task(conn, scope, UUID(question["task_id"]))
     except DomainError:
         return False
+    if "source_blocker_id" in question.keys() and question["source_blocker_id"]:
+        if project_completed(conn, question["project_id"]):
+            return False
+        return _active_blocker(
+            conn,
+            question["project_id"],
+            question["task_id"],
+            question["member_id"],
+            question["source_blocker_id"],
+        )
     if (
         question["scenario"] == "critical_blocker"
         and conn.execute(
@@ -87,6 +98,20 @@ def _view(conn: Connection, scope: conversations.ChatAccess, row: Row) -> dict:
     return item
 
 
+def _active_blocker(conn, project, task, member, blocker):
+    return (
+        conn.execute(
+            """SELECT 1 FROM task_blockers b JOIN tasks t ON t.id=b.task_id
+           JOIN task_assignments a ON a.task_id=b.task_id AND a.project_id=b.project_id
+           WHERE b.id=? AND b.project_id=? AND b.task_id=? AND b.resolved_at IS NULL
+             AND a.membership_id=? AND a.ended=0
+             AND json_extract(t.data,'$.status') NOT IN ('done','canceled')""",
+            (blocker, project, task, member),
+        ).fetchone()
+        is not None
+    )
+
+
 def open_for_task(
     conn: Connection,
     project: str,
@@ -97,6 +122,8 @@ def open_for_task(
     scenario: str = "task_follow_up",
     now: datetime,
     command_key: str | None = None,
+    blocker_id: str | None = None,
+    task_version: int | None = None,
 ) -> dict:
     """Open or reuse a trusted self-only initiative, within the caller's write transaction."""
     body = SCENARIOS.get(scenario)
@@ -125,7 +152,13 @@ def open_for_task(
     if source.version != expected_source_version:
         raise DomainError("version_conflict", "Контекст задачи изменился.")
     member = str(scope.member.membership_id)
-    dedup = (member, scope.epoch, str(task_id), source.version, scenario)
+    if blocker_id and (
+        scenario != "critical_blocker"
+        or task_version is None
+        or not _active_blocker(conn, project, str(task_id), member, blocker_id)
+    ):
+        raise DomainError("context_changed", "Основание вопроса изменилось.")
+    dedup = (member, scope.epoch, str(task_id), task_version or source.version, scenario)
     request_key = "\x00open:" + command_key if command_key else None
     digest = hashlib.sha256(encode(dedup).encode()).hexdigest()
     if request_key:
@@ -184,6 +217,12 @@ def open_for_task(
            VALUES (?,?,?,?,?,?,?,?,'pending') RETURNING *""",
         (question, project, scope.thread_id, *dedup),
     ).fetchone()
+    if blocker_id:
+        conn.execute(
+            "UPDATE chat_mini_questions SET source_blocker_id=? WHERE question_id=?",
+            (blocker_id, question),
+        )
+        row = _question(conn, scope, question)
     if request_key:
         conn.execute(
             "INSERT INTO chat_mini_actions VALUES (?,?,?)", (question, request_key, digest)

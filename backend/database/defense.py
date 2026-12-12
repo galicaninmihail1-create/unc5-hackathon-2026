@@ -1,5 +1,7 @@
 """Human practice and submission snapshots tied to current project sources."""
 
+from sqlite3 import Connection
+
 DEFENSE_SCHEMA = (
     """CREATE TABLE defense_records (
         id TEXT PRIMARY KEY NOT NULL,
@@ -17,3 +19,19 @@ DEFENSE_SCHEMA = (
     )""",
     "CREATE INDEX defense_records_project ON defense_records(project_id,kind,created_at)",
 )
+
+
+OUTCOME_SCHEMA = """CREATE TABLE project_outcomes (
+    project_id TEXT PRIMARY KEY NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    id TEXT NOT NULL UNIQUE,
+    actor_id TEXT NOT NULL REFERENCES users(id),
+    completed_at INTEGER NOT NULL,
+    snapshot TEXT NOT NULL CHECK(json_valid(snapshot))
+)"""
+
+
+def project_completed(conn: Connection, project: str) -> bool:
+    return conn.execute("PRAGMA user_version").fetchone()[0] >= 29 and (
+        conn.execute("SELECT 1 FROM project_outcomes WHERE project_id=?", (project,)).fetchone()
+        is not None
+    )

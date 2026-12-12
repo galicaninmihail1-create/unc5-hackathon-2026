@@ -128,9 +128,14 @@ def project_context(
         task_id = guide.get("task_id") or source["task_id"]
         if not task_id:
             raise DomainError("work_package_task_required", "Укажите задачу рабочего пакета.", 422)
-        context["work_package"] = hako_work_package.issue(
-            conn, project, actor, task_id, kind="task"
+        manifest = hako_work_package.issue(
+            conn, project, actor, task_id, kind="task", tool=guide.get("tool")
         )["manifest"]
+        if not private:
+            manifest.pop("tool_declaration", None)
+        context["work_package"] = manifest
+    elif guide and guide.get("tool"):
+        raise DomainError("work_package_tool_scope", "Выберите подготовку внешнего промпта.", 422)
     if guide:
         if guide["purpose"] == "defense_review":
             from backend.services import defense

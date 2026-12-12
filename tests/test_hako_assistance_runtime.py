@@ -341,6 +341,8 @@ def test_upgrade_v25_keeps_project_order_and_rolls_back_on_invalid_ddl(settings,
         conn.execute("INSERT INTO hako_queue_turns VALUES (?, 7)", (project,))
         conn.execute("DROP TRIGGER protected_archive_no_new_lead")
         conn.execute("DROP TRIGGER protected_archive_no_lead_change")
+        conn.execute("ALTER TABLE chat_mini_questions DROP COLUMN source_blocker_id")
+        conn.execute("DROP TABLE project_outcomes")
         conn.execute("DROP TABLE guest_identities")
         conn.execute("DROP TABLE project_sealed_archives")
         conn.execute("DROP TABLE account_tombstones")
@@ -359,8 +361,63 @@ def test_upgrade_v25_keeps_project_order_and_rolls_back_on_invalid_ddl(settings,
     db.initialize()
     db.initialize()
     with db.transaction() as repo:
-        assert repo.connection.execute("PRAGMA user_version").fetchone() == (28,)
+        assert repo.connection.execute("PRAGMA user_version").fetchone() == (29,)
         assert repo.connection.execute("PRAGMA quick_check").fetchone() == ("ok",)
         assert repo.connection.execute("PRAGMA foreign_key_check").fetchall() == []
         assert repo.connection.execute("SELECT * FROM hako_queue_turns").fetchone() == (project, 7)
         assert repo.connection.execute("SELECT * FROM hako_actor_turns").fetchall() == []
+
+
+def test_external_prompt_uses_permitted_task_without_exposing_private_tool_declaration(settings):
+    app, _, fake, worker = setup_dialogue(settings)
+    with browser(app) as lead, browser(app) as participant:
+        register(lead, "lead")
+        register(participant, "worker")
+        path, _, (task, _) = materialize(lead, member=participant)
+        team = messages(path, spaces(lead, path)["team"])
+        private = messages(path, spaces(lead, path)["private"])
+        leaver_view = messages(path, spaces(participant, path)["team"])
+        response = lead.put(
+            path + "/skills/me/tools/cursor",
+            json={"availability": "available", "access": "paid", "expected_version": 0},
+        )
+        require(response, 200)
+        for channel in (private, team):
+            source = require(
+                send(lead, channel, "prompt", "Prepare an external developer prompt."), 201
+            )
+            intent = require(
+                guided(
+                    lead,
+                    channel,
+                    source,
+                    "prompt",
+                    purpose="external_prompt",
+                    task_id=task["id"],
+                    tool="cursor",
+                ),
+                202,
+            )
+            fake.return_value = assistance("external_prompt")
+            assert run(worker)
+            data = context(fake.await_args.args[0])["work_package"]
+            assert data["sources"]["task_id"] == task["id"]
+            assert data["target"] == "cursor" and data["task"]["title"] == task["title"]
+            assert ("tool_declaration" in data) == (channel == private)
+            assert "Следующий" in response_body(lead, channel, intent)
+        unrelated = require(
+            send(participant, leaver_view, "prompt", "Request a private task package."), 201
+        )
+        assert (
+            guided(
+                participant,
+                leaver_view,
+                unrelated,
+                "other-task",
+                purpose="external_prompt",
+                task_id=task["id"],
+                tool="cursor",
+            ).status_code
+            == 404
+        )
+        assert fake.await_count == 2

@@ -13,7 +13,7 @@ from typing import Any
 from backend.database.account_lifecycle import ACCOUNT_LIFECYCLE_SCHEMA
 from backend.database.cases import CASE_SCHEMA
 from backend.database.conversations import CHAT_SCHEMA
-from backend.database.defense import DEFENSE_SCHEMA
+from backend.database.defense import DEFENSE_SCHEMA, OUTCOME_SCHEMA
 from backend.database.discussions import DISCUSSION_SCHEMA
 from backend.database.disputes import DISPUTE_CONTINUATION_SCHEMA, DISPUTE_SCHEMA
 from backend.database.execution import EXECUTION_SCHEMA, PROBLEM_EPISODE_SCHEMA
@@ -48,7 +48,7 @@ from backend.services.errors import DomainError, not_found
 project_scope: ContextVar[tuple[str, str, str] | None] = ContextVar("project_scope", default=None)
 
 TABLES = frozenset({"projects", "tasks", "sprints", "ceremonies", "coach_replies"})
-SCHEMA_VERSION = 28
+SCHEMA_VERSION = 29
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS projects (
@@ -457,6 +457,13 @@ class Database:
                 connection.execute(GUEST_SCHEMA)
                 if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
                     raise RuntimeError("Guest migration left broken foreign keys")
+            if version < 29 <= SCHEMA_VERSION:
+                connection.execute(OUTCOME_SCHEMA)
+                connection.execute(
+                    "ALTER TABLE chat_mini_questions ADD COLUMN source_blocker_id TEXT"
+                )
+                if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                    raise RuntimeError("Project outcome migration left broken foreign keys")
             if version != SCHEMA_VERSION:
                 connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 

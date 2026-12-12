@@ -17,6 +17,7 @@ from backend.ai.hako_context import check_material
 from backend.ai.hako_core import prompt_versions
 from backend.ai.launch_analysis import build_launch_context
 from backend.config import Settings
+from backend.database.defense import project_completed
 from backend.database.hako import context_versions, daily_reserved_calls
 from backend.database.launch import operation_versions
 from backend.database.membership import active_role
@@ -89,6 +90,8 @@ class PreparedContext:
 
 
 def fresh(conn: Connection, job: Row, settings: Settings, *, task: dict | None = None) -> bool:
+    if job["operation"] != "conversation" and project_completed(conn, job["project_id"]):
+        return False
     payload = json.loads(job["input"])
     if job["operation"] == "conversation":
         try:
@@ -309,7 +312,9 @@ class JobService:
                 self._bind_key(conn, project, key, case_id, force, existing["id"])
             return job_view(conn, existing, self.settings)
         state, error = "queued", None
-        if not self.settings.case_ai_available():
+        if project_completed(conn, project):
+            state, error = "failed", "ai_unavailable"
+        elif not self.settings.case_ai_available():
             state, error = "failed", "ai_disabled"
         elif (
             conn.execute(
@@ -639,14 +644,19 @@ class JobService:
             return False
         if limit <= 1:
             return True
+        unfinished = ""
+        if conn.execute("PRAGMA user_version").fetchone()[0] >= 29:
+            unfinished = """AND NOT EXISTS (
+                SELECT 1 FROM project_outcomes o WHERE o.project_id=p.id
+            )"""
         due = conn.execute(
-            """SELECT p.id,count(*) AS participants FROM projects p
+            f"""SELECT p.id,count(*) AS participants FROM projects p
                JOIN project_memberships m ON m.project_id=p.id
                WHERE m.state='active' AND m.role IN ('member','teamlead')
                  AND unixepoch(json_extract(p.data,'$.event.defense_at')) BETWEEN ? AND ?
                  AND EXISTS (SELECT 1 FROM plan_versions v
                              WHERE v.project_id=p.id AND v.state='approved')
-               GROUP BY p.id""",
+                 {unfinished} GROUP BY p.id""",
             (now, now + DEFENSE_HORIZON_SECONDS),
         ).fetchall()
         if not due:

@@ -20,6 +20,7 @@ from backend.api.plan_models import ApprovePlan, DraftWrite, PlanContent, Planne
 from backend.api.result_models import EvidenceWrite, ResultWrite, ReviewWrite
 from backend.api.verification_models import CriticalDecisionWrite
 from backend.config import Settings
+from backend.database.defense import project_completed
 from backend.database.governance import own_project
 from backend.database.launch import candidate_case_id, effective_case_id, participants
 from backend.database.membership import active_role, record_event
@@ -1205,8 +1206,9 @@ class PlanningService:
                 kind in {"blocker_added", "blocker_recurred"}
                 and task["priority"] == "critical"
                 and conn.execute("PRAGMA user_version").fetchone()[0] >= 25
+                and not project_completed(conn, project)
             ):
-                _propose_critical_follow_up(conn, project, task, at)
+                _propose_critical_follow_up(conn, project, task, links[0]["id"], at)
             result = PlannedTask.model_validate(
                 _public_task(_require_working_task(conn, project, task_id))
             ).model_dump(mode="json", exclude_unset=True)
@@ -1263,7 +1265,7 @@ def _has_independent_review(conn, task, revision, member):
     )
 
 
-def _propose_critical_follow_up(conn, project, task, at):
+def _propose_critical_follow_up(conn, project, task, blocker, at):
     from backend.services import hako_mini
 
     assignee = conn.execute(
@@ -1274,6 +1276,9 @@ def _propose_critical_follow_up(conn, project, task, at):
         (project, task["assignee_membership_id"], task["plan_id"]),
     ).fetchone()
     if assignee:
+        source_basis = {}
+        if conn.execute("PRAGMA user_version").fetchone()[0] >= 29:
+            source_basis = {"blocker_id": blocker, "task_version": task["version"] + 1}
         before = conn.row_factory
         try:
             hako_mini.open_for_task(
@@ -1284,6 +1289,7 @@ def _propose_critical_follow_up(conn, project, task, at):
                 assignee[1],
                 scenario="critical_blocker",
                 now=datetime.fromisoformat(at),
+                **source_basis,
             )
         finally:
             conn.row_factory = before

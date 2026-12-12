@@ -123,3 +123,30 @@ def test_critical_blocker_opens_a_private_follow_up_without_changing_work(settin
         assert require(reviewer.get(endpoint), 200) == []
         require(resolve(lead, url, card["execution"]["blockers"][0]["id"], 3), 200)
         assert require(lead.get(endpoint), 200)[0]["state"] == "stale"
+
+
+def test_follow_ups_track_individual_open_blockers_and_deduplicate_replays(settings):
+    from test_execution import add, resolve
+    from test_verification import critical_plan
+
+    app = create_app(settings)
+    with browser(app) as lead, browser(app) as reviewer:
+        register(lead, "lead")
+        person = register(reviewer, "reviewer").json()["id"]
+        path, _, (task, _) = materialize(lead, member=reviewer, change=critical_plan(lead, person))
+        url, mini = route(path, task), path + "/mini-dialogues"
+        require(decision(lead, url, "start", 1), 200)
+        card = require(add(lead, url, 2, "First distinct obstacle"), 200)
+        first = require(lead.get(mini), 200)[0]
+        blocker = card["execution"]["blockers"][0]["id"]
+        require(add(lead, url, 2, "First distinct obstacle"), 200)
+        assert require(lead.get(mini), 200) == [first]
+        require(add(lead, url, 3, "Second distinct obstacle"), 200)
+        second, previous = require(lead.get(mini), 200)
+        assert previous == first and second["question_id"] != first["question_id"]
+        require(resolve(lead, url, blocker, 4), 200)
+        unresolved, resolved = require(lead.get(mini), 200)
+        assert unresolved["question_id"] == second["question_id"]
+        assert (unresolved["state"], resolved["state"]) == ("pending", "stale")
+        assert "source_blocker_id" not in unresolved and "source_blocker_id" not in resolved
+        assert require(reviewer.get(mini), 200) == []

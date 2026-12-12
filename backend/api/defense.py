@@ -1,15 +1,21 @@
 """Project evidence and explicitly started private or team defense practice."""
 
 from time import time
+from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query, Response
 
 from backend.api.auth import Auth, CookieToken, CurrentUser, require_csrf
-from backend.api.defense_models import DefensePracticeView, DefensePracticeWrite, DefenseView
+from backend.api.defense_models import (
+    DefensePracticeView,
+    DefensePracticeWrite,
+    DefenseView,
+    EpilogueView,
+)
 from backend.api.hako import Key
 from backend.api.planning import ERRORS, require_project_member
-from backend.services import defense, sync_feed
+from backend.services import defense, epilogue, sync_feed
 
 router = APIRouter(
     prefix="/projects/{project_id}/defense",
@@ -49,3 +55,34 @@ def read_practice(
         return defense.read_practice(
             repo.connection, str(project_id), user.id, str(session_id), int(time())
         )
+
+
+@router.get("/epilogue", response_model=EpilogueView)
+def read_epilogue(project_id: UUID, user: CurrentUser, token: CookieToken, auth: Auth):
+    with auth.database.transaction() as repo:
+        sync_feed.authenticate(repo.connection, user.id, token)
+        return epilogue.projection(repo.connection, str(project_id), user.id, int(time()))
+
+
+@router.get("/epilogue/download")
+def download_epilogue(
+    project_id: UUID,
+    format: Literal["json", "markdown"],
+    expected_basis: Annotated[str, Query(min_length=64, max_length=64)],
+    user: CurrentUser,
+    token: CookieToken,
+    auth: Auth,
+):
+    with auth.database.transaction() as repo:
+        sync_feed.authenticate(repo.connection, user.id, token)
+        content, media_type, extension = epilogue.download(
+            repo.connection, str(project_id), user.id, int(time()), format, expected_basis
+        )
+    return Response(
+        content=content,
+        media_type=media_type,
+        headers={
+            "Content-Disposition": f'attachment; filename="hakai-epilogue.{extension}"',
+            "Cache-Control": "no-store",
+        },
+    )
