@@ -59,6 +59,8 @@ class Settings:
     hako_queue_limit: int = 50
     hako_concurrency: int = 1
     hako_max_attempts: int = 3
+    hako_review_interval_seconds: int = 300
+    hako_defense_audit_lead_seconds: int = 3600
 
     def case_ai_available(self) -> bool:
         return self.hako_enabled and not self.ai_disabled and self.gigachat_free_quota_confirmed
@@ -96,6 +98,10 @@ class Settings:
             hako_queue_limit=_integer("HAKO_QUEUE_LIMIT", 50, 1, 1000),
             hako_concurrency=_integer("HAKO_CONCURRENCY", 1, 1, 8),
             hako_max_attempts=_integer("HAKO_MAX_ATTEMPTS", 3, 1, 3),
+            hako_review_interval_seconds=_integer("HAKO_REVIEW_INTERVAL_SECONDS", 300, 30, 3600),
+            hako_defense_audit_lead_seconds=_integer(
+                "HAKO_DEFENSE_AUDIT_LEAD_SECONDS", 3600, 60, 86400
+            ),
             gigachat_free_quota_confirmed=(
                 os.getenv("GIGACHAT_FREE_QUOTA_CONFIRMED", "false").strip().lower() == "true"
             ),

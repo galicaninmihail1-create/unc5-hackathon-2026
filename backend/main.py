@@ -21,6 +21,7 @@ from backend.api.archive_policy import require_project_write_scope
 from backend.api.routes import router
 from backend.config import Settings
 from backend.database.store import Database
+from backend.services import hako_proactive
 from backend.services.auth import AuthService
 from backend.services.cases import CaseService
 from backend.services.coach import CoachService
@@ -69,8 +70,21 @@ def create_app(
                     except sqlite3.OperationalError:
                         logger.warning("Governance queue database unavailable")
 
+        async def review_project_deadlines():
+            while not stop.is_set():
+                try:
+                    await asyncio.wait_for(
+                        stop.wait(), timeout=settings.hako_review_interval_seconds
+                    )
+                except TimeoutError:
+                    try:
+                        await asyncio.to_thread(hako_proactive.scan, database, settings)
+                    except sqlite3.OperationalError:
+                        logger.warning("Project deadline review database unavailable")
+
         async with asyncio.TaskGroup() as tasks:
             tasks.create_task(finalize_governance())
+            tasks.create_task(review_project_deadlines())
             try:
                 yield
             finally:

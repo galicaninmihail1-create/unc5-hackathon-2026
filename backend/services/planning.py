@@ -1206,6 +1206,19 @@ class PlanningService:
                 and not project_completed(conn, project)
             ):
                 _propose_critical_follow_up(conn, project, task, links[0]["id"], at)
+            if task["priority"] == "critical" and kind in {
+                "blocker_added",
+                "blocker_recurred",
+                "blocker_resolved",
+            }:
+                from backend.services.hako_proactive import review_critical_change
+
+                review_critical_change(
+                    conn,
+                    project,
+                    int(datetime.fromisoformat(at).timestamp()),
+                    self.settings.hako_defense_audit_lead_seconds,
+                )
             result = PlannedTask.model_validate(
                 _public_task(_require_working_task(conn, project, task_id))
             ).model_dump(mode="json", exclude_unset=True)

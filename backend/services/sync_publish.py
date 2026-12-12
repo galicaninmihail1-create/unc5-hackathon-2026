@@ -57,9 +57,13 @@ PROJECT_ALERTS = {
     "hako_proposal_ready": ("hako_proposal_ready", "info"),
     "hako_failed": ("hako_failed", "warning"),
 }
+SCHEDULED_ALERTS = frozenset(
+    {"defense_review_due", "defense_critical_risk", "critical_blocker_reminder"}
+)
+
 NOTIFICATION_KINDS = frozenset(
     kind for kind, _ in (*TASK_ALERTS.values(), *PROJECT_ALERTS.values())
-)
+) | (SCHEDULED_ALERTS - {"defense_critical_risk"})
 GROUPABLE = {"task_completed", "task_started", "milestone_confirmed", "blocker_resolved"}
 REVIEW_EVENTS = {
     "assignment_changed",
@@ -233,7 +237,19 @@ def task_links(conn: Connection, project: str) -> dict:
 
 
 def _notify(
-    conn, project, target, info, event_id, activity, kind, severity, object_id, task_id, at
+    conn,
+    project,
+    target,
+    info,
+    event_id,
+    activity,
+    kind,
+    severity,
+    object_id,
+    task_id,
+    at,
+    *,
+    affected=(),
 ):
     user, _, epoch, disabled, frequency = info
     if severity != "critical" and kind in disabled:
@@ -253,8 +269,8 @@ def _notify(
         else None
     )
     basis = {"template": kind}
-    if task_id:
-        basis["affected_task_ids"] = [task_id]
+    if task_id or affected:
+        basis["affected_task_ids"] = list(affected) or [task_id]
     recent = None
     if group:
         recent = conn.execute(
@@ -295,6 +311,37 @@ def _notify(
         )
     publish(
         conn, project, personal(target), "notifications_changed", None, None, None, str(uuid4()), at
+    )
+
+
+def addressed_notice(
+    conn: Connection,
+    project: str,
+    member: str,
+    recipient,
+    event_id: str,
+    kind: str,
+    severity: str,
+    at: str,
+    *,
+    task_id: str | None = None,
+    affected=(),
+) -> None:
+    if kind not in SCHEDULED_ALERTS:
+        raise ValueError("Unregistered scheduled notification")
+    _notify(
+        conn,
+        project,
+        member,
+        recipient,
+        event_id,
+        0,
+        kind,
+        severity,
+        task_id or project,
+        task_id,
+        at,
+        affected=affected,
     )
 
 
