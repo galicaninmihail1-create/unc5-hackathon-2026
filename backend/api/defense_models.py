@@ -95,6 +95,28 @@ class DefensePrompt(LobbyModel):
     result_id: UUID | None = None
 
 
+class DefensePackageTask(LobbyModel):
+    id: UUID
+    title: str
+    expected_result: str
+    status: str
+    version: int
+
+
+class DefensePackageView(LobbyModel):
+    scope: Literal["private", "team"]
+    plan_id: UUID
+    requirements_revision_id: UUID | None
+    submission_deadline: datetime | None
+    defense_at: datetime | None
+    basis: str
+    confirmed_readiness: Literal["confirmed", "unconfirmed"]
+    tasks: list[DefensePackageTask]
+    requirements: list[DefenseRequirement]
+    results: list[DefenseResult]
+    practice_prompts: list[DefensePrompt]
+
+
 class DefensePracticeView(LobbyModel):
     session_id: UUID
     scope: Literal["private", "team"]

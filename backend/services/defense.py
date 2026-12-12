@@ -186,6 +186,51 @@ def _prompt_data(snapshot):
     return questions[:20]
 
 
+def preparation_package(conn, project, actor, scope, now):
+    member, role, epoch = _actor(conn, project, actor, now)
+    if scope == "private" and role == "mentor":
+        raise not_found("Личный пакет защиты")
+    work = verification_context(conn, project)
+    readiness = _projection(conn, project, work)
+    if readiness["plan_id"] is None:
+        raise DomainError("plan_required", "Утвердите рабочий план проекта.")
+    tasks = work[2].values()
+    if scope == "private":
+        tasks = [
+            task
+            for task in tasks
+            if member == task["assignee_membership_id"]
+            or member in task["additional_assignee_membership_ids"]
+            or (task["current_result"] or {}).get("author_membership_id") == member
+        ]
+    relevant = {task["id"] for task in tasks}
+    requirements = {row["id"] for task in tasks for row in task["result_requirement_basis"]}
+    selected = {
+        "requirements": [
+            item
+            for item in readiness["requirements"]
+            if scope == "team" or item["requirement_id"] in requirements
+        ],
+        "results": [item for item in readiness["results"] if item["task_id"] in relevant],
+    }
+    package = {
+        "scope": scope,
+        "plan_id": readiness["plan_id"],
+        "requirements_revision_id": readiness["requirements_revision_id"],
+        "submission_deadline": event_data(conn, project).get("submission_deadline"),
+        "defense_at": readiness["defense_at"],
+        "confirmed_readiness": readiness["confirmed_readiness"],
+        "tasks": [
+            select_fields(item, ("id", "title", "expected_result", "status", "version"))
+            for item in tasks
+        ],
+        "practice_prompts": _prompt_data(selected),
+        **selected,
+    }
+    check_material(package)
+    return package | {"basis": _digest([[member, epoch, role], package])}
+
+
 def practice(conn, project, actor, key, body, now):
     member, role, epoch = _actor(conn, project, actor, now)
     if role == "mentor" and body.scope == "team":

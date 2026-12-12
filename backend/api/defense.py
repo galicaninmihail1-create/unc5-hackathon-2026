@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, Query, Response
 from backend.api.auth import Auth, CookieToken, CurrentUser, require_csrf
 from backend.api.defense_models import (
     DefenseAuditView,
+    DefensePackageView,
     DefensePracticeView,
     DefensePracticeWrite,
     DefenseView,
@@ -16,8 +17,10 @@ from backend.api.defense_models import (
     ProjectArchiveWrite,
 )
 from backend.api.hako import Key
+from backend.api.hako_memory import prevent_caching
 from backend.api.planning import ERRORS, require_project_member
 from backend.services import defense, epilogue, sync_feed
+from backend.services.errors import DomainError
 
 router = APIRouter(
     prefix="/projects/{project_id}/defense",
@@ -39,6 +42,48 @@ def audit(project_id: UUID, user: CurrentUser, token: CookieToken, auth: Auth):
     with auth.database.transaction() as repo:
         sync_feed.authenticate(repo.connection, user.id, token)
         return defense.audit(repo.connection, str(project_id), user.id, int(time()))
+
+
+@router.get("/package", response_model=DefensePackageView, dependencies=[Depends(prevent_caching)])
+def read_package(
+    project_id: UUID,
+    scope: Literal["private", "team"],
+    user: CurrentUser,
+    token: CookieToken,
+    auth: Auth,
+):
+    with auth.database.transaction() as repo:
+        sync_feed.authenticate(repo.connection, user.id, token)
+        return defense.preparation_package(
+            repo.connection, str(project_id), user.id, scope, int(time())
+        )
+
+
+@router.get("/package/download")
+def download_package(
+    project_id: UUID,
+    scope: Literal["private", "team"],
+    expected_basis: Annotated[str, Query(min_length=64, max_length=64)],
+    user: CurrentUser,
+    token: CookieToken,
+    auth: Auth,
+):
+    with auth.database.transaction() as repo:
+        sync_feed.authenticate(repo.connection, user.id, token)
+        snapshot = defense.preparation_package(
+            repo.connection, str(project_id), user.id, scope, int(time())
+        )
+        if snapshot["basis"] != expected_basis:
+            raise DomainError("version_conflict", "Основания пакета защиты изменились.")
+        body = DefensePackageView.model_validate(snapshot).model_dump_json(indent=2)
+    return Response(
+        content=body,
+        media_type="application/json",
+        headers={
+            "Content-Disposition": 'attachment; filename="hakai-defense.json"',
+            "Cache-Control": "no-store",
+        },
+    )
 
 
 @router.post("/practice", response_model=DefensePracticeView, status_code=201)

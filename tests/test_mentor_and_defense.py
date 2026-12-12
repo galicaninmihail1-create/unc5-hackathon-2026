@@ -324,3 +324,43 @@ def test_defense_audit_uses_current_evidence_and_scoped_access(settings, monkeyp
         after = require(member.get(endpoint), 200)
         assert after["critical_blockers"] == []
         assert after["confirmed_readiness"] == "unconfirmed"
+
+
+def test_defense_packages_follow_actual_responsibility_and_stale_claims(settings):
+    from test_execution import decision, route
+    from test_results import reviewer_plan
+
+    app = create_app(settings)
+    with browser(app) as lead, browser(app) as member, browser(app) as outsider:
+        register(lead, "lead")
+        reviewer = register(member, "member").json()["id"]
+        register(outsider, "other")
+
+        def assign(path, req, owner, plan):
+            reviewer_plan(lead, reviewer)(path, req, owner, plan)
+            roster = require(lead.get(path + "/members"), 200)
+            plan["tasks"][1]["assignee_membership_id"] = next(
+                row["id"] for row in roster if row["user_id"] == reviewer
+            )
+
+        path, _, (root, child) = materialize(lead, member=member, change=assign)
+        address = path + "/defense/package"
+        assert outsider.get(address, params={"scope": "team"}).status_code == 404
+        personal = {"scope": "private"}
+        first = require(lead.get(address, params=personal), 200)
+        second = require(member.get(address, params=personal), 200)
+        team = require(member.get(address, params={"scope": "team"}), 200)
+        assert [row["id"] for row in first["tasks"]] == [root["id"]]
+        assert [row["id"] for row in second["tasks"]] == [child["id"]]
+        assert [row["id"] for row in team["tasks"]] == [root["id"], child["id"]]
+        assert first["results"] == second["results"] == team["results"] == []
+        assert first["confirmed_readiness"] == "unconfirmed"
+
+        download = address + "/download"
+        params = dict(personal, expected_basis=first["basis"])
+        assert member.get(download, params=params).status_code == 409
+        file = lead.get(download, params=params)
+        assert file.headers["cache-control"] == "no-store"
+        assert require(file, 200) == first
+        require(decision(lead, route(path, root), "defer", 1), 200)
+        assert lead.get(download, params=params).status_code == 409
