@@ -1,0 +1,104 @@
+{
+  "generated_at": "2026-12-12T04:02:33+00:00",
+  "product_base": "0f2a2d7cd854813fc4fbee1268580b13c4d5d797",
+  "harness_commit": "4531483a6a804859ad398ec2ab36a87d21426dc2",
+  "status": "BLOCKED",
+  "blocker": "Frontend has no login screen and does not send X-Hakai-CSRF; UI writes are rejected with 403 while the same write with the header succeeds.",
+  "checks": [
+    {
+      "name": "landing_renders",
+      "status": "PASS",
+      "detail": "SprintMind"
+    },
+    {
+      "name": "unauthenticated_state",
+      "status": "PASS",
+      "detail": {
+        "http_401": true,
+        "login_controls": 0,
+        "body_excerpt": "SprintMind\n\nВойдите в аккаунт.\n\nПовторить попытку"
+      }
+    },
+    {
+      "name": "session_cookie_shared_with_ui",
+      "status": "PASS",
+      "detail": {
+        "register": 201,
+        "projects_200": true,
+        "cookies": [
+          "hakai_session"
+        ],
+        "body_excerpt": "SprintMind\nПроекты\nРабочее пространство\nСоздайте первый проект\nНазвание проекта\nНачать с наставником"
+      }
+    },
+    {
+      "name": "ui_create_without_csrf",
+      "status": "PASS",
+      "detail": {
+        "pre_create_body": "SprintMind\nПроекты\nРабочее пространство\nСоздайте первый проект\nНазвание проекта\nНачать с наставником",
+        "requests": 4,
+        "new_responses": 4,
+        "post_status": 403,
+        "alert": "Запрос не прошёл проверку CSRF."
+      }
+    },
+    {
+      "name": "same_write_with_csrf",
+      "status": "PASS",
+      "detail": {
+        "status": 201
+      }
+    }
+  ],
+  "failure": null,
+  "console": [
+    {
+      "type": "error",
+      "text": "Failed to load resource: the server responded with a status of 401 (Unauthorized)"
+    },
+    {
+      "type": "error",
+      "text": "Failed to load resource: the server responded with a status of 403 (Forbidden)"
+    }
+  ],
+  "api_calls": [
+    {
+      "method": "GET",
+      "url": "http://127.0.0.1:5173/api/v1/projects?limit=100&offset=0",
+      "status": 401
+    },
+    {
+      "method": "POST",
+      "url": "http://127.0.0.1:5173/api/v1/auth/register",
+      "status": 201
+    },
+    {
+      "method": "GET",
+      "url": "http://127.0.0.1:5173/api/v1/projects?limit=100&offset=0",
+      "status": 200
+    },
+    {
+      "method": "POST",
+      "url": "http://127.0.0.1:5173/api/v1/projects",
+      "status": 403
+    },
+    {
+      "method": "POST",
+      "url": "http://127.0.0.1:5173/api/v1/projects",
+      "status": 201
+    }
+  ],
+  "screenshots": [
+    "01_landing.png",
+    "02_projects_unauth.png",
+    "03_projects_authenticated.png",
+    "04_create_csrf_error.png"
+  ],
+  "not_run": [
+    "full browser product flow with roles, lobby, plan and task execution",
+    "visual layout review on mobile and reduced motion",
+    "real AI answers in the browser"
+  ],
+  "backend_log_tail": "INFO:     Started server process [55902]\nINFO:     Waiting for application startup.\nINFO:     Application startup complete.\nINFO:     Uvicorn running on http://127.0.0.1:8000 (Press CTRL+C to quit)\nINFO:     127.0.0.1:53024 - \"GET /api/v1/health HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53034 - \"GET /api/v1/projects?limit=100&offset=0 HTTP/1.1\" 401 Unauthorized\nINFO:     127.0.0.1:53035 - \"POST /api/v1/auth/register HTTP/1.1\" 201 Created\nINFO:     127.0.0.1:53037 - \"GET /api/v1/projects?limit=100&offset=0 HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53038 - \"POST /api/v1/projects HTTP/1.1\" 403 Forbidden\nINFO:     127.0.0.1:53039 - \"POST /api/v1/projects HTTP/1.1\" 201 Created\nINFO:     Shutting down\nINFO:     Waiting for application shutdown.\nINFO:     Application shutdown complete.\nINFO:     Finished server process [55902]\n",
+  "frontend_log_tail": "\n> sprintmind-frontend@0.1.0 dev\n> vite --host 127.0.0.1 --port 5173 --strictPort\n\n(node:55930) [DEP0205] DeprecationWarning: `module.register()` is deprecated. Use `module.registerHooks()` instead.\n(Use `node --trace-deprecation ...` to show where the warning was created)\n\n  VITE v6.4.6  ready in 97 ms\n\n  ➜  Local:   http://127.0.0.1:5173/\n"
+}

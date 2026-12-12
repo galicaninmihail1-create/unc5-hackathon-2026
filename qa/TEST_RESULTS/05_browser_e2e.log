@@ -1,0 +1,6 @@
+PASS  landing_renders
+PASS  unauthenticated_state
+PASS  session_cookie_shared_with_ui
+PASS  ui_create_without_csrf
+PASS  same_write_with_csrf
+status=BLOCKED, evidence=qa/evidence/browser/E2E_RESULT.json
