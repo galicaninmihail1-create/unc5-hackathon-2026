@@ -7,6 +7,7 @@ from uuid import UUID
 from pydantic import Field, JsonValue
 
 from backend.api.lobby_models import Instant, LobbyModel, Version
+from backend.api.plan_models import Intervals
 
 Mode = Literal["solo", "teamlead", "collective", "delegated"]
 Vote = Literal["yes", "no", "abstain"]
@@ -75,6 +76,17 @@ class GovernanceResponsibility(GovernanceRecipient):
 
 class GovernanceReplan(GovernanceResponsibility):
     field: Literal["responsibility"] = "responsibility"
+
+
+class GovernanceCalendarReplan(LobbyModel):
+    field: Literal["calendar"]
+    task_id: UUID
+    expected_version: Version
+    planned_start: Instant | None
+    planned_end: Instant | None
+    deadline: Instant | None
+    work_intervals: Intervals
+    reason: Reason
 
 
 class GovernanceReviewer(GovernanceRecipient):

@@ -72,7 +72,7 @@ def _require_basis(conn: Connection, project: str) -> dict:
 
 
 def _validate(
-    conn: Connection, project: str, current: dict, plan: PlanContent, as_of: datetime
+    conn: Connection, project: str, current: dict, plan: PlanContent, as_of: datetime | None
 ) -> dict:
     return validate_plan(
         plan,
@@ -529,7 +529,9 @@ class PlanningService:
         status = task["execution"]["work_status"]
         if status not in {"todo", "in_progress", "deferred"}:
             raise DomainError("invalid_transition", "Назначение для текущего статуса недоступно.")
-        row = conn.execute("SELECT version FROM task_assignments WHERE task_id=?", (task_id,))
+        row = conn.execute(
+            "SELECT version FROM task_assignments WHERE task_id=?", (task_id,)
+        ).fetchone()
         assign(conn, project, actor, task_id, target, row[0] if row else 0)
         record_task_change(
             repo,
@@ -540,6 +542,77 @@ class PlanningService:
             previous_work_status=status,
             reason=payload["reason"],
             links=[{"kind": "membership", "id": target}],
+            previous_status=task["status"],
+            new_status=task["status"],
+        )
+        return task_id
+
+    def reschedule(self, repo: Repository, project: str, actor: str, payload: dict) -> str:
+        conn = repo.connection
+        task_id = payload["task_id"]
+        task = _require_working_task(conn, project, task_id)
+        if task["version"] != payload["expected_version"]:
+            raise DomainError("version_conflict", "Обновите версию задачи.")
+        status = task["execution"]["work_status"]
+        if status not in {"todo", "deferred"}:
+            raise DomainError("invalid_transition", "Календарь текущей задачи уже зафиксирован.")
+        approved = plan_version(conn, project, state="approved")
+        current = _require_basis(conn, project)
+        if approved["basis"] != current:
+            raise DomainError("plan_stale", "Сначала актуализируйте основания плана.")
+
+        calendar_fields = ("planned_start", "planned_end", "deadline", "work_intervals")
+        patch = {key: payload[key] for key in calendar_fields}
+        plan = approved["data"]
+        live = {
+            item["local_id"]: item
+            for item in _working_tasks(conn, project)
+            if item["plan_id"] == approved["id"]
+        }
+        for item in plan["tasks"]:
+            stored = live[item["local_id"]]
+            item.update({key: stored.get(key) for key in calendar_fields})
+            if assignee := stored["assignee_membership_id"]:
+                item["assignee_membership_id"] = assignee
+        original = PlanContent.model_validate(plan)
+        candidate = next(item for item in plan["tasks"] if item["local_id"] == task["local_id"])
+        candidate.update(patch)
+        modified = PlanContent.model_validate(plan)
+        selected = next(item for item in modified.tasks if item.local_id == task["local_id"])
+        start = selected.planned_start or min(
+            (part.start for part in selected.work_intervals), default=None
+        )
+        if start is not None and start < self.clock():
+            raise DomainError("calendar_in_past", "Выберите будущее рабочее окно.")
+
+        before = _validate(conn, project, current, original, None)
+        after = _validate(conn, project, current, modified, None)
+        known_errors = {encode(error) for error in before["errors"]}
+        if any(
+            error.get("task_id") == selected.local_id or encode(error) not in known_errors
+            for error in after["errors"]
+        ):
+            raise DomainError(
+                "calendar_replan_invalid", "Расписание несовместимо с рабочим планом."
+            )
+        end = selected.planned_end or max(
+            (part.end for part in selected.work_intervals), default=None
+        )
+        record = repo.get("tasks", task_id)
+        record.update(patch)
+        record.update(
+            planned_start=start.isoformat() if start else None,
+            planned_end=end.isoformat() if end else None,
+        )
+        record_task_change(
+            repo,
+            record,
+            actor,
+            "calendar_replanned",
+            now(),
+            previous_work_status=status,
+            reason=payload["reason"],
+            links=[],
             previous_status=task["status"],
             new_status=task["status"],
         )

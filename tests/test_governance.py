@@ -323,3 +323,64 @@ def test_collective_reviewer_election_excludes_parties_and_reveals_no_history(se
         )
         assert settled["status"] == "under_review"
         assert mentor.get(group + "/messages").status_code == 404
+
+
+def test_calendar_replan_checks_votes_consent_conflicts_and_current_plan(settings):
+    from test_execution import materialize
+    from test_planning import minute, window
+
+    app = create_app(settings)
+    with browser(app) as lead, browser(app) as member:
+        register(lead, "lead")
+        register(member, "member")
+        path, approved, (root, child) = materialize(lead, member=member)
+        governance = path + "/governance"
+        assert activate_collective([lead, member], governance)["status"] == "accepted"
+        payload = {
+            "field": "calendar",
+            "task_id": child["id"],
+            "expected_version": 1,
+            "planned_start": minute(35),
+            "planned_end": minute(55),
+            "deadline": minute(55),
+            "work_intervals": [window(35, 55)],
+            "reason": "Move the check after the handoff",
+        }
+
+        def proposal(key, **overrides):
+            return offer(member, governance, key, "replan", payload | overrides)
+
+        reject = proposal("refused")
+        reject = votes([lead, member], governance, reject, ["yes", "no"], "denied-replan")
+        assert reject["status"] == "rejected"
+        invalid = proposal(
+            "overlap",
+            planned_start=minute(10),
+            planned_end=minute(45),
+            work_intervals=[window(10, 45)],
+        )
+        invalid = votes([lead, member], governance, invalid, ["yes", "yes"], "overlap-vote")
+        invalid = action(lead, governance, invalid, "responsibility", "overlap-confirm")
+        assert (invalid["status"], invalid["error_code"]) == ("blocked", "calendar_replan_invalid")
+
+        requested = proposal("calendar")
+        competing = proposal("competing", planned_start=minute(34), work_intervals=[window(34, 55)])
+        requested = votes([lead, member], governance, requested, ["yes", "yes"], "calendar-vote")
+        assert requested["status"] == "pending"
+        address = f"{path}/plan/tasks/{child['id']}"
+        assert require(lead.get(address), 200)["version"] == 1
+        completed = action(lead, governance, requested, "responsibility", "calendar-confirm")
+        assert completed["status"] == "accepted", completed
+        task = require(member.get(address), 200)
+        assert task["id"] == child["id"] and task["version"] == 2
+        assert datetime.fromisoformat(task["deadline"]) == datetime.fromisoformat(minute(55))
+        assert task["history"][-1]["kind"] == "calendar_replanned"
+        plan = require(lead.get(path + "/plan"), 200)
+        assert plan["approved"]["id"] == approved["id"]
+        assert plan["tasks"][0]["id"] == root["id"] and plan["tasks"][0]["version"] == 1
+        assert (
+            require(member.get(governance + "/proposals/" + competing["proposal_id"]), 200)[
+                "status"
+            ]
+            == "stale"
+        )

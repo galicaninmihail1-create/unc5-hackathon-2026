@@ -68,6 +68,18 @@ def _projection(conn, project):
         "requirements": items,
         "results": verified_tasks,
     }
+    changed_calendar = conn.execute(
+        """SELECT t.id, json_extract(t.data,'$.planned_start'),
+                  json_extract(t.data,'$.planned_end'), json_extract(t.data,'$.deadline')
+           FROM plan_tasks pt JOIN tasks t ON t.id=pt.task_id
+           WHERE pt.project_id=? AND EXISTS(
+               SELECT 1 FROM json_each(t.data,'$.history')
+               WHERE json_extract(value,'$.kind')='calendar_replanned')
+           ORDER BY t.id""",
+        (project,),
+    ).fetchall()
+    if changed_calendar:
+        snapshot["changed_calendar"] = [list(row) for row in changed_calendar]
     return snapshot | {"basis": _digest(snapshot)}
 
 

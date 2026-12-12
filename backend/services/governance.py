@@ -13,6 +13,7 @@ from backend.api.case_models import ApproveRequirements
 from backend.api.defense_models import DefenseSubmission
 from backend.api.external_processing_models import ExternalProjectChoice
 from backend.api.governance_models import (
+    GovernanceCalendarReplan,
     GovernanceGrant,
     GovernanceModeChange,
     GovernanceRecipient,
@@ -80,7 +81,10 @@ def _normalized(kind, payload):
             from uuid import UUID
 
             extra[anchor] = str(UUID(str(parameters.pop(anchor))))
-        model = PAYLOADS[kind].model_validate(parameters)
+        model_type = PAYLOADS[kind]
+        if kind == "replan" and parameters.get("field") == "calendar":
+            model_type = GovernanceCalendarReplan
+        model = model_type.model_validate(parameters)
     except (ValidationError, ValueError, KeyError):
         raise DomainError(
             "invalid_governance_payload", "Проверьте параметры решения.", 422
@@ -141,6 +145,14 @@ def _decision_source(conn, project, kind, payload):
                    WHERE t.id=? AND t.project_id=?""",
                 (task, project),
             ).fetchone()
+        if kind == "replan" and payload.get("field") == "calendar":
+            assignment = conn.execute(
+                """SELECT t.id,json_extract(t.data,'$.version'),a.version,a.membership_id
+                   FROM plan_tasks pt JOIN tasks t ON t.id=pt.task_id
+                   LEFT JOIN task_assignments a ON a.task_id=t.id
+                   WHERE pt.project_id=? ORDER BY t.id""",
+                (project,),
+            ).fetchall()
         return [draft and draft["id"], current and current["id"], basis(conn, project), assignment]
     if kind in {"concept", "roles", "roles_reconfirm", "passport"}:
         lookup = {"concept": "concepts", "roles_reconfirm": "roles"}.get(kind, kind)
@@ -205,6 +217,15 @@ def _still_current(conn, row, now):
 
 
 def _consent_targets(conn, project, kind, payload):
+    if kind == "replan" and payload.get("field") == "calendar":
+        row = conn.execute(
+            "SELECT membership_id FROM task_assignments "
+            "WHERE project_id=? AND task_id=? AND ended=0",
+            (project, payload["task_id"]),
+        ).fetchone()
+        if row is None:
+            raise not_found("Назначение задачи")
+        return {row[0]}
     if kind in {"responsibility", "replan", "ownership"}:
         return {payload["recipient_id"]}
     if kind == "mode" and payload["leader_id"]:
@@ -506,7 +527,7 @@ class GovernanceService:
                 grant = _grant(conn, project, payload["delegation_id"])
                 if not collective and (grant["author_id"] != actor or grant["collective"]):
                     raise DomainError("governance_forbidden", "Требуется коллективный отзыв.", 403)
-            if kind in {"ownership", "responsibility", "replan"}:
+            if kind in {"ownership", "responsibility", "replan"} and "recipient_id" in payload:
                 _member(conn, project, payload["recipient_id"], {"member", "teamlead"})
             required = _consent_targets(conn, project, kind, payload)
             for target in required:
@@ -760,6 +781,8 @@ class GovernanceService:
                 resource,
                 governance_repo=repo,
             )["id"]
+        if kind == "replan" and payload.get("field") == "calendar":
+            return self.planning.reschedule(repo, project, actor, payload)
         if kind in {"responsibility", "replan"}:
             return self.planning.reassign(repo, project, actor, payload)
         if kind == "appoint_reviewer":
