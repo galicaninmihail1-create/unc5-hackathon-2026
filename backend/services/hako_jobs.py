@@ -23,7 +23,7 @@ from backend.database.launch import operation_versions
 from backend.database.membership import active_role
 from backend.database.planning import basis as planning_basis
 from backend.database.store import Database, encode, project_scope
-from backend.services import hako_dialogue
+from backend.services import discussion_dialogue, hako_dialogue
 from backend.services.cases import _case, _current_case
 from backend.services.critical_review import input_for, prompt_context
 from backend.services.errors import DomainError, not_found
@@ -104,6 +104,19 @@ class PreparedContext:
     dialogue_source: tuple[str, str] | None = None
 
 
+def _dialogue_projection(conn, project, actor, thread, source, guide=None, group_period=None):
+    if group_period is not None:
+        return discussion_dialogue.project_context(
+            conn, project, actor, thread, source, group_period
+        )
+    return hako_dialogue.project_context(conn, project, actor, thread, source, guide)
+
+
+def _group_period(payload):
+    basis = payload.get("group_basis")
+    return basis["period_id"] if basis else None
+
+
 def fresh(conn: Connection, job: Row, settings: Settings, *, task: dict | None = None) -> bool:
     if project_archived(conn, job["project_id"]) or (
         job["operation"] != "conversation" and project_completed(conn, job["project_id"])
@@ -112,13 +125,14 @@ def fresh(conn: Connection, job: Row, settings: Settings, *, task: dict | None =
     payload = json.loads(job["input"])
     if job["operation"] == "conversation":
         try:
-            current, _ = hako_dialogue.project_context(
+            current, _ = _dialogue_projection(
                 conn,
                 job["project_id"],
                 job["actor_id"],
                 payload["thread_id"],
                 payload["source_id"],
                 payload.get("guide"),
+                _group_period(payload),
             )
         except DomainError:
             return False
@@ -466,12 +480,23 @@ class JobService:
                 state, error = "failed", "ai_unavailable"
         response_id = link["response_id"]
         if response_id is not None:
-            from backend.services import conversations
+            if _group_period(json.loads(row["input"])):
+                from backend.services import discussions
 
-            access = conversations._access(
-                conn, row["project_id"], row["actor_id"], link["thread_id"]
-            )
-            if not conversations.message_is_visible(conn, access, response_id):
+                _, period = discussions._access(
+                    conn, row["project_id"], link["thread_id"], link["member_id"]
+                )
+                visible = discussion_dialogue.accessible_message(
+                    conn, link["thread_id"], period, response_id
+                )
+            else:
+                from backend.services import conversations
+
+                access = conversations._access(
+                    conn, row["project_id"], row["actor_id"], link["thread_id"]
+                )
+                visible = conversations.message_is_visible(conn, access, response_id)
+            if not visible:
                 response_id = None
                 state, error = "stale", "context_changed"
         return {
@@ -491,12 +516,17 @@ class JobService:
         source: str,
         key: str,
         guide: dict | None = None,
+        *,
+        group_period: str | None = None,
     ) -> dict:
         conn.row_factory = Row
-        versions, _ = hako_dialogue.project_context(conn, project, actor, thread, source, guide)
+        table = "discussion_answer_jobs" if group_period is not None else "chat_answer_jobs"
+        versions, _ = _dialogue_projection(
+            conn, project, actor, thread, source, guide, group_period
+        )
         member = versions["member_id"]
         link = conn.execute(
-            "SELECT * FROM chat_answer_jobs WHERE thread_id=? AND member_id=? AND request_key=?",
+            f"SELECT * FROM {table} WHERE thread_id=? AND member_id=? AND request_key=?",
             (thread, member, key),
         ).fetchone()
         if link:
@@ -504,11 +534,12 @@ class JobService:
             if (
                 link["source_id"] != source
                 or json.loads(existing_job["input"]).get("guide") != guide
+                or _group_period(json.loads(existing_job["input"])) != group_period
             ):
                 raise DomainError("idempotency_conflict", "Ключ связан с другим запросом.")
             return self._dialogue_view(conn, existing_job, link)
         if conn.execute(
-            "SELECT 1 FROM chat_answer_jobs WHERE thread_id=? AND source_id=?", (thread, source)
+            f"SELECT 1 FROM {table} WHERE thread_id=? AND source_id=?", (thread, source)
         ).fetchone():
             raise DomainError("answer_already_requested", "Ответ на это сообщение уже запрошен.")
         state, error = "queued", None
@@ -544,12 +575,14 @@ class JobService:
             ),
         )
         conn.execute(
-            """INSERT INTO chat_answer_jobs
+            f"""INSERT INTO {table}
                (job_id,project_id,thread_id,source_id,member_id,request_key)
                VALUES (?,?,?,?,?,?)""",
             (job, project, thread, source, member, key),
         )
-        return self.dialogue_state(conn, project, actor, thread, job)
+        return self.dialogue_state(
+            conn, project, actor, thread, job, group=group_period is not None
+        )
 
     def dialogue_state(
         self,
@@ -560,18 +593,34 @@ class JobService:
         job: str,
         *,
         cancel: bool = False,
+        group: bool = False,
     ) -> dict:
-        from backend.services import conversations
+        from backend.services import conversations, discussions
 
         conn.row_factory = Row
-        access = conversations._access(conn, project, actor, thread)
-        link = conn.execute(
-            """SELECT l.* FROM chat_answer_jobs l
-               JOIN chat_messages m ON m.thread_id=l.thread_id AND m.id=l.source_id
-               WHERE l.job_id=? AND l.project_id=? AND l.thread_id=? AND l.member_id=?
-                 AND m.sequence>?""",
-            (job, project, thread, str(access.member.membership_id), access.floor),
-        ).fetchone()
+        if group:
+            member, _, _ = discussions._actor(conn, project, actor)
+            _, period = discussions._access(conn, project, thread, member)
+            link = conn.execute(
+                """SELECT l.* FROM discussion_answer_jobs l
+                   JOIN ai_jobs j ON j.id=l.job_id WHERE l.job_id=? AND l.project_id=?
+                     AND l.thread_id=? AND l.member_id=?
+                     AND json_extract(j.input,'$.group_basis.period_id')=?""",
+                (job, project, thread, member, period["id"]),
+            ).fetchone()
+            if link and not discussion_dialogue.accessible_message(
+                conn, thread, period, link["source_id"]
+            ):
+                link = None
+        else:
+            access = conversations._access(conn, project, actor, thread)
+            link = conn.execute(
+                """SELECT l.* FROM chat_answer_jobs l
+                   JOIN chat_messages m ON m.thread_id=l.thread_id AND m.id=l.source_id
+                   WHERE l.job_id=? AND l.project_id=? AND l.thread_id=? AND l.member_id=?
+                     AND m.sequence>?""",
+                (job, project, thread, str(access.member.membership_id), access.floor),
+            ).fetchone()
         row = self._get(conn, job, project)
         if link is None or row is None or row["actor_id"] != actor:
             raise not_found("Задание")
@@ -828,13 +877,14 @@ class JobService:
         project, actor, operation = row["project_id"], row["actor_id"], row["operation"]
         versions = json.loads(row["input"])
         if operation == "conversation":
-            _, text = hako_dialogue.project_context(
+            _, text = _dialogue_projection(
                 conn,
                 project,
                 actor,
                 versions["thread_id"],
                 versions["source_id"],
                 versions.get("guide"),
+                _group_period(versions),
             )
             return text, json.loads(text)
         if operation == "result_review":
@@ -882,6 +932,8 @@ class JobService:
         if row["operation"] != "conversation":
             return None
         payload = json.loads(row["input"])
+        if _group_period(payload):
+            return None
         return payload["thread_id"], payload["source_id"]
 
     def _matches_projection(self, conn: Connection, row: Row, prepared: PreparedContext) -> bool:
@@ -931,8 +983,10 @@ class JobService:
                 row = None
             if row is not None and not local:
                 try:
-                    admitted = external_admission is not None and (
-                        external_admission(conn, prepared) is True
+                    admitted = (
+                        not _group_period(json.loads(row["input"]))
+                        and external_admission is not None
+                        and external_admission(conn, prepared) is True
                     )
                 except Exception:
                     admitted = False
@@ -1077,7 +1131,10 @@ class JobService:
                 if row["operation"] == "conversation":
                     if result is None or prepared is None:
                         return False
-                    hako_dialogue.publish_answer(conn, row, result, now)
+                    if _group_period(json.loads(row["input"])):
+                        discussion_dialogue.publish_answer(conn, row, result, now)
+                    else:
+                        hako_dialogue.publish_answer(conn, row, result, now)
                 else:
                     self._proposal(conn, row, result, notes or [], now)
                 self._end(conn, job, "succeeded", None, now)

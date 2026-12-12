@@ -4,7 +4,7 @@ import json
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from conftest import drop_problem_merges, drop_scoped_usage
+from conftest import drop_group_dialogue, drop_problem_merges, drop_scoped_usage
 from test_auth import browser, register
 from test_conversations import get_history, messages, require, send, spaces
 from test_execution import materialize
@@ -353,6 +353,7 @@ def test_upgrade_v25_keeps_project_order_and_rolls_back_on_invalid_ddl(settings,
         drop_scoped_usage(conn)
         conn.execute("DROP TABLE hako_actor_turns")
         drop_problem_merges(conn)
+        drop_group_dialogue(conn)
         conn.execute("PRAGMA user_version=25")
 
     schema = store.ACTOR_TURNS_SCHEMA
@@ -367,7 +368,7 @@ def test_upgrade_v25_keeps_project_order_and_rolls_back_on_invalid_ddl(settings,
     db.initialize()
     db.initialize()
     with db.transaction() as repo:
-        assert repo.connection.execute("PRAGMA user_version").fetchone() == (35,)
+        assert repo.connection.execute("PRAGMA user_version").fetchone() == (36,)
         assert repo.connection.execute("PRAGMA quick_check").fetchone() == ("ok",)
         assert repo.connection.execute("PRAGMA foreign_key_check").fetchall() == []
         assert repo.connection.execute("SELECT * FROM hako_queue_turns").fetchone() == (project, 7)

@@ -4,7 +4,7 @@ import hashlib
 from sqlite3 import Connection, Row
 from uuid import uuid4
 
-from backend.services import discussion_excerpts, discussions
+from backend.services import discussion_dialogue, discussion_excerpts, discussions
 from backend.services.errors import DomainError, not_found
 
 
@@ -27,12 +27,8 @@ def _source(
         if excerpt["purpose"] == "summary":
             return _digest(excerpt["body"])
     elif kind == "message":
-        row = conn.execute(
-            """SELECT body,sequence FROM discussion_messages
-               WHERE project_id=? AND discussion_id=? AND id=? AND sequence>?""",
-            (project, group, identifier, reader["floor"]),
-        ).fetchone()
-        if row and (reader["ceiling"] is None or row["sequence"] <= reader["ceiling"]):
+        row = discussion_dialogue.accessible_message(conn, group, reader, identifier)
+        if row is not None and row["project_id"] == project:
             return _digest(row["body"])
     raise not_found("Основание сводки")
 

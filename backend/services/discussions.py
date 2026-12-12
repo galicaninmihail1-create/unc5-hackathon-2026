@@ -33,6 +33,55 @@ def _team(conn: Connection, project: str) -> dict[str, int]:
     )
 
 
+def _server_proposals_installed(conn: Connection) -> bool:
+    return conn.execute("PRAGMA user_version").fetchone()[0] >= 36
+
+
+def _server_proposal(conn: Connection, proposal: Row) -> bool:
+    return _server_proposals_installed(conn) and bool(proposal["is_hako"])
+
+
+def _problem_recipients(conn: Connection, project: str, issue: str) -> set[str]:
+    return {
+        row[0]
+        for row in conn.execute(
+            """WITH blocker AS (
+                   SELECT b.task_id,b.related_task_id,b.plan_id FROM task_blockers b
+                   JOIN tasks t ON t.id=b.task_id
+                   JOIN plan_versions p ON p.id=b.plan_id
+                   WHERE b.project_id=? AND b.id=? AND b.resolved_at IS NULL
+                     AND p.state='approved' AND json_extract(t.data,'$.priority')='critical'
+                     AND json_extract(t.data,'$.status') IN ('todo','in_progress')
+               ), affected AS (
+                   SELECT task_id FROM blocker UNION SELECT related_task_id FROM blocker
+                   UNION SELECT d.prerequisite_id FROM task_dependencies d JOIN blocker b
+                       ON d.task_id=b.task_id AND d.plan_id=b.plan_id
+                   UNION SELECT d.task_id FROM task_dependencies d JOIN blocker b
+                       ON d.prerequisite_id=b.task_id AND d.plan_id=b.plan_id
+               ), targets AS (
+                   SELECT a.membership_id FROM task_assignments a JOIN affected t
+                       ON t.task_id=a.task_id WHERE a.ended=0
+                   UNION SELECT c.membership_id FROM task_collaborators c JOIN affected t
+                       ON t.task_id=c.task_id WHERE c.ended_at IS NULL
+                   UNION SELECT id FROM project_memberships
+                       WHERE project_id=? AND role='teamlead' AND EXISTS (SELECT 1 FROM blocker)
+               )
+               SELECT m.id FROM targets JOIN project_memberships m ON m.id=targets.membership_id
+               WHERE m.project_id=? AND m.state='active' AND m.role IN ('member','teamlead')""",
+            (project, issue, project, project),
+        )
+    }
+
+
+def propose_critical_blocker(conn: Connection, project: str, actor: str, issue: str, now: int):
+    if not _server_proposals_installed(conn):
+        return
+    targets = _problem_recipients(conn, project, issue)
+    member, _, _ = _actor(conn, project, actor)
+    if member in targets and 2 <= len(targets) <= 51:
+        propose(conn, project, actor, issue, targets, f"server:{issue}", now=now, server=True)
+
+
 def _working_problem(conn: Connection, project: str, issue: str) -> Row | None:
     identity = identity_table(conn, project)
     return conn.execute(
@@ -178,6 +227,11 @@ def _proposal(conn: Connection, project: str, proposal_id: str, member: str, epo
     audience = {m for m, epoch_, invalid in ballots if not invalid and team.get(m) == epoch_}
     if result["state"] == "pending" and len(audience) != len(ballots):
         result["state"] = "stale"
+    server = _server_proposal(conn, row)
+    current = not server or audience == _problem_recipients(conn, project, row["issue_id"])
+    if not current and result["state"] == "pending":
+        result["state"] = "stale"
+    result["origin"] = "hako" if server else "participant"
     group = row["discussion_id"]
     periods = _periods(conn, project, group) if group else {}
     result["discussion_id"] = group if member in periods else None
@@ -192,17 +246,20 @@ def _proposal(conn: Connection, project: str, proposal_id: str, member: str, epo
     result["proposed_member_ids"] = sorted(audience)
     result["request_ref"] = (
         request_ref(proposal_id)
-        if row["kind"] in {"create", "reopen"} and row["author_id"] == member
+        if not server and row["kind"] in {"create", "reopen"} and row["author_id"] == member
         else None
     )
     result["allowed_decisions"] = (
         sorted(DECISIONS)
-        if result["state"] == "pending"
-        or (
-            result["state"] == "accepted"
-            and row["kind"] in {"create", "reopen"}
-            and result["decision"] != "accept"
-            and row["expires_at"] > now
+        if current
+        and (
+            result["state"] == "pending"
+            or (
+                result["state"] == "accepted"
+                and row["kind"] in {"create", "reopen"}
+                and result["decision"] != "accept"
+                and row["expires_at"] > now
+            )
         )
         else []
     )
@@ -221,8 +278,9 @@ def propose(
     ttl: int = DEFAULT_TTL_SECONDS,
     join_self: bool = False,
     reopen: bool = False,
+    server: bool = False,
 ) -> str:
-    """Create a human proposal against a current blocker. Result is a neutral receipt."""
+    """Propose an active problem to human voters. Result is a neutral receipt."""
     member, _, epoch = _actor(conn, project, actor)
     _issue(conn, project, issue)
     if ttl <= 0:
@@ -234,7 +292,7 @@ def propose(
         conn,
         project,
         member,
-        "propose",
+        "server_propose" if server else "propose",
         key,
         [issue, sorted(invitees), join_self, ttl, epoch, reopen],
     )
@@ -257,7 +315,9 @@ def propose(
         (project, issue),
     )
     receipt = str(uuid4())
-    _remember(conn, project, member, "propose", key, digest, receipt)
+    _remember(
+        conn, project, member, "server_propose" if server else "propose", key, digest, receipt
+    )
     existing = conn.execute(
         "SELECT * FROM discussions WHERE project_id=? AND issue_id=?", (project, issue)
     ).fetchone()
@@ -284,6 +344,16 @@ def propose(
         (project, kind, now, issue),
     ).fetchone():
         return receipt
+    if (
+        server
+        and conn.execute(
+            f"""SELECT 1 FROM discussion_proposals p JOIN {identity} prior ON prior.id=p.issue_id
+            JOIN {identity} current ON current.episode_id=prior.episode_id
+            WHERE p.project_id=? AND p.is_hako=1 AND current.id=? LIMIT 1""",
+            (project, issue),
+        ).fetchone()
+    ):
+        return receipt
     conn.execute(
         """INSERT INTO discussion_proposals
            (id,project_id,issue_id,discussion_id,kind,state,author_id,author_epoch,
@@ -302,6 +372,8 @@ def propose(
             now + ttl,
         ),
     )
+    if server:
+        conn.execute("UPDATE discussion_proposals SET is_hako=1 WHERE id=?", (receipt,))
     recipients = set(invitees) | {member}
     recipients.update(
         row[0]
@@ -320,8 +392,8 @@ def propose(
                 project,
                 target,
                 team[target],
-                "accept" if target == member and join_self else None,
-                int(target == member and join_self),
+                "accept" if target == member and join_self and not server else None,
+                int(target == member and join_self and not server),
             )
             for target in recipients
         ],
@@ -431,6 +503,8 @@ def decide(
             raise DomainError("proposal_not_open", "Предложение больше не принимает решения.")
     if late_accept and view["decision"] == "accept":
         raise DomainError("proposal_not_open", "Используйте выход из обсуждения.")
+    if _server_proposal(conn, proposal) and not view["allowed_decisions"]:
+        raise DomainError("proposal_not_open", "Предложение больше не принимает решения.")
     conn.execute(
         """UPDATE discussion_ballots SET decision=?,version=version+1
            WHERE proposal_id=? AND member_id=? AND version=?""",
@@ -563,15 +637,23 @@ def _history_rows(
     before: int | None,
     limit: int,
 ) -> list[dict]:
+    from backend.services import discussion_dialogue
+
     ceiling = period["ceiling"] if period["ceiling"] is not None else last_sequence
+    hako = discussion_dialogue.installed(conn)
+    visible = discussion_dialogue.reply_visible("m") if hako else "1"
+    parent_visible = discussion_dialogue.reply_visible("p") if hako else "1"
+    author = "CASE WHEN m.is_hako=0 THEN m.author_id END" if hako else "m.author_id"
+    kind = "CASE WHEN m.is_hako=1 THEN 'hako' ELSE 'participant' END" if hako else "'participant'"
     return [
         dict(row)
         for row in conn.execute(
-            """SELECT m.id,m.body,m.author_id,m.created_at,
-                      CASE WHEN p.sequence>? THEN p.id END AS reply_to
+            f"""SELECT m.id,m.body,{author} AS author_id,m.created_at,{kind} AS author_kind,
+                      CASE WHEN p.sequence>? AND {parent_visible} THEN p.id END AS reply_to
                FROM discussion_messages m LEFT JOIN discussion_messages p
                ON p.discussion_id=m.discussion_id AND p.id=m.reply_to
                WHERE m.discussion_id=? AND m.sequence>? AND m.sequence<=? AND m.sequence<?
+                 AND {visible}
                ORDER BY m.sequence DESC LIMIT ?""",
             (
                 period["floor"],
@@ -608,16 +690,9 @@ def history_page(
         boundary = sync_feed.decode_cursor(conn, "discussion-history", cursor)
         if len(boundary) != 2 or boundary[0] != fingerprint or not isinstance(boundary[1], str):
             raise DomainError("cursor_invalid", "Позиция истории недействительна.")
-        row = conn.execute(
-            """SELECT sequence FROM discussion_messages
-               WHERE discussion_id=? AND id=? AND sequence>? AND sequence<=?""",
-            (
-                group,
-                boundary[1],
-                period["floor"],
-                period["ceiling"] if period["ceiling"] is not None else discussion["last_sequence"],
-            ),
-        ).fetchone()
+        from backend.services import discussion_dialogue
+
+        row = discussion_dialogue.accessible_message(conn, group, period, boundary[1])
         if row is None:
             raise DomainError("cursor_invalid", "Позиция истории недействительна.")
         before = row["sequence"]
@@ -665,14 +740,9 @@ def append(
         return earlier
     if discussion["state"] != "active" or period["ceiling"] is not None:
         raise DomainError("discussion_read_only", "Обсуждение доступно только для чтения.")
-    if (
-        reply_to
-        and conn.execute(
-            """SELECT 1 FROM discussion_messages WHERE discussion_id=? AND id=? AND sequence>?""",
-            (group, reply_to, period["floor"]),
-        ).fetchone()
-        is None
-    ):
+    from backend.services import discussion_dialogue
+
+    if reply_to and discussion_dialogue.accessible_message(conn, group, period, reply_to) is None:
         raise not_found("Сообщение")
     sequence = conn.execute(
         "UPDATE discussions SET last_sequence=last_sequence+1 WHERE id=? RETURNING last_sequence",
@@ -680,7 +750,9 @@ def append(
     ).fetchone()[0]
     message = str(uuid4())
     conn.execute(
-        "INSERT INTO discussion_messages VALUES (?,?,?,?,?,?,?,?)",
+        """INSERT INTO discussion_messages
+           (id,discussion_id,project_id,sequence,author_id,body,reply_to,created_at)
+           VALUES (?,?,?,?,?,?,?,?)""",
         (message, group, project, sequence, member, text, reply_to, now),
     )
     _remember(conn, project, member, "append", key, digest, message)
@@ -1114,7 +1186,7 @@ def cancel_proposal(
            WHERE id=? AND project_id=? AND author_id=? AND author_epoch=?""",
         (proposal_id, project, member, epoch),
     ).fetchone()
-    if row is None:
+    if row is None or _server_proposal(conn, row):
         raise not_found("Предложение")
     digest, earlier = _command(
         conn, project, member, "cancel_proposal", key, [proposal_id, epoch, expected_version]
@@ -1218,7 +1290,7 @@ def revise_proposal(
 ) -> dict:
     member, _, epoch = _actor(conn, project, actor)
     row, view = _proposal(conn, project, proposal_id, member, epoch, now)
-    if row["author_id"] != member or row["author_epoch"] != epoch:
+    if _server_proposal(conn, row) or row["author_id"] != member or row["author_epoch"] != epoch:
         raise not_found("Предложение")
     digest, earlier = _command(
         conn,

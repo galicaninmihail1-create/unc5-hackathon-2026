@@ -1,5 +1,29 @@
 """Persistence for human-controlled project discussions."""
 
+DISCUSSION_ANSWER_SCHEMA = (
+    "ALTER TABLE discussion_messages ADD COLUMN is_hako INTEGER NOT NULL DEFAULT 0 "
+    "CHECK(is_hako IN (0,1))",
+    "ALTER TABLE discussion_proposals ADD COLUMN is_hako INTEGER NOT NULL DEFAULT 0 "
+    "CHECK(is_hako IN (0,1))",
+    """CREATE TABLE discussion_answer_jobs (
+        job_id TEXT PRIMARY KEY NOT NULL REFERENCES ai_jobs(id) ON DELETE CASCADE,
+        project_id TEXT NOT NULL,
+        thread_id TEXT NOT NULL,
+        source_id TEXT NOT NULL,
+        member_id TEXT NOT NULL,
+        request_key TEXT NOT NULL,
+        response_id TEXT UNIQUE,
+        UNIQUE(thread_id,member_id,request_key),
+        UNIQUE(thread_id,source_id),
+        FOREIGN KEY(thread_id,project_id) REFERENCES discussions(id,project_id) ON DELETE CASCADE,
+        FOREIGN KEY(thread_id,source_id) REFERENCES discussion_messages(discussion_id,id)
+            ON DELETE CASCADE,
+        FOREIGN KEY(member_id,project_id) REFERENCES project_memberships(id,project_id),
+        FOREIGN KEY(thread_id,response_id) REFERENCES discussion_messages(discussion_id,id)
+            ON DELETE CASCADE
+    )""",
+)
+
 DISCUSSION_SCHEMA = (
     """CREATE TABLE discussions (
         id TEXT PRIMARY KEY NOT NULL,

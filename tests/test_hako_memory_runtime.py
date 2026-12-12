@@ -427,7 +427,7 @@ def test_restore_v16_and_dont_create_memory_from_existing_messages(settings, mon
     assert baseline() == rows
     with db.transaction() as repo:
         conn = repo.connection
-        assert conn.execute("PRAGMA user_version").fetchone() == (35,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (36,)
         assert conn.execute("PRAGMA quick_check").fetchone() == ("ok",)
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
         assert conn.execute("SELECT COUNT(*) FROM hako_memory_revisions").fetchone() == (0,)

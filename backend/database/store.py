@@ -19,7 +19,7 @@ from backend.database.defense import (
     PROJECT_ARCHIVE_SCHEMA,
     project_archived,
 )
-from backend.database.discussions import DISCUSSION_SCHEMA
+from backend.database.discussions import DISCUSSION_ANSWER_SCHEMA, DISCUSSION_SCHEMA
 from backend.database.disputes import DISPUTE_CONTINUATION_SCHEMA, DISPUTE_SCHEMA
 from backend.database.execution import (
     EXECUTION_SCHEMA,
@@ -68,7 +68,7 @@ project_write_scope: ContextVar[tuple[str, str | None] | None] = ContextVar(
 )
 
 TABLES = frozenset({"projects", "tasks", "sprints", "ceremonies", "coach_replies"})
-SCHEMA_VERSION = 35
+SCHEMA_VERSION = 36
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS projects (
@@ -516,6 +516,9 @@ class Database:
                 )
             if version < 35 <= SCHEMA_VERSION:
                 for statement in PROBLEM_MERGE_SCHEMA:
+                    connection.execute(statement)
+            if version < 36 <= SCHEMA_VERSION:
+                for statement in DISCUSSION_ANSWER_SCHEMA:
                     connection.execute(statement)
             if version != SCHEMA_VERSION:
                 connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")

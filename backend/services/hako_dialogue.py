@@ -29,7 +29,7 @@ def project_context(
     access = conversations._access(conn, project, actor, thread_id)
     conn.row_factory = Row
     source = conn.execute(
-        """SELECT *, rowid AS message_order FROM chat_messages
+        """SELECT * FROM chat_messages
            WHERE project_id=? AND thread_id=? AND id=? AND sequence>?
            AND author_kind='participant' AND author_id=?""",
         (project, thread_id, source_id, access.floor, str(access.member.membership_id)),
@@ -116,7 +116,21 @@ def project_context(
         "history_truncated": len(messages) > len(history) or floor > 0,
         "task": task_data,
     }
-    controls, signal = _help_controls(conn, project, actor, access.epoch, source, guide)
+    chosen_task = guide.get("task_id") if guide else None
+    if chosen_task and source["task_id"] and chosen_task != source["task_id"]:
+        raise DomainError("context_changed", "Основание помощи изменилось.")
+    controls, signal = _help_controls(
+        conn,
+        project,
+        actor,
+        access.epoch,
+        source["body"],
+        source["created_at"],
+        chosen_task or source["task_id"],
+        thread_id,
+        source_id,
+        guide,
+    )
     if controls:
         context["help_policy"] = controls
     if guide and guide["purpose"] == "decision_review":
@@ -209,6 +223,7 @@ def project_context(
         **({"competence_context": True} if "competence" in context else {}),
         "thread_id": thread_id,
         "source_id": source_id,
+        "source_time": source["created_at"],
         "member_id": str(access.member.membership_id),
         "epoch": access.epoch,
         "floor": access.floor,
@@ -233,31 +248,33 @@ def _team_task(conn: Connection, project: str, task_id: str) -> dict:
     }
 
 
-def _help_controls(conn, project, actor, epoch, source, guide):
-    chosen_task = guide.get("task_id") if guide else None
-    if chosen_task and source["task_id"] and chosen_task != source["task_id"]:
-        raise DomainError("context_changed", "Основание помощи изменилось.")
-    task_id = chosen_task or source["task_id"]
-    signal, units = request_signal(source["body"])
+def _help_controls(
+    conn, project, actor, epoch, body, source_time, task_id, thread_id, source_id, guide=None
+):
+    signal, units = request_signal(body)
     fingerprinted = sorted(hashlib.sha256(unit.encode()).hexdigest() for unit in units)
     request_ref = {"signal": signal, "units": fingerprinted, "task_id": task_id} if signal else None
     prior = []
     if signal in {"fragment", "unit"}:
-        cutoff = conn.execute("SELECT julianday(?) - 1", (source["created_at"],)).fetchone()[0]
         prior = [
             json.loads(row[0])
             for row in conn.execute(
-                """SELECT json_extract(j.input,'$.help_request')
-                   FROM ai_jobs j JOIN chat_answer_jobs l ON l.job_id=j.id
-                   JOIN chat_messages m ON m.id=l.source_id
+                """SELECT json_extract(j.input,'$.help_request') FROM ai_jobs j
                    WHERE j.project_id=? AND j.actor_id=? AND j.operation='conversation'
-                     AND json_extract(j.input,'$.epoch')=? AND m.rowid<?
-                     AND julianday(m.created_at)>?
+                     AND json_extract(j.input,'$.epoch')=?
+                     AND j.rowid < coalesce((
+                         SELECT current.rowid FROM ai_jobs current
+                         WHERE current.project_id=j.project_id AND current.actor_id=j.actor_id
+                           AND current.operation='conversation'
+                           AND json_extract(current.input,'$.thread_id')=?
+                           AND json_extract(current.input,'$.source_id')=?
+                     ), 9223372036854775807)
+                     AND julianday(json_extract(j.input,'$.source_time'))>julianday(?)-1
                      AND json_type(j.input,'$.help_request')='object'
                      AND (? IS NULL OR json_extract(j.input,'$.help_request.task_id') IS NULL
                           OR json_extract(j.input,'$.help_request.task_id')=?)
-                   ORDER BY m.rowid DESC LIMIT 16""",
-                (project, actor, epoch, source["message_order"], cutoff, task_id, task_id),
+                   ORDER BY j.rowid DESC LIMIT 16""",
+                (project, actor, epoch, thread_id, source_id, source_time, task_id, task_id),
             )
         ]
     limited = boundary(signal, set(fingerprinted), prior)

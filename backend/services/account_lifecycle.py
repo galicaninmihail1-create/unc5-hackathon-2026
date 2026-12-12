@@ -138,4 +138,10 @@ def _clear_private(conn: Connection, project: str, member: str, at: int) -> None
            )""",
         params,
     )
+    if conn.execute("PRAGMA user_version").fetchone()[0] >= 36:
+        conn.execute(
+            """DELETE FROM ai_jobs WHERE id IN (SELECT job_id FROM discussion_answer_jobs
+               WHERE project_id=? AND member_id=?)""",
+            params,
+        )
     conn.execute("DELETE FROM chat_threads WHERE project_id=? AND owner_id=?", params)

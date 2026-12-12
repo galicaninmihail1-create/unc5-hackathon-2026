@@ -1287,7 +1287,7 @@ def _has_independent_review(conn, task, revision, member):
 
 
 def _propose_critical_follow_up(conn, project, task, blocker, at):
-    from backend.services import hako_mini
+    from backend.services import discussions, hako_mini
 
     assignee = conn.execute(
         """SELECT m.user_id,p.version FROM project_memberships m
@@ -1311,6 +1311,9 @@ def _propose_critical_follow_up(conn, project, task, blocker, at):
                 scenario="critical_blocker",
                 now=datetime.fromisoformat(at),
                 **source_basis,
+            )
+            discussions.propose_critical_blocker(
+                conn, project, assignee[0], blocker, int(datetime.fromisoformat(at).timestamp())
             )
         finally:
             conn.row_factory = before

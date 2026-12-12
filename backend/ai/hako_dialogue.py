@@ -14,7 +14,7 @@ from backend.ai.case_analysis import (
 )
 from backend.ai.hako_assistance import Assessment, Assistance, enforce_response
 
-DIALOGUE_VERSION = "conversation-5"
+DIALOGUE_VERSION = "conversation-6"
 DIALOGUE_INSTRUCTIONS = (
     "Ответь на актуальное сообщение участника на основании разрешённой истории и контекста "
     "задачи. Если история усечена или данных не хватает, учитывай этот предел и при "

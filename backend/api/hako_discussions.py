@@ -10,8 +10,8 @@ from fastapi import APIRouter, Depends, Query, Response
 from pydantic import Field, StrictBool, StringConstraints, model_validator
 
 from backend.api.auth import Auth, CookieToken, CurrentUser, require_csrf
-from backend.api.conversations import ChatWrite
-from backend.api.hako import Key
+from backend.api.conversations import ChatWrite, DialogueJob
+from backend.api.hako import Jobs, Key
 from backend.api.hako_memory import prevent_caching
 from backend.api.lobby_models import LobbyModel, Version
 from backend.api.planning import ERRORS, require_project_member
@@ -74,6 +74,7 @@ class ProposalProblem(LobbyModel):
 
 class ProposalView(LobbyModel):
     id: UUID
+    origin: Literal["participant", "hako"] = "participant"
     kind: Literal["create", "join", "close", "reopen"]
     state: Literal["pending", "accepted", "canceled", "expired", "stale"]
     version: int
@@ -130,7 +131,8 @@ class MessageReceipt(LobbyModel):
 
 class GroupMessage(LobbyModel):
     id: UUID
-    author_id: UUID
+    author_id: UUID | None
+    author_kind: Literal["participant", "hako"] = "participant"
     body: str
     created_at: datetime
     reply_to: UUID | None
@@ -455,6 +457,70 @@ def write(
             reply_to=str(body.reply_to) if body.reply_to else None,
         )
         return {"id": message}
+
+
+class GroupAnswerWrite(LobbyModel):
+    expected_period: UUID
+
+
+@router.post(
+    "/discussions/{group_id}/messages/{message_id}/answer",
+    response_model=DialogueJob,
+    status_code=202,
+)
+def request_group_answer(
+    project_id: UUID,
+    group_id: UUID,
+    message_id: UUID,
+    body: GroupAnswerWrite,
+    key: Key,
+    user: CurrentUser,
+    token: CookieToken,
+    auth: Auth,
+    jobs: Jobs,
+):
+    with _session(auth, user, token, write=True) as conn:
+        return jobs.request_dialogue(
+            conn,
+            str(project_id),
+            user.id,
+            str(group_id),
+            str(message_id),
+            key,
+            group_period=str(body.expected_period),
+        )
+
+
+@router.get("/discussions/{group_id}/answers/{job_id}", response_model=DialogueJob)
+def group_answer(
+    project_id: UUID,
+    group_id: UUID,
+    job_id: UUID,
+    user: CurrentUser,
+    token: CookieToken,
+    auth: Auth,
+    jobs: Jobs,
+):
+    with _session(auth, user, token) as conn:
+        return jobs.dialogue_state(
+            conn, str(project_id), user.id, str(group_id), str(job_id), group=True
+        )
+
+
+@router.post("/discussions/{group_id}/answers/{job_id}/cancel", response_model=DialogueJob)
+def cancel_group_answer(
+    project_id: UUID,
+    group_id: UUID,
+    job_id: UUID,
+    user: CurrentUser,
+    token: CookieToken,
+    auth: Auth,
+    jobs: Jobs,
+):
+    with _session(auth, user, token, write=True) as conn:
+        return jobs.dialogue_state(
+            conn, str(project_id), user.id, str(group_id), str(job_id), group=True, cancel=True
+        )
 
 
 @router.get("/mini-dialogues", response_model=list[MiniView])

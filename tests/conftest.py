@@ -61,6 +61,13 @@ def drop_problem_merges(conn):
     conn.execute("DROP TABLE IF EXISTS problem_merges")
 
 
+def drop_group_dialogue(conn):
+    conn.execute("DROP TABLE IF EXISTS discussion_answer_jobs")
+    for table in ("discussion_messages", "discussion_proposals"):
+        if any(row[1] == "is_hako" for row in conn.execute(f"PRAGMA table_info({table})")):
+            conn.execute(f"ALTER TABLE {table} DROP COLUMN is_hako")
+
+
 def drop_chat_schema(conn):
     """Remove chat and dialogue objects to simulate an older on-disk database."""
     for name in (
@@ -74,6 +81,7 @@ def drop_chat_schema(conn):
         conn.execute(f"DROP TRIGGER IF EXISTS {name}")
     drop_scoped_usage(conn)
     drop_problem_merges(conn)
+    drop_group_dialogue(conn)
     if any(row[1] == "conversation" for row in conn.execute("PRAGMA table_info(ai_usage)")):
         conn.execute("ALTER TABLE ai_usage DROP COLUMN conversation")
     for name in (

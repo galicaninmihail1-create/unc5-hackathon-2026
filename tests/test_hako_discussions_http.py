@@ -1156,7 +1156,7 @@ def test_v35_problem_merge_migration_rolls_back_without_changes(settings, monkey
     database.initialize()
     with database.transaction() as repo:
         conn = repo.connection
-        assert conn.execute("PRAGMA user_version").fetchone() == (35,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (36,)
         assert conn.execute(
             "SELECT project_id,id,canonical_id,episode_id FROM problem_identity"
         ).fetchall() == [
