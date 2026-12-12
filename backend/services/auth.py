@@ -13,6 +13,7 @@ from uuid import uuid4
 from argon2 import PasswordHasher
 from argon2.exceptions import VerificationError
 
+from backend.database.guests import is_guest
 from backend.database.membership import active_role
 from backend.database.store import Database
 from backend.services.errors import DomainError
@@ -118,6 +119,15 @@ class AuthService:
         user = User(str(uuid4()), username, display_name)
         with self.database.transaction(write=True) as repo:
             conn = repo.connection
+            try:
+                current = user_for_session(conn, previous)
+            except DomainError:
+                current = None
+            if current is not None and is_guest(conn, current.id):
+                raise DomainError(
+                    "guest_upgrade_required",
+                    "Привяжите аккаунт с подтверждением гостевого доступа.",
+                )
             created = conn.execute(
                 """INSERT INTO users (id, username, display_name, password_hash)
                    VALUES (?, ?, ?, ?) ON CONFLICT(username) DO NOTHING""",
@@ -167,6 +177,10 @@ class AuthService:
             if user_for_session(conn, token).id != actor:
                 raise unauthenticated()
             prior = conn.execute("SELECT password_hash FROM users WHERE id=?", (actor,)).fetchone()
+        if not prior[0]:
+            raise DomainError(
+                "guest_recovery_required", "Используйте секрет гостевого доступа.", 403
+            )
         with self.hash_slots:
             try:
                 self.hasher.verify(prior[0], password)

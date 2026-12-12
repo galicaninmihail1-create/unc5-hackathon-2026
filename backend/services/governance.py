@@ -26,6 +26,7 @@ from backend.api.launch_models import ConceptDecision, Decision
 from backend.api.plan_models import ApprovePlan
 from backend.api.technical_models import TechnicalApproval
 from backend.database.governance import installed, own_project
+from backend.database.guests import is_guest
 from backend.database.hako import stale_jobs
 from backend.database.launch import latest
 from backend.database.membership import record_event
@@ -698,6 +699,8 @@ class GovernanceService:
             return self._change_mode(conn, project, actor, state, payload, now)
         if kind == "ownership":
             recipient = _member(conn, project, payload["recipient_id"], {"member", "teamlead"})
+            if is_guest(conn, recipient[0]):
+                raise DomainError("registered_account_required", "Владельцу нужен аккаунт.", 403)
             _state_change(conn, project, state, state.mode, owner=recipient[0])
             return payload["recipient_id"]
         if kind == "delegate":

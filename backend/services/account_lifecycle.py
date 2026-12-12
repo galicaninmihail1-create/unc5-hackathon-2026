@@ -2,6 +2,7 @@
 
 from sqlite3 import Connection
 
+from backend.database.guests import is_guest
 from backend.database.store import Repository
 from backend.services.memberships import end_member
 
@@ -65,6 +66,8 @@ def erase(repo: Repository, actor: str, at: int) -> None:
     )
     if not conn.execute("SELECT 1 FROM users WHERE id=?", (actor,)).fetchone():
         return
+    if is_guest(conn, actor):
+        conn.execute("DELETE FROM guest_identities WHERE user_id=?", (actor,))
     conn.execute("DELETE FROM sessions WHERE user_id=?", (actor,))
     conn.execute("DELETE FROM avatar_profiles WHERE user_id=?", (actor,))
     conn.execute("DELETE FROM notification_settings WHERE user_id=?", (actor,))

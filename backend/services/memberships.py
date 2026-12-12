@@ -6,13 +6,14 @@ from sqlite3 import Connection, Cursor, Row
 from time import time
 from uuid import uuid4
 
+from backend.database.guests import is_guest
 from backend.database.hako import stale_jobs
 from backend.database.lobby import bump_lobby
 from backend.database.membership import active_role, record_event
 from backend.database.store import Database, Repository
 from backend.services import governance_policy
 from backend.services.assignments import end_assignments
-from backend.services.auth import TOKEN_FORMAT, forbidden
+from backend.services.auth import TOKEN_FORMAT, forbidden, unauthenticated, user_for_session
 from backend.services.errors import DomainError, not_found
 
 INVITATION_FIELDS = (
@@ -117,54 +118,12 @@ class MembershipService:
                 )
                 record_event(conn, project, actor, "invitation_revoked", invitation_id=invite)
 
-    def accept(self, actor: str, token: str) -> dict:
-        invalid = DomainError("invitation_unavailable", "Приглашение недоступно.", 404)
-        if not TOKEN_FORMAT.fullmatch(token):
-            raise invalid
+    def accept(self, actor: str, invitation: str, session: str | None) -> dict:
         with self.database.transaction(write=True) as repo:
             conn = self._connection(repo)
-            invite = conn.execute(
-                """SELECT i.id, i.project_id, i.role, i.uses, i.max_uses FROM invitations i
-                   WHERE i.token_hash = ? AND i.revoked_at IS NULL AND i.expires_at > ?
-                   AND EXISTS (SELECT 1 FROM project_memberships m WHERE m.project_id = i.project_id
-                               AND m.role = 'teamlead' AND m.state = 'active')""",
-                (_digest(token), int(time())),
-            ).fetchone()
-            if invite is None:
-                raise invalid
-            project = invite["project_id"]
-            existing = conn.execute(
-                MEMBERS + " WHERE m.project_id = ? AND m.user_id = ?", (project, actor)
-            ).fetchone()
-            redeemed = conn.execute(
-                "SELECT 1 FROM invitation_redemptions WHERE invitation_id = ? AND user_id = ?",
-                (invite["id"], actor),
-            ).fetchone()
-            if existing and existing["state"] in {"active", "pending"}:
-                if redeemed or invite["uses"] < invite["max_uses"]:
-                    return dict(existing)
-                raise invalid
-            if redeemed or invite["uses"] >= invite["max_uses"]:
-                raise invalid
-            member_id = existing["id"] if existing else str(uuid4())
-            conn.execute(
-                """INSERT INTO project_memberships (id, project_id, user_id, role, state)
-                   VALUES (?, ?, ?, ?, 'pending') ON CONFLICT(project_id, user_id)
-                   DO UPDATE SET role = excluded.role, state = 'pending'""",
-                (member_id, project, actor, invite["role"]),
-            )
-            conn.execute("INSERT INTO invitation_redemptions VALUES (?, ?)", (invite["id"], actor))
-            conn.execute("UPDATE invitations SET uses = uses + 1 WHERE id = ?", (invite["id"],))
-            record_event(
-                conn,
-                project,
-                actor,
-                "membership_requested",
-                member_id=member_id,
-                invitation_id=invite["id"],
-                role=invite["role"],
-            )
-            return _member(conn, project, member_id)
+            if user_for_session(conn, session).id != actor:
+                raise unauthenticated()
+            return redeem_invitation(conn, actor, invitation)
 
     def list_members(self, project: str, actor: str) -> list[dict]:
         with self.database.transaction() as repo:
@@ -231,6 +190,55 @@ class MembershipService:
             return change_lead(conn, project, actor, source_id, member_id, legacy=True)
 
 
+def redeem_invitation(conn: Connection, actor: str, token: str) -> dict:
+    invalid = DomainError("invitation_unavailable", "Приглашение недоступно.", 404)
+    if not TOKEN_FORMAT.fullmatch(token):
+        raise invalid
+    conn.row_factory = Row
+    invite = conn.execute(
+        """SELECT i.id, i.project_id, i.role, i.uses, i.max_uses FROM invitations i
+           WHERE i.token_hash = ? AND i.revoked_at IS NULL AND i.expires_at > ?
+           AND EXISTS (SELECT 1 FROM project_memberships m WHERE m.project_id = i.project_id
+                       AND m.role = 'teamlead' AND m.state = 'active')""",
+        (_digest(token), int(time())),
+    ).fetchone()
+    if invite is None or (invite["role"] == "mentor" and is_guest(conn, actor)):
+        raise invalid
+    project = invite["project_id"]
+    existing = conn.execute(
+        MEMBERS + " WHERE m.project_id = ? AND m.user_id = ?", (project, actor)
+    ).fetchone()
+    redeemed = conn.execute(
+        "SELECT 1 FROM invitation_redemptions WHERE invitation_id = ? AND user_id = ?",
+        (invite["id"], actor),
+    ).fetchone()
+    if existing and existing["state"] in {"active", "pending"}:
+        if redeemed or invite["uses"] < invite["max_uses"]:
+            return dict(existing)
+        raise invalid
+    if redeemed or invite["uses"] >= invite["max_uses"]:
+        raise invalid
+    member_id = existing["id"] if existing else str(uuid4())
+    conn.execute(
+        """INSERT INTO project_memberships (id, project_id, user_id, role, state)
+           VALUES (?, ?, ?, ?, 'pending') ON CONFLICT(project_id, user_id)
+           DO UPDATE SET role = excluded.role, state = 'pending'""",
+        (member_id, project, actor, invite["role"]),
+    )
+    conn.execute("INSERT INTO invitation_redemptions VALUES (?, ?)", (invite["id"], actor))
+    conn.execute("UPDATE invitations SET uses = uses + 1 WHERE id = ?", (invite["id"],))
+    record_event(
+        conn,
+        project,
+        actor,
+        "membership_requested",
+        member_id=member_id,
+        invitation_id=invite["id"],
+        role=invite["role"],
+    )
+    return _member(conn, project, member_id)
+
+
 def end_member(
     repo: Repository,
     project: str,
@@ -272,7 +280,11 @@ def change_lead(conn, project, actor, source_id, member_id, *, legacy=False):
         target = _member(conn, project, member_id)
     finally:
         conn.row_factory = previous
-    if target["role"] != "member" or target["state"] != "active":
+    if (
+        target["role"] != "member"
+        or target["state"] != "active"
+        or is_guest(conn, target["user_id"])
+    ):
         raise DomainError("invalid_successor", "Выберите активного участника команды.")
     conn.execute(
         "UPDATE project_memberships SET role='member' WHERE project_id=? AND id=?",

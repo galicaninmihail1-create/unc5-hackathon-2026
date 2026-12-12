@@ -159,9 +159,7 @@ def login(body: Login, request: Request, response: Response, auth: Auth) -> User
     return _set_session(request, response, session)
 
 
-@router.post("/logout", status_code=204)
-def logout(request: Request, response: Response, auth: Auth) -> None:
-    auth.logout(request.cookies.get(_cookie_name(request)))
+def _clear_session_cookie(request: Request, response: Response) -> None:
     response.headers["Cache-Control"] = "no-store"
     response.delete_cookie(
         _cookie_name(request),
@@ -170,6 +168,12 @@ def logout(request: Request, response: Response, auth: Auth) -> None:
         secure=request.app.state.secure_session_cookie,
         samesite="lax",
     )
+
+
+@router.post("/logout", status_code=204)
+def logout(request: Request, response: Response, auth: Auth) -> None:
+    auth.logout(request.cookies.get(_cookie_name(request)))
+    _clear_session_cookie(request, response)
 
 
 @router.get("/me", response_model=UserResponse, responses={401: unauthorized})
@@ -205,11 +209,4 @@ def delete_account(
     auth: Auth,
 ) -> None:
     auth.delete_account(user.id, token, body.password.get_secret_value())
-    response.headers["Cache-Control"] = "no-store"
-    response.delete_cookie(
-        _cookie_name(request),
-        path="/",
-        httponly=True,
-        secure=request.app.state.secure_session_cookie,
-        samesite="lax",
-    )
+    _clear_session_cookie(request, response)

@@ -19,6 +19,7 @@ from backend.api.conversations import router as conversations_router
 from backend.api.defense import router as defense_router
 from backend.api.external_processing import router as processing_router
 from backend.api.governance import router as governance_router
+from backend.api.guests import router as guest_router
 from backend.api.hako import router as hako_router
 from backend.api.hako_discussions import router as discussions_router
 from backend.api.hako_disputes import router as disputes_router
@@ -122,15 +123,19 @@ def schemas() -> dict:
 
 
 @projects_router.post("/projects", response_model=Project, status_code=201, tags=["projects"])
-def create_project(body: ProjectCreate, service: Projects, user: CurrentUser) -> dict:
-    return service.create_project(body, user.id)
+def create_project(
+    body: ProjectCreate, service: Projects, user: CurrentUser, token: CookieToken
+) -> dict:
+    return service.create_project(body, user.id, token)
 
 
 @projects_router.post(
     "/personal-projects", response_model=Project, status_code=201, tags=["projects"]
 )
-def create_personal_project(body: ProjectCreate, service: Projects, user: CurrentUser) -> dict:
-    return service.create_project(body, user.id, own=True)
+def create_personal_project(
+    body: ProjectCreate, service: Projects, user: CurrentUser, token: CookieToken
+) -> dict:
+    return service.create_project(body, user.id, token, own=True)
 
 
 @projects_router.get("/projects", response_model=list[Project], tags=["projects"])
@@ -330,6 +335,7 @@ def coach_history(project_id: str, service: Coach) -> list[dict]:
 projects_router.include_router(project_router)
 router.include_router(projects_router)
 router.include_router(auth_router)
+router.include_router(guest_router)
 router.include_router(membership_router)
 router.include_router(lobby_router)
 router.include_router(cases_router)

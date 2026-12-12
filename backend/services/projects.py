@@ -18,6 +18,7 @@ from backend.api.models import (
     TaskStatus,
     TaskUpdate,
 )
+from backend.database.guests import is_guest
 from backend.database.lobby import bump_lobby
 from backend.database.store import Database, Repository
 from backend.services import governance_policy
@@ -92,12 +93,21 @@ class ProjectService:
     def __init__(self, database: Database) -> None:
         self.database = database
 
-    def create_project(self, data: ProjectCreate, user_id: str, *, own: bool = False) -> dict:
+    def create_project(
+        self, data: ProjectCreate, user_id: str, token: str | None, *, own: bool = False
+    ) -> dict:
+        from backend.services.auth import unauthenticated, user_for_session
+
         project = new_record(data.model_dump(mode="json"))
         if own:
             project["project_kind"] = "own"
         validate_team(project)
         with self.database.transaction(write=True) as repo:
+            conn = repo.connection
+            if user_for_session(conn, token).id != user_id:
+                raise unauthenticated()
+            if is_guest(conn, user_id):
+                raise DomainError("registered_account_required", "Создайте аккаунт.", 403)
             repo.save("projects", project)
             repo.connection.execute(
                 """INSERT INTO project_memberships (id, project_id, user_id, role)
