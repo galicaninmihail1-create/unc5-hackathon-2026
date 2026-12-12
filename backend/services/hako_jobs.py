@@ -90,7 +90,12 @@ def fresh(conn: Connection, job: Row, settings: Settings, *, task: dict | None =
     if job["operation"] == "conversation":
         try:
             current, _ = hako_dialogue.project_context(
-                conn, job["project_id"], job["actor_id"], payload["thread_id"], payload["source_id"]
+                conn,
+                job["project_id"],
+                job["actor_id"],
+                payload["thread_id"],
+                payload["source_id"],
+                payload.get("guide"),
             )
         except DomainError:
             return False
@@ -453,19 +458,30 @@ class JobService:
         }
 
     def request_dialogue(
-        self, conn: Connection, project: str, actor: str, thread: str, source: str, key: str
+        self,
+        conn: Connection,
+        project: str,
+        actor: str,
+        thread: str,
+        source: str,
+        key: str,
+        guide: dict | None = None,
     ) -> dict:
         conn.row_factory = Row
-        versions, _ = hako_dialogue.project_context(conn, project, actor, thread, source)
+        versions, _ = hako_dialogue.project_context(conn, project, actor, thread, source, guide)
         member = versions["member_id"]
         link = conn.execute(
             "SELECT * FROM chat_answer_jobs WHERE thread_id=? AND member_id=? AND request_key=?",
             (thread, member, key),
         ).fetchone()
         if link:
-            if link["source_id"] != source:
+            existing_job = self._get(conn, link["job_id"], project)
+            if (
+                link["source_id"] != source
+                or json.loads(existing_job["input"]).get("guide") != guide
+            ):
                 raise DomainError("idempotency_conflict", "Ключ связан с другим запросом.")
-            return self._dialogue_view(conn, self._get(conn, link["job_id"], project), link)
+            return self._dialogue_view(conn, existing_job, link)
         if conn.execute(
             "SELECT 1 FROM chat_answer_jobs WHERE thread_id=? AND source_id=?", (thread, source)
         ).fetchone():
@@ -684,9 +700,14 @@ class JobService:
         versions = json.loads(row["input"])
         if operation == "conversation":
             _, text = hako_dialogue.project_context(
-                conn, project, actor, versions["thread_id"], versions["source_id"]
+                conn,
+                project,
+                actor,
+                versions["thread_id"],
+                versions["source_id"],
+                versions.get("guide"),
             )
-            return text, {}
+            return text, json.loads(text)
         if operation == "result_review":
             built = input_for(conn, project, versions["result_id"], actor)
             if built:

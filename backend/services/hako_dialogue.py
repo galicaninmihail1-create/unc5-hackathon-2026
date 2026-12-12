@@ -6,6 +6,7 @@ from datetime import UTC, datetime
 from sqlite3 import Connection, Row
 from uuid import UUID, uuid4
 
+from backend.ai.hako_assistance import boundary, request_signal
 from backend.ai.hako_conversation import AuthorKind, Message
 from backend.database.store import encode
 from backend.services import hako_adaptation, hako_memory, hako_tool_profile, sync_publish
@@ -16,14 +17,19 @@ HISTORY_MEMORY_REF_LIMIT = 32
 
 
 def project_context(
-    conn: Connection, project: str, actor: str, thread_id: str, source_id: str
+    conn: Connection,
+    project: str,
+    actor: str,
+    thread_id: str,
+    source_id: str,
+    guide: dict | None = None,
 ) -> tuple[dict, str]:
     from backend.services import conversations
 
     access = conversations._access(conn, project, actor, thread_id)
     conn.row_factory = Row
     source = conn.execute(
-        """SELECT * FROM chat_messages
+        """SELECT *, rowid AS message_order FROM chat_messages
            WHERE project_id=? AND thread_id=? AND id=? AND sequence>?
            AND author_kind='participant' AND author_id=?""",
         (project, thread_id, source_id, access.floor, str(access.member.membership_id)),
@@ -107,10 +113,46 @@ def project_context(
         "history_truncated": len(messages) > len(history) or floor > 0,
         "task": task_data,
     }
+    controls, signal = _help_controls(conn, project, actor, access.epoch, source, guide)
+    if controls:
+        context["help_policy"] = controls
+    if guide and guide["purpose"] == "decision_review":
+        from backend.services.hako_decision_context import projection
+
+        context["decision_basis"] = projection(conn, project, source["created_at"])
+    if guide and guide.get("task_id") and task_data is None:
+        context["task"] = _team_task(conn, project, guide["task_id"])
+    if guide and guide["purpose"] == "external_prompt":
+        from backend.services import hako_work_package
+
+        task_id = guide.get("task_id") or source["task_id"]
+        if not task_id:
+            raise DomainError("work_package_task_required", "Укажите задачу рабочего пакета.", 422)
+        context["work_package"] = hako_work_package.issue(
+            conn, project, actor, task_id, kind="task"
+        )["manifest"]
     memory_refs = []
     if private:
         if profile:
             context["declared_profile"] = profile
+        if guide and (target := guide.get("task_id") or source["task_id"]):
+            from backend.services.planning import _has_independent_review, _require_working_task
+
+            card = _require_working_task(conn, project, target)
+            current = card["current_result"]
+            member = str(access.member.membership_id)
+            if (
+                current
+                and current["author_membership_id"] == member
+                and card.get("result")
+                and card["result"]["confirmation_current"]
+                and _has_independent_review(conn, card, current, member)
+            ):
+                context["confirmed_work"] = {
+                    "direction": card["direction"],
+                    "source_result_id": current["id"],
+                    "result_version": current["version"],
+                }
         if tools:
             context["tool_availability"] = [
                 {key: item[key] for key in ("id", "basis", "availability", "access")}
@@ -129,6 +171,8 @@ def project_context(
         memory_refs = [[item["id"], item["version"]] for item in memory]
     text = encode(context)
     return {
+        **({"guide": guide} if guide else {}),
+        **({"help_request": signal} if signal else {}),
         **({"team_basis": team_basis} if team_basis is not None else {}),
         **({"profile_version": profile_version} if profile_version is not None else {}),
         **({"tool_basis": tool_basis} if tool_basis else {}),
@@ -143,6 +187,56 @@ def project_context(
         "history_memory_refs": [list(ref) for ref in sorted(history_basis)],
         "projection_digest": hashlib.sha256(text.encode()).hexdigest(),
     }, text
+
+
+def _team_task(conn: Connection, project: str, task_id: str) -> dict:
+    from backend.services.planning import _require_working_task
+
+    task = _require_working_task(conn, project, task_id)
+    return {
+        "title": task["title"],
+        "revision": task["version"],
+        "status": task["status"],
+        "expected_result": task["expected_result"],
+        "direction": task["direction"],
+    }
+
+
+def _help_controls(conn, project, actor, epoch, source, guide):
+    chosen_task = guide.get("task_id") if guide else None
+    if chosen_task and source["task_id"] and chosen_task != source["task_id"]:
+        raise DomainError("context_changed", "Основание помощи изменилось.")
+    task_id = chosen_task or source["task_id"]
+    signal, units = request_signal(source["body"])
+    fingerprinted = sorted(hashlib.sha256(unit.encode()).hexdigest() for unit in units)
+    request_ref = {"signal": signal, "units": fingerprinted, "task_id": task_id} if signal else None
+    prior = []
+    if signal in {"fragment", "unit"}:
+        cutoff = conn.execute("SELECT julianday(?) - 1", (source["created_at"],)).fetchone()[0]
+        prior = [
+            json.loads(row[0])
+            for row in conn.execute(
+                """SELECT json_extract(j.input,'$.help_request')
+                   FROM ai_jobs j JOIN chat_answer_jobs l ON l.job_id=j.id
+                   JOIN chat_messages m ON m.id=l.source_id
+                   WHERE j.project_id=? AND j.actor_id=? AND j.operation='conversation'
+                     AND json_extract(j.input,'$.epoch')=? AND m.rowid<?
+                     AND julianday(m.created_at)>?
+                     AND json_type(j.input,'$.help_request')='object'
+                     AND (? IS NULL OR json_extract(j.input,'$.help_request.task_id') IS NULL
+                          OR json_extract(j.input,'$.help_request.task_id')=?)
+                   ORDER BY m.rowid DESC LIMIT 16""",
+                (project, actor, epoch, source["message_order"], cutoff, task_id, task_id),
+            )
+        ]
+    limited = boundary(signal, set(fingerprinted), prior)
+    if not guide and not limited:
+        return None, request_ref
+    return {
+        "scope": "guidance_only" if limited else "bounded",
+        "mode": guide["mode"] if guide else "practice",
+        "purpose": guide["purpose"] if guide else "work_help",
+    }, request_ref
 
 
 def publish_answer(conn: Connection, job: Row, result: dict, now: float) -> None:

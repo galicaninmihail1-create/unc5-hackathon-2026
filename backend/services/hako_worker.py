@@ -154,7 +154,7 @@ class Worker:
                 return
             try:
                 if prepared.operation == "conversation":
-                    result, notes = validate_dialogue(reply)
+                    result, notes = validate_dialogue(reply, prepared.validation)
                 elif prepared.operation == "case_analysis":
                     result, notes = validate_analysis(reply, case, prepared.project_id)
                 else:

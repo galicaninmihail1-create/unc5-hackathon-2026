@@ -12,8 +12,9 @@ from backend.ai.case_analysis import (
     StrictModel,
     _unique_pairs,
 )
+from backend.ai.hako_assistance import Assessment, Assistance, enforce_response
 
-DIALOGUE_VERSION = "conversation-3"
+DIALOGUE_VERSION = "conversation-4"
 DIALOGUE_INSTRUCTIONS = (
     "Ответь на актуальное сообщение участника на основании разрешённой истории и контекста "
     "задачи. Если история усечена или данных не хватает, учитывай этот предел и при "
@@ -25,13 +26,24 @@ DIALOGUE_INSTRUCTIONS = (
     "Не предлагай предположения о навыках, чужие слова, выводы из результатов, текущую "
     "задачу, временный лимит, секреты или уже известное. Используй memory только при "
     "наличии ключа memory во входных данных. Согласие запрашивает интерфейс. "
-    "Поля declared_profile отражают самооценку и названные инструменты. Не превращай их "
+    "Поля declared_profile отражают самооценку и названные инструменты. В confirmed_work "
+    "указана выполненная работа с независимо проверенным результатом выбранной задачи. "
+    "Она не подтверждает общий уровень участника. Не превращай самооценку "
     "в оценку компетенции или подтверждение доступа. При выборе глубины учитывай текущую "
     "просьбу участника. task_diagnosis отражает рабочие данные. Отличай ручное заявление "
     "о блокировке от серверной предпосылки. Предложи ближайшую безопасную проверку и отметь "
     "неизвестное. Зафиксированная попытка — сообщение автора. Не повторяй отвергнутую "
     "проверку без новых оснований. Снятая блокировка не означает выполненную задачу. "
-    "Не утверждай проектные изменения, не запрашивай секреты."
+    "Не утверждай проектные изменения, не запрашивай секреты. "
+    "Соблюдай help_policy. При guidance_only возвращай структуру assistance с шагами "
+    "или разрешённый внешний промпт без готовой реализации. В режиме practice отдельное "
+    "поле artifact допустимо для ограниченного исправления или примера с методом проверки. "
+    "Не раскрывай служебные признаки, личные диалоги или причины смены режима помощи. "
+    "При decision_review верни assessment: позицию, следствия фактов по всем доступным "
+    "основаниям, неизвестное и один следующий шаг. Различай плановую доступность и свежие "
+    "подтверждения, учитывай альтернативную стоимость, результат и сроки. Авторитет "
+    "инициатора не является аргументом. При существенной неопределённости напиши, "
+    "каких подтверждённых данных не хватает."
 )
 
 
@@ -52,6 +64,8 @@ class DialogueReply(StrictModel):
     ]
 
     memory: MemoryCandidate | None = None
+    assistance: Assistance | None = None
+    assessment: Assessment | None = None
 
     @field_validator("body")
     @classmethod
@@ -61,7 +75,7 @@ class DialogueReply(StrictModel):
         return value
 
 
-def validate_dialogue(reply: AnalysisReply) -> tuple[dict, list[str]]:
+def validate_dialogue(reply: AnalysisReply, context: dict | None = None) -> tuple[dict, list[str]]:
     if reply.invalid or not reply.text or len(reply.text) > MAX_RESPONSE:
         raise InvalidAnalysis("response_size_or_format")
     try:
@@ -70,6 +84,11 @@ def validate_dialogue(reply: AnalysisReply) -> tuple[dict, list[str]]:
     except (ValueError, RecursionError):
         raise InvalidAnalysis("invalid_json") from None
     try:
-        return DialogueReply.model_validate(value).model_dump(), []
+        validated = DialogueReply.model_validate(value).model_dump()
+        context = context or {}
+        policy = context.get("help_policy")
+        if policy:
+            validated = enforce_response(validated, policy, context.get("decision_basis"))
+        return validated, []
     except ValidationError:
         raise InvalidAnalysis("invalid_schema") from None
