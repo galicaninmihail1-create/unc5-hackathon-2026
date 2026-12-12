@@ -169,9 +169,20 @@ async def main() -> None:
     worker = Worker(JobService(database, settings), GigaChatProvider(settings))
     stop = asyncio.Event()
     loop = asyncio.get_running_loop()
-    for signum in (signal.SIGINT, signal.SIGTERM):
-        loop.add_signal_handler(signum, stop.set)
+    _install_signal_handlers(loop, stop)
     await asyncio.gather(*(worker.serve(stop) for _ in range(settings.hako_concurrency)))
+
+
+def _install_signal_handlers(loop: asyncio.AbstractEventLoop, stop: asyncio.Event) -> None:
+    """Register shutdown signals cross-platform (POSIX event loop or Windows fallback)."""
+    for signum in (signal.SIGINT, signal.SIGTERM):
+        try:
+            loop.add_signal_handler(signum, stop.set)
+        except NotImplementedError:
+            try:
+                signal.signal(signum, lambda *_args: loop.call_soon_threadsafe(stop.set))
+            except (ValueError, OSError):
+                logger.warning("Unable to install signal handler for %s", signum)
 
 
 if __name__ == "__main__":
