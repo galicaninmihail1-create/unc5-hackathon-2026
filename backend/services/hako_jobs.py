@@ -31,6 +31,9 @@ from backend.services.plan_calendar import utc_now
 
 ACTIVE = ("queued", "running")
 RETRYABLE = {"ai_rate_limited", "ai_connect_failed", "ai_preflight_timeout"}
+DEFENSE_HORIZON_SECONDS = 48 * 3600
+PRIORITY_MAX_WAIT_SECONDS = 120
+DEFENSE_JOB = "json_extract(j.input, '$.guide.purpose')='defense_review'"
 SAFE_ERRORS = RETRYABLE | {
     "ai_timeout",
     "ai_unavailable",
@@ -629,6 +632,46 @@ class JobService:
             (now + delay, error, job["id"]),
         )
 
+    def _budget_available(self, conn: Connection, job: Row, now: float) -> bool:
+        limit = self.settings.hako_daily_requests
+        used = daily_reserved_calls(conn, now)
+        if used >= limit:
+            return False
+        if limit <= 1:
+            return True
+        due = conn.execute(
+            """SELECT p.id,count(*) AS participants FROM projects p
+               JOIN project_memberships m ON m.project_id=p.id
+               WHERE m.state='active' AND m.role IN ('member','teamlead')
+                 AND unixepoch(json_extract(p.data,'$.event.defense_at')) BETWEEN ? AND ?
+                 AND EXISTS (SELECT 1 FROM plan_versions v
+                             WHERE v.project_id=p.id AND v.state='approved')
+               GROUP BY p.id""",
+            (now, now + DEFENSE_HORIZON_SECONDS),
+        ).fetchall()
+        if not due:
+            return True
+        day = int(now) // 86400 * 86400
+        defense_used = {
+            row["project_id"]: row["calls"]
+            for row in conn.execute(
+                f"""SELECT j.project_id,count(*) AS calls FROM ai_usage u
+                    JOIN ai_jobs j ON j.id=u.job_id
+                    WHERE u.reserved_at>=? AND u.outcome IS NOT 'not_sent' AND {DEFENSE_JOB}
+                    GROUP BY j.project_id""",
+                (day,),
+            )
+        }
+        remaining = {
+            project: max(0, participants - defense_used.get(project, 0))
+            for project, participants in due
+        }
+        is_defense = json.loads(job["input"]).get("guide", {}).get("purpose") == "defense_review"
+        if is_defense and remaining.get(job["project_id"], 0):
+            return True
+        reserve = min(sum(remaining.values()), limit - 1)
+        return used < limit - reserve
+
     def claim(self, *, dialogue: bool = False) -> tuple[str, str] | None:
         with self.database.transaction(write=True) as repo:
             conn = repo.connection
@@ -646,18 +689,38 @@ class JobService:
             ).fetchone()[0]
             if busy >= self.settings.hako_concurrency:
                 return None
-            rotate_projects = conn.execute("PRAGMA user_version").fetchone()[0] >= 25
-            if rotate_projects:
-                ordering = """LEFT JOIN hako_queue_turns t ON t.project_id=j.project_id
-                    WHERE j.state='queued' AND j.next_attempt_at<=?
-                    AND (? OR j.operation<>'conversation')
-                    ORDER BY coalesce(t.position,0),j.next_attempt_at,j.rowid"""
-            else:
-                ordering = """WHERE j.state='queued' AND j.next_attempt_at<=?
-                    AND (? OR j.operation<>'conversation') ORDER BY j.next_attempt_at,j.rowid"""
+            schema = conn.execute("PRAGMA user_version").fetchone()[0]
+            joins = ""
+            order = "j.next_attempt_at,j.rowid"
+            if schema >= 25:
+                joins = "LEFT JOIN hako_queue_turns t ON t.project_id=j.project_id"
+                order = "coalesce(t.position,0)," + order
+            if schema >= 26:
+                joins += """ LEFT JOIN hako_actor_turns a
+                               ON a.project_id=j.project_id AND a.actor_id=j.actor_id
+                             JOIN projects p ON p.id=j.project_id"""
+                order = f"""coalesce(t.position,0),
+                    CASE WHEN j.next_attempt_at<=:aged THEN 0
+                         WHEN j.operation='result_review' THEN 1
+                         WHEN {DEFENSE_JOB} AND
+                           unixepoch(json_extract(p.data,'$.event.defense_at'))
+                           BETWEEN :now AND :defense_horizon THEN 2
+                         WHEN j.operation<>'conversation' OR {DEFENSE_JOB} THEN 3
+                         WHEN json_extract(j.input,'$.guide.mode')='practice' THEN 5
+                         WHEN json_type(j.input,'$.guide')='object' THEN 4
+                         ELSE 6 END,
+                    coalesce(a.position,0),j.next_attempt_at,j.rowid"""
             candidates = conn.execute(
-                f"SELECT j.* FROM ai_jobs j {ordering} LIMIT 20",
-                (now, dialogue and self.offline_dialogue),
+                f"""SELECT j.* FROM ai_jobs j {joins}
+                    WHERE j.state='queued' AND j.next_attempt_at<=:now
+                      AND (:dialogue OR j.operation<>'conversation')
+                    ORDER BY {order} LIMIT 20""",
+                {
+                    "now": now,
+                    "dialogue": dialogue and self.offline_dialogue,
+                    "aged": now - PRIORITY_MAX_WAIT_SECONDS,
+                    "defense_horizon": now + DEFENSE_HORIZON_SECONDS,
+                },
             ).fetchall()
             for row in candidates:
                 if not fresh(conn, row, self.settings):
@@ -671,12 +734,21 @@ class JobService:
                        WHERE id=?""",
                     (now, now + self.lease_seconds, token, row["id"]),
                 )
-                if rotate_projects:
+                if schema >= 25:
                     conn.execute(
                         """INSERT INTO hako_queue_turns VALUES (
                            ?, (SELECT coalesce(max(position),0)+1 FROM hako_queue_turns))
                            ON CONFLICT(project_id) DO UPDATE SET position=excluded.position""",
                         (row["project_id"],),
+                    )
+                if schema >= 26:
+                    conn.execute(
+                        """INSERT INTO hako_actor_turns VALUES (
+                           ?, ?, (SELECT coalesce(max(position),0)+1 FROM hako_actor_turns
+                                  WHERE project_id=?))
+                           ON CONFLICT(project_id,actor_id)
+                           DO UPDATE SET position=excluded.position""",
+                        (row["project_id"], row["actor_id"], row["project_id"]),
                     )
                 return row["id"], token
             return None
@@ -828,7 +900,7 @@ class JobService:
                 (job, token, purpose),
             ).fetchone():
                 return None
-            if daily_reserved_calls(conn, now) >= self.settings.hako_daily_requests:
+            if not self._budget_available(conn, row, now):
                 if repair and prepared is not None:
                     if not self._matches_projection(conn, row, prepared):
                         self._end(conn, job, "stale", "context_changed", self.clock())

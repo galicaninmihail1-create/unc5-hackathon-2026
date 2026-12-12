@@ -131,6 +131,39 @@ def project_context(
         context["work_package"] = hako_work_package.issue(
             conn, project, actor, task_id, kind="task"
         )["manifest"]
+    if guide:
+        if guide["purpose"] == "defense_review":
+            from backend.services import defense
+
+            if not guide.get("practice_id") or guide.get("question_index") is None:
+                raise DomainError(
+                    "defense_question_required", "Укажите тренировку и номер вопроса.", 422
+                )
+            practice = defense.read_practice(
+                conn,
+                project,
+                actor,
+                guide["practice_id"],
+                datetime.fromisoformat(source["created_at"]).timestamp(),
+            )
+            if practice["scope"] != ("private" if private else "team"):
+                raise not_found("Тренировка")
+            if practice["status"] != "ready":
+                raise DomainError("context_changed", "Основание тренировки изменилось.")
+            index = guide["question_index"]
+            if index >= len(practice["prompts"]):
+                raise not_found("Вопрос тренировки")
+            context["defense_question"] = {
+                "basis": practice["basis"],
+                "question": practice["prompts"][index],
+                "evidence": defense.read(
+                    conn, project, actor, datetime.fromisoformat(source["created_at"]).timestamp()
+                )["results"],
+            }
+        elif guide.get("practice_id") or guide.get("question_index") is not None:
+            raise DomainError(
+                "defense_review_required", "Выберите проверку тренировочного ответа.", 422
+            )
     memory_refs = []
     if private:
         if profile:

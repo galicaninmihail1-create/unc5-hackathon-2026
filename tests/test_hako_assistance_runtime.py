@@ -7,8 +7,10 @@ import pytest
 from test_auth import browser, register
 from test_conversations import get_history, messages, require, send, spaces
 from test_execution import materialize
+from test_governance import command
 from test_hako import run
 from test_hako_dialogue import context, request, setup_dialogue, state_url
+from test_lobby import joined
 from test_memberships import create
 from test_results import move, reviewer_plan, verdict
 from test_verification import prepare
@@ -18,11 +20,11 @@ from backend.ai.hako_assistance import request_signal
 from backend.services import conversations
 
 
-def guided(client, url, source, key, *, purpose, mode="practice"):
+def guided(client, url, source, key, *, purpose, mode="practice", **extra):
     return client.post(
         f"{url}/{source['id']}/guided-answer",
         headers={"Idempotency-Key": key},
-        json={"purpose": purpose, "mode": mode},
+        json={"purpose": purpose, "mode": mode} | extra,
     )
 
 
@@ -207,3 +209,153 @@ def test_decision_review_uses_current_evidence_and_does_not_apply_project_change
         after = require(lead.get(path + "/plan"), 200)
         assert after["approved"] == before["approved"]
         assert after["tasks"] == before["tasks"]
+
+
+def test_protected_defense_feedback_and_audience(settings):
+    app, jobs, fake, worker = setup_dialogue(settings, hako_daily_requests=3)
+    with browser(app) as lead, browser(app) as teammate:
+        register(lead, "lead")
+        register(teammate, "teammate")
+        path, _, _ = materialize(lead, member=teammate)
+        base = path + "/defense"
+        defense = require(lead.get(base))
+        assert defense["defense_at"]
+        horizon = datetime.fromisoformat(defense["defense_at"]) - timedelta(hours=3)
+        jobs.clock = horizon.timestamp
+        private = messages(path, spaces(lead, path)["private"])
+        team = messages(path, spaces(lead, path)["team"])
+        mate_private = messages(path, spaces(teammate, path)["private"])
+        shared = {"expected_basis": defense["basis"], "explicit_consent": True}
+        practice = require(
+            command(lead, base + "/practice", "private", scope="private", **shared), 201
+        )
+        group = require(command(lead, base + "/practice", "team", scope="team", **shared), 201)
+
+        ordinary = require(send(lead, private, "plain", "Explain the next step."), 201)
+        plain_job = require(request(lead, private, ordinary, "plain"), 202)
+        fake.return_value = reply("Manually verify the next step.")
+        assert run(worker)
+        assert response_body(lead, private, plain_job) == "Manually verify the next step."
+        ordinary = require(send(lead, private, "repeat", "Explain the check."), 201)
+        blocked = require(request(lead, private, ordinary, "repeat"), 202)
+        assert run(worker)
+        failure = require(lead.get(state_url(private, blocked)))
+        assert (failure["state"], failure["error_code"]) == ("failed", "ai_unavailable")
+        assert fake.await_count == 1
+
+        team_answer = require(send(lead, team, "team", "The demo shows the goal."), 201)
+        wrong = require(send(teammate, mate_private, "wrong", "May I read it?"), 201)
+        for client, url, source in ((lead, team, team_answer), (teammate, mate_private, wrong)):
+            assert (
+                guided(
+                    client,
+                    url,
+                    source,
+                    "wrong",
+                    purpose="defense_review",
+                    question_index=0,
+                    practice_id=practice["session_id"],
+                ).status_code
+                == 404
+            )
+
+        private_answer = require(send(lead, private, "answer", "PRIVATE_TRAINING_ANSWER"), 201)
+        private_job = require(
+            guided(
+                lead,
+                private,
+                private_answer,
+                "feedback",
+                purpose="defense_review",
+                question_index=0,
+                practice_id=practice["session_id"],
+            ),
+            202,
+        )
+        fake.return_value = assistance("explanation")
+        assert run(worker)
+        assert "Проверка" in response_body(lead, private, private_job)
+        assert context(fake.await_args.args[0])["defense_question"]["question"] == {
+            key: value for key, value in practice["prompts"][0].items() if value is not None
+        }
+        team_job = require(
+            guided(
+                lead,
+                team,
+                team_answer,
+                "team-review",
+                purpose="defense_review",
+                question_index=0,
+                practice_id=group["session_id"],
+            ),
+            202,
+        )
+        assert run(worker)
+        assert "Проверка" in response_body(lead, team, team_job)
+        assert "PRIVATE_TRAINING_ANSWER" not in fake.await_args.args[0].user
+        assert fake.await_count == 3
+        after = require(lead.get(base))
+        assert after["basis"] == defense["basis"] and after["submission"] is None
+        assert "PRIVATE_TRAINING_ANSWER" not in json.dumps(get_history(teammate, team))
+
+
+def test_queue_takes_turns_across_projects_and_participants(settings):
+    app, jobs, fake, worker = setup_dialogue(settings)
+    fake.return_value = reply("Local synthetic answer.")
+    with browser(app) as lead, browser(app) as teammate:
+        register(lead, "lead")
+        register(teammate, "teammate")
+        path = create(lead)
+        second = create(lead, "Separate project with ready work")
+        joined(lead, teammate, path)
+        jobs.clock = lambda: 1700000000
+        local = messages(path, spaces(lead, path)["private"])
+        member = messages(path, spaces(teammate, path)["private"])
+        foreign = messages(second, spaces(lead, second)["private"])
+        jobs_in_order = []
+        for i, (client, url) in enumerate(
+            ((lead, local), (lead, local), (teammate, member), (lead, foreign))
+        ):
+            source = require(send(client, url, f"turn-{i}", f"Question number {i}"), 201)
+            jobs_in_order.append(require(request(client, url, source, f"turn-{i}"), 202)["id"])
+        for _ in jobs_in_order:
+            assert run(worker)
+        with jobs.database.transaction() as repo:
+            order = repo.connection.execute("SELECT job_id FROM ai_usage ORDER BY rowid").fetchall()
+        assert [row[0] for row in order] == [jobs_in_order[i] for i in (0, 3, 2, 1)]
+
+
+def test_upgrade_v25_keeps_project_order_and_rolls_back_on_invalid_ddl(settings, monkeypatch):
+    from sqlite3 import OperationalError
+
+    from backend.database import store
+
+    app, jobs, _, _ = setup_dialogue(settings)
+    with browser(app) as lead:
+        register(lead, "lead")
+        path = create(lead)
+    project = path.rsplit("/", 1)[-1]
+    db = jobs.database
+    with db.transaction(write=True) as repo:
+        conn = repo.connection
+        conn.execute("INSERT INTO hako_queue_turns VALUES (?, 7)", (project,))
+        conn.execute("DROP TABLE hako_actor_turns")
+        conn.execute("PRAGMA user_version=25")
+
+    schema = store.ACTOR_TURNS_SCHEMA
+    monkeypatch.setattr(store, "ACTOR_TURNS_SCHEMA", "CREATE TABLE")
+    with pytest.raises(OperationalError):
+        db.initialize()
+    with db.transaction() as repo:
+        assert repo.connection.execute("PRAGMA user_version").fetchone() == (25,)
+        assert repo.connection.execute("SELECT * FROM hako_queue_turns").fetchone() == (project, 7)
+
+    monkeypatch.setattr(store, "ACTOR_TURNS_SCHEMA", schema)
+    db.initialize()
+    db.initialize()
+    with db.transaction() as repo:
+        assert repo.connection.execute("PRAGMA user_version").fetchone() == (26,)
+        assert repo.connection.execute("PRAGMA quick_check").fetchone() == ("ok",)
+        assert repo.connection.execute("PRAGMA foreign_key_check").fetchall() == []
+        assert repo.connection.execute("SELECT * FROM hako_queue_turns").fetchone() == (project, 7)
+        assert repo.connection.execute("SELECT * FROM hako_actor_turns").fetchall() == []

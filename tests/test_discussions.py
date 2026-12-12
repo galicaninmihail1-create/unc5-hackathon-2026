@@ -458,7 +458,7 @@ def test_v19_migration_rollback_preserves_v18_material_and_events(settings, monk
     db.initialize()
     with db.transaction() as repo:
         conn = repo.connection
-        assert conn.execute("PRAGMA user_version").fetchone() == (25,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (26,)
         assert conn.execute("SELECT id,original FROM case_versions").fetchall() == old
         assert (
             conn.execute("SELECT * FROM sync_events ORDER BY ordinal").fetchall() == before_events
@@ -547,7 +547,7 @@ def test_v22_upgrade_is_atomic_and_preserves_existing_dispute_and_blob(settings,
     with db.transaction() as repo:
         conn = repo.connection
         assert snapshot(conn) == original
-        assert conn.execute("PRAGMA user_version").fetchone() == (25,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (26,)
         assert conn.execute("PRAGMA quick_check").fetchone() == ("ok",)
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 

@@ -7,6 +7,13 @@ QUEUE_TURNS_SCHEMA = """CREATE TABLE hako_queue_turns (
     position INTEGER NOT NULL CHECK(position>0)
 )"""
 
+ACTOR_TURNS_SCHEMA = """CREATE TABLE hako_actor_turns (
+    project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+    actor_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+    position INTEGER NOT NULL CHECK(position>0),
+    PRIMARY KEY(project_id, actor_id)
+)"""
+
 HAKO_SCHEMA = (
     """CREATE TABLE ai_jobs (
         id TEXT PRIMARY KEY NOT NULL,

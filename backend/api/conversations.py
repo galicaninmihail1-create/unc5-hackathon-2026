@@ -149,6 +149,8 @@ class GuidedAnswerWrite(LobbyModel):
     purpose: HelpPurpose
     mode: HelpMode = "explain"
     task_id: UUID | None = None
+    practice_id: UUID | None = None
+    question_index: Annotated[int, Field(ge=0, le=19)] | None = None
 
 
 @router.post(

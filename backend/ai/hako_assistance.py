@@ -8,7 +8,7 @@ from pydantic import Field, StringConstraints
 from backend.ai.case_analysis import InvalidAnalysis, StrictModel
 
 HelpMode = Literal["hint", "explain", "practice"]
-HelpPurpose = Literal["work_help", "decision_review", "external_prompt"]
+HelpPurpose = Literal["work_help", "decision_review", "external_prompt", "defense_review"]
 Short = Annotated[
     str, StringConstraints(strip_whitespace=True), Field(min_length=1, max_length=400)
 ]
@@ -109,7 +109,7 @@ def enforce_response(result: dict, policy: dict, facts: dict | None) -> dict:
     if purpose == "decision_review":
         _verify_assessment(assessment, facts or {})
         return result | {"body": _render_assessment(result["body"], assessment)}
-    if limited or purpose in {"work_help", "external_prompt"}:
+    if limited or purpose in {"work_help", "external_prompt", "defense_review"}:
         _verify_assistance(result["body"], structured, policy)
         if artifact := structured.get("artifact"):
             result = result | {"body": f"{result['body']}\n\n```\n{artifact}\n```"}
@@ -135,6 +135,8 @@ def _verify_assistance(body: str, supplied: dict | None, policy: dict) -> None:
     prose = [body, *supplied["steps"], supplied["check"] or ""]
     if any(_BLOCK.search(text) for text in prose):
         raise InvalidAnalysis("help_artifact_boundary")
+    if policy["purpose"] == "defense_review" and kind not in {"hint", "explanation", "diagnosis"}:
+        raise InvalidAnalysis("help_scope")
     if policy["purpose"] == "external_prompt" and kind != "external_prompt":
         raise InvalidAnalysis("help_scope")
     if policy["scope"] == "guidance_only" or mode == "hint":
