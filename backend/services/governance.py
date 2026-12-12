@@ -798,7 +798,7 @@ class GovernanceService:
         if kind == "replan" and payload.get("field") == "calendar":
             return self.planning.reschedule(repo, project, actor, payload)
         if kind in {"responsibility", "replan"}:
-            return self.planning.reassign(repo, project, actor, payload)
+            return self.planning.reassign(repo, project, actor, payload, row["id"])
         if kind == "appoint_reviewer":
             from backend.services.discussion_disputes import appoint_collectively
 

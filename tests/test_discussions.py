@@ -363,6 +363,16 @@ def test_exclusion_holds_closure_and_last_voluntary_exit(settings):
                 now=NOW,
             )
             group = vote(conn, project, first_id, invitation, "agree")["discussion_id"]
+            discussions.propose_change(
+                conn,
+                project,
+                lead_id,
+                group,
+                "prior-close",
+                kind="close",
+                expected_roster_version=roster(conn, group),
+                now=NOW,
+            )
             discussions.leave_or_remove(
                 conn,
                 project,
@@ -371,6 +381,7 @@ def test_exclusion_holds_closure_and_last_voluntary_exit(settings):
                 "remove",
                 target=by_user[first_id],
                 reason="Reviewed conduct",
+                basis="communication",
                 expected_period=period(conn, group, by_user[first_id]),
                 now=NOW,
             )
@@ -458,7 +469,7 @@ def test_v19_migration_rollback_preserves_v18_material_and_events(settings, monk
     db.initialize()
     with db.transaction() as repo:
         conn = repo.connection
-        assert conn.execute("PRAGMA user_version").fetchone() == (29,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (30,)
         assert conn.execute("SELECT id,original FROM case_versions").fetchall() == old
         assert (
             conn.execute("SELECT * FROM sync_events ORDER BY ordinal").fetchall() == before_events
@@ -501,7 +512,10 @@ def test_v22_upgrade_is_atomic_and_preserves_existing_dispute_and_blob(settings,
     def snapshot(conn):
         return [
             conn.execute("SELECT id,original FROM case_versions ORDER BY rowid").fetchall(),
-            conn.execute("SELECT * FROM discussion_moderation").fetchall(),
+            conn.execute(
+                "SELECT id,discussion_id,project_id,target_id,author_id,reason,occurred_at "
+                "FROM discussion_moderation"
+            ).fetchall(),
         ]
 
     with db.transaction() as repo:
@@ -547,7 +561,7 @@ def test_v22_upgrade_is_atomic_and_preserves_existing_dispute_and_blob(settings,
     with db.transaction() as repo:
         conn = repo.connection
         assert snapshot(conn) == original
-        assert conn.execute("PRAGMA user_version").fetchone() == (29,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (30,)
         assert conn.execute("PRAGMA quick_check").fetchone() == ("ok",)
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 

@@ -433,7 +433,7 @@ def test_v6_migration_preserves_v5_and_rolls_back(settings, monkeypatch):
     db.initialize()
     with db.transaction() as repo:
         conn = repo.connection
-        assert conn.execute("PRAGMA user_version").fetchone() == (29,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (30,)
         assert conn.execute("SELECT data FROM projects").fetchone() == ('{"name":"old"}',)
         assert conn.execute("SELECT count(*) FROM case_versions").fetchone() == (0,)
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []

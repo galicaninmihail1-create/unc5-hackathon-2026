@@ -1,6 +1,7 @@
 """Bilateral appointment of an independent discussion reviewer."""
 
 import hashlib
+import json
 from sqlite3 import Connection, Row
 
 from backend.database.store import encode
@@ -8,10 +9,21 @@ from backend.services import discussions
 from backend.services.errors import DomainError, not_found
 
 
+def _independent(member: str, group: str) -> str:
+    return f"""NOT EXISTS (
+        SELECT 1 FROM discussion_periods p
+        WHERE p.discussion_id={group} AND p.member_id={member}
+    ) AND NOT EXISTS (
+        SELECT 1 FROM discussion_moderation earlier
+        WHERE earlier.discussion_id={group}
+          AND {member} IN (earlier.author_id,earlier.target_id)
+    )"""
+
+
 def _case(conn: Connection, project: str, user: str, dispute: str) -> Row:
     conn.row_factory = Row
     item = conn.execute(
-        """SELECT d.*,author.user_id AS initiator,target.user_id AS subject,
+        f"""SELECT d.*,author.user_id AS initiator,target.user_id AS subject,
                   r.candidate_id,r.proposed_by,r.version AS review_version,
                   max(coalesce(r.version,0),coalesce((
                       SELECT max(m.version) FROM discussion_dispute_materials m
@@ -19,10 +31,10 @@ def _case(conn: Connection, project: str, user: str, dispute: str) -> Row:
                   r.party_approved,r.candidate_accepted,
                   r.verdict,r.rationale,r.candidate_epoch,c.user_id AS reviewer,c.state,c.role,
                   coalesce(e.version,0) AS epoch,s.dispute_id IS NOT NULL AS settled,
+                  {discussions.moderation_hold(conn)} AS active_hold,
                   EXISTS (SELECT 1 FROM discussion_dispute_materials m
                       WHERE m.dispute_id=d.id AND m.kind='decline') AS declined,
-                  NOT EXISTS (SELECT 1 FROM discussion_periods p
-                      WHERE p.discussion_id=d.discussion_id AND p.member_id=c.id) AS independent
+                  ({_independent("c.id", "d.discussion_id")}) AS independent
            FROM discussion_moderation d
            JOIN project_memberships author ON author.id=d.author_id
            JOIN project_memberships target ON target.id=d.target_id
@@ -79,7 +91,7 @@ def _view(item: Row, user: str) -> dict:
         "dispute_id": item["id"],
         "version": item["version"] or 0,
         "status": status,
-        "hold": item["verdict"] != "justified" and not item["settled"],
+        "hold": bool(item["active_hold"]),
         "allowed_actions": actions,
         "reason": item["reason"] if _assigned(item, user) and item["candidate_accepted"] else None,
     }
@@ -88,7 +100,7 @@ def _view(item: Row, user: str) -> dict:
 def list_for_user(conn: Connection, project: str, user: str, limit: int, offset: int) -> list:
     conn.row_factory = Row
     ids = conn.execute(
-        """SELECT d.id FROM discussion_moderation d
+        f"""SELECT d.id FROM discussion_moderation d
            JOIN project_memberships a ON a.id=d.author_id
            JOIN project_memberships t ON t.id=d.target_id
            LEFT JOIN discussion_dispute_reviews r ON r.dispute_id=d.id
@@ -97,8 +109,7 @@ def list_for_user(conn: Connection, project: str, user: str, limit: int, offset:
            WHERE d.project_id=? AND (a.user_id=? OR t.user_id=? OR (
                  c.user_id=? AND c.state='active' AND c.role IN ('mentor','member','teamlead')
                  AND r.candidate_epoch=coalesce(e.version,0)
-                 AND NOT EXISTS (SELECT 1 FROM discussion_periods p
-                     WHERE p.discussion_id=d.discussion_id AND p.member_id=c.id)))
+                 AND {_independent("c.id", "d.discussion_id")}))
            ORDER BY d.rowid DESC LIMIT ? OFFSET ?""",
         (project, user, user, user, limit, offset),
     ).fetchall()
@@ -121,18 +132,20 @@ def read(conn: Connection, project: str, user: str, dispute: str) -> dict:
             ),
         )
     ]
+    if _assigned(item, user) and item["candidate_accepted"]:
+        audit = item["context"] if "context" in item.keys() else None
+        view["moderation_snapshot"] = json.loads(audit) if audit else None
     return view
 
 
 def _candidate(conn: Connection, project: str, case: Row, member: str) -> int:
     candidate = conn.execute(
-        """SELECT m.user_id,coalesce(e.version,0)
+        f"""SELECT m.user_id,coalesce(e.version,0)
            FROM project_memberships m LEFT JOIN sync_membership_epochs e ON e.membership_id=m.id
-           WHERE m.project_id=? AND m.id=? AND m.state='active'
+           WHERE m.project_id=:project AND m.id=:member AND m.state='active'
              AND m.role IN ('mentor','member','teamlead')
-             AND NOT EXISTS (SELECT 1 FROM discussion_periods p
-                             WHERE p.discussion_id=? AND p.member_id=m.id)""",
-        (project, member, case["discussion_id"]),
+             AND {_independent("m.id", ":discussion")}""",
+        {"project": project, "member": member, "discussion": case["discussion_id"]},
     ).fetchone()
     if candidate is None or candidate[0] in (case["initiator"], case["subject"]):
         raise DomainError("reviewer_not_independent", "Выберите независимого участника.", 409)
@@ -198,12 +211,11 @@ def independent_electorate(conn, project, dispute, candidate):
         return {
             row[0]
             for row in conn.execute(
-                """SELECT m.id FROM project_memberships m
-                   WHERE m.project_id=? AND m.state='active' AND m.role IN ('member','teamlead')
-                     AND m.id NOT IN (?,?,?)
-                     AND NOT EXISTS (SELECT 1 FROM discussion_periods p
-                                     WHERE p.discussion_id=? AND p.member_id=m.id)""",
-                (project, item["author_id"], item["target_id"], candidate, item["discussion_id"]),
+                f"""SELECT m.id FROM project_memberships m
+                    WHERE m.project_id=:project AND m.state='active'
+                      AND m.role IN ('member','teamlead') AND m.id<>:candidate
+                      AND {_independent("m.id", ":discussion")}""",
+                {"project": project, "candidate": candidate, "discussion": item["discussion_id"]},
             )
         }
     finally:
@@ -278,6 +290,8 @@ def act(
                 "INSERT INTO discussion_dispute_materials VALUES (?,?,?,?,?)",
                 (dispute, next_version, side, kind, body),
             )
+            if action == "object" and not item["active_hold"]:
+                discussions._advance_roster(conn, item["discussion_id"])
         conn.execute(
             "UPDATE discussion_dispute_reviews SET version=? WHERE dispute_id=?",
             (next_version, dispute),

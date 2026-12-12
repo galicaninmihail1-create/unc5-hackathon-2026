@@ -343,6 +343,7 @@ def test_upgrade_v25_keeps_project_order_and_rolls_back_on_invalid_ddl(settings,
         conn.execute("DROP TRIGGER protected_archive_no_lead_change")
         conn.execute("ALTER TABLE chat_mini_questions DROP COLUMN source_blocker_id")
         conn.execute("DROP TABLE project_outcomes")
+        conn.execute("ALTER TABLE discussion_moderation DROP COLUMN context")
         conn.execute("DROP TABLE guest_identities")
         conn.execute("DROP TABLE project_sealed_archives")
         conn.execute("DROP TABLE account_tombstones")
@@ -361,7 +362,7 @@ def test_upgrade_v25_keeps_project_order_and_rolls_back_on_invalid_ddl(settings,
     db.initialize()
     db.initialize()
     with db.transaction() as repo:
-        assert repo.connection.execute("PRAGMA user_version").fetchone() == (29,)
+        assert repo.connection.execute("PRAGMA user_version").fetchone() == (30,)
         assert repo.connection.execute("PRAGMA quick_check").fetchone() == ("ok",)
         assert repo.connection.execute("PRAGMA foreign_key_check").fetchall() == []
         assert repo.connection.execute("SELECT * FROM hako_queue_turns").fetchone() == (project, 7)

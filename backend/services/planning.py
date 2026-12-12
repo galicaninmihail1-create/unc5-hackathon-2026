@@ -521,7 +521,9 @@ class PlanningService:
             )
             return approved
 
-    def reassign(self, repo: Repository, project: str, actor: str, payload: dict) -> str:
+    def reassign(
+        self, repo: Repository, project: str, actor: str, payload: dict, decision_id: str
+    ) -> str:
         conn = repo.connection
         task_id, target = payload["task_id"], payload["recipient_id"]
         task = _require_working_task(conn, project, task_id)
@@ -533,7 +535,15 @@ class PlanningService:
         row = conn.execute(
             "SELECT version FROM task_assignments WHERE task_id=?", (task_id,)
         ).fetchone()
-        assign(conn, project, actor, task_id, target, row[0] if row else 0)
+        assign(
+            conn,
+            project,
+            actor,
+            task_id,
+            target,
+            row[0] if row else 0,
+            governance_decision=decision_id,
+        )
         record_task_change(
             repo,
             repo.get("tasks", task_id),

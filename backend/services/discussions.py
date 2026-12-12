@@ -65,7 +65,7 @@ def _blocked_by_related_discussion(conn: Connection, project: str, issue: str) -
         (issue, project),
     ).fetchall()
     return any(
-        (same_problem and state == "active") or _held(conn, group)
+        (same_problem and state in {"active", "restricted"}) or _held(conn, group)
         for group, state, same_problem in candidates
     )
 
@@ -251,7 +251,7 @@ def propose(
             for target in invitees | {member}
         ):
             return receipt
-    if existing is None and _blocked_by_related_discussion(conn, project, issue):
+    if _blocked_by_related_discussion(conn, project, issue):
         return receipt
     if conn.execute(
         """SELECT 1 FROM discussion_proposals
@@ -399,9 +399,7 @@ def decide(
         raise DomainError("proposal_not_open", "Предложение больше не принимает решения.")
     if proposal["kind"] in {"create", "reopen"} and not late_accept:
         _issue(conn, project, proposal["issue_id"])
-        if proposal["kind"] == "create" and _blocked_by_related_discussion(
-            conn, project, proposal["issue_id"]
-        ):
+        if _blocked_by_related_discussion(conn, project, proposal["issue_id"]):
             raise DomainError("proposal_not_open", "Предложение больше не принимает решения.")
     if late_accept and view["decision"] == "accept":
         raise DomainError("proposal_not_open", "Используйте выход из обсуждения.")
@@ -658,12 +656,27 @@ def append(
     return message
 
 
+def _moderation_audit_installed(conn: Connection) -> bool:
+    return conn.execute("PRAGMA user_version").fetchone()[0] >= 30
+
+
+def moderation_hold(conn: Connection) -> str:
+    """Shared predicate for the group and private dispute views."""
+    applies = "1"
+    if _moderation_audit_installed(conn):
+        applies = """(d.context IS NULL OR json_extract(d.context,'$.automatic_hold')=1
+           OR r.verdict IN ('unjustified','insufficient') OR EXISTS (
+               SELECT 1 FROM discussion_dispute_materials objection
+               WHERE objection.dispute_id=d.id AND objection.kind='objection'))"""
+    return f"(r.verdict IS NOT 'justified' AND s.dispute_id IS NULL AND {applies})"
+
+
 def _unsettled_removals(conn: Connection, group: str) -> list:
     return conn.execute(
-        """SELECT d.target_id,r.verdict FROM discussion_moderation d
+        f"""SELECT d.target_id,r.verdict FROM discussion_moderation d
            LEFT JOIN discussion_dispute_reviews r ON r.dispute_id=d.id
            LEFT JOIN discussion_dispute_settlements s ON s.dispute_id=d.id
-           WHERE d.discussion_id=? AND r.verdict IS NOT 'justified' AND s.dispute_id IS NULL""",
+           WHERE d.discussion_id=? AND {moderation_hold(conn)}""",
         (group,),
     ).fetchall()
 
@@ -809,6 +822,81 @@ def propose_change(
     return proposal
 
 
+def _check_responsibility_change(conn, project, group, target, decision):
+    matched = conn.execute(
+        """SELECT 1 FROM discussions g JOIN task_blockers b
+             ON b.id=g.issue_id AND b.project_id=g.project_id
+           JOIN governance_proposals p ON p.project_id=g.project_id
+           JOIN task_assignments a ON a.task_id=b.task_id AND a.project_id=b.project_id
+           JOIN membership_events e ON e.id=(
+               SELECT change.id FROM membership_events change
+               WHERE change.project_id=g.project_id AND change.kind='task_assignment_changed'
+                 AND json_extract(change.details,'$.task_id')=b.task_id
+               ORDER BY change.rowid DESC LIMIT 1
+           )
+           WHERE g.id=? AND g.project_id=? AND p.id=? AND p.status='accepted'
+             AND p.kind IN ('responsibility','replan') AND p.result_ref=b.task_id
+             AND json_extract(p.payload,'$.task_id')=b.task_id
+             AND a.ended=0 AND a.membership_id<>?
+             AND a.membership_id=json_extract(p.payload,'$.recipient_id')
+             AND json_extract(e.details,'$.previous_membership_id')=?
+             AND json_extract(e.details,'$.membership_id')=a.membership_id
+             AND json_extract(e.details,'$.governance_decision_id')=p.id""",
+        (group, project, decision, target, target),
+    ).fetchone()
+    if not matched:
+        raise DomainError(
+            "responsibility_change_required", "Укажите действующее подтверждённое переназначение."
+        )
+
+
+def _moderation_context(conn: Connection, group: str, target: str, now: int, basis, decision):
+    group_state = conn.execute(
+        "SELECT roster_version FROM discussions WHERE id=?", (group,)
+    ).fetchone()
+    closing = conn.execute(
+        """SELECT p.id,p.version FROM discussion_proposals p
+           WHERE p.discussion_id=? AND p.kind='close' AND p.state='pending'
+             AND p.roster_version=? AND p.expires_at>?""",
+        (group, group_state[0], now),
+    ).fetchone()
+    votes = {}
+    if closing:
+        votes = {
+            member: decision
+            for member, decision in conn.execute(
+                """SELECT member_id,decision FROM discussion_ballots
+                   WHERE proposal_id=? AND invalidated=0 ORDER BY member_id""",
+                (closing[0],),
+            )
+        }
+    dissent = (
+        conn.execute(
+            """SELECT 1 FROM discussion_ballots b
+           JOIN discussion_proposals p ON p.id=b.proposal_id
+           JOIN discussion_periods period ON period.discussion_id=p.discussion_id
+              AND period.member_id=b.member_id AND period.membership_epoch=b.membership_epoch
+           WHERE p.discussion_id=? AND p.kind='close' AND b.member_id=?
+             AND period.ended_reason IS NULL AND b.decision='refuse' AND b.invalidated=0 LIMIT 1""",
+            (group, target),
+        ).fetchone()
+        is not None
+    )
+    return {
+        "basis": basis,
+        "roster_version": group_state[0],
+        "close_round_version": closing[1] if closing else None,
+        "close_ballots": {
+            decision or "unanswered": sum(value == decision for value in votes.values())
+            for decision in ("accept", "refuse", "defer", "withdraw", None)
+        },
+        "excluded_vote": votes.get(target),
+        "recorded_dissent": dissent,
+        "automatic_hold": bool(closing or dissent),
+        "responsibility_decision_id": decision,
+    }
+
+
 def _end_period(
     conn: Connection,
     project: str,
@@ -816,18 +904,30 @@ def _end_period(
     author: str,
     reason: str | None,
     now: int,
+    basis: str | None = None,
+    decision: str | None = None,
 ) -> None:
     group = period["discussion_id"]
     target = period["member_id"]
+    audit = None
+    if reason is not None and basis is not None and _moderation_audit_installed(conn):
+        audit = _moderation_context(conn, group, target, now, basis, decision)
     conn.execute(
         "UPDATE discussion_periods SET ended_reason=? WHERE id=?",
         ("removed" if reason is not None else "left", period["id"]),
     )
     if reason is not None:
+        dispute = str(uuid4())
         conn.execute(
-            "INSERT INTO discussion_moderation VALUES (?,?,?,?,?,?,?)",
-            (str(uuid4()), group, project, target, author, reason, now),
+            """INSERT INTO discussion_moderation
+               (id,discussion_id,project_id,target_id,author_id,reason,occurred_at)
+               VALUES (?,?,?,?,?,?,?)""",
+            (dispute, group, project, target, author, reason, now),
         )
+        if audit is not None:
+            conn.execute(
+                "UPDATE discussion_moderation SET context=? WHERE id=?", (encode(audit), dispute)
+            )
     conn.execute(
         """UPDATE discussion_ballots SET invalidated=1 WHERE member_id=? AND proposal_id IN
            (SELECT id FROM discussion_proposals WHERE discussion_id=?)""",
@@ -837,11 +937,12 @@ def _end_period(
     periods = _periods(conn, project, group)
     state = conn.execute("SELECT state FROM discussions WHERE id=?", (group,)).fetchone()[0]
     if state == "active" and not any(period["ceiling"] is None for period in periods.values()):
-        if _held(conn, group):
+        if reason is not None or _held(conn, group):
             conn.execute("UPDATE discussions SET state='restricted' WHERE id=?", (group,))
         else:
             _archive(conn, group)
-    _event(conn, project, periods, now)
+    # The outgoing participant also needs to discard cached history and cursors.
+    _event(conn, project, {*periods, target}, now)
 
 
 def leave_or_remove(
@@ -855,6 +956,8 @@ def leave_or_remove(
     reason: str | None = None,
     expected_period: str,
     now: int,
+    basis: str | None = None,
+    decision: str | None = None,
 ) -> None:
     conn.row_factory = Row
     member, role, epoch = governance_policy.identity(conn, project, actor)
@@ -869,11 +972,14 @@ def leave_or_remove(
             governance_policy.require_direct(conn, project, actor)
     elif role not in {"member", "teamlead"}:
         raise not_found("Обсуждение")
-    if (target is None) != (reason is None):
+    if target is not None and member == target:
+        raise DomainError("invalid_moderation_target", "Для выхода используйте личный допуск.", 422)
+    if (target is None) != (reason is None) or (target is None) != (basis is None):
         raise DomainError("moderation_reason_required", "Укажите причину исключения.", 422)
-    digest, earlier = _command(
-        conn, project, member, "departure", key, [group, target_id, expected_period, reason, epoch]
-    )
+    arguments = [group, target_id, expected_period, reason, epoch]
+    if decision is not None:
+        arguments.append(decision)
+    digest, earlier = _command(conn, project, member, "departure", key, arguments)
     if earlier:
         return
     if not delegated:
@@ -881,8 +987,17 @@ def leave_or_remove(
     _, period = _access(conn, project, group, target_id)
     if expected_period != period["id"]:
         raise DomainError("version_conflict", "Допуск изменился.")
+    if basis == "responsibility_change":
+        _check_responsibility_change(conn, project, group, target_id, decision)
     _end_period(
-        conn, project, period, member, _text(reason, 1000) if reason is not None else None, now
+        conn,
+        project,
+        period,
+        member,
+        _text(reason, 1000) if reason is not None else None,
+        now,
+        basis,
+        decision,
     )
     _remember(conn, project, member, "departure", key, digest, group)
 
@@ -909,6 +1024,7 @@ def end_project_membership(
             author,
             "Прекращение членства в проекте." if forced else None,
             now,
+            "project_exclusion" if forced else None,
         )
 
 

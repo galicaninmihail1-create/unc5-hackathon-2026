@@ -45,6 +45,17 @@ class DisputeMaterial(LobbyModel):
     body: str
 
 
+class ModerationSnapshot(LobbyModel):
+    basis: Literal["safety", "communication", "project_exclusion", "responsibility_change"]
+    roster_version: int
+    close_round_version: int | None
+    close_ballots: dict[str, int]
+    excluded_vote: Literal["accept", "refuse", "defer", "withdraw"] | None
+    recorded_dissent: bool
+    automatic_hold: bool
+    responsibility_decision_id: UUID | None = None
+
+
 class DisputeView(LobbyModel):
     dispute_id: UUID
     version: int
@@ -55,6 +66,7 @@ class DisputeView(LobbyModel):
     allowed_actions: list[str]
     reason: str | None
     materials: list[DisputeMaterial] = Field(default_factory=list)
+    moderation_snapshot: ModerationSnapshot | None = None
 
 
 class DisputeWrite(LobbyModel):

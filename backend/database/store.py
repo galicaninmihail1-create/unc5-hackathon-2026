@@ -48,7 +48,7 @@ from backend.services.errors import DomainError, not_found
 project_scope: ContextVar[tuple[str, str, str] | None] = ContextVar("project_scope", default=None)
 
 TABLES = frozenset({"projects", "tasks", "sprints", "ceremonies", "coach_replies"})
-SCHEMA_VERSION = 29
+SCHEMA_VERSION = 30
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS projects (
@@ -464,6 +464,11 @@ class Database:
                 )
                 if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
                     raise RuntimeError("Project outcome migration left broken foreign keys")
+            if version < 30 <= SCHEMA_VERSION:
+                connection.execute(
+                    "ALTER TABLE discussion_moderation ADD COLUMN context TEXT "
+                    "CHECK(context IS NULL OR json_valid(context))"
+                )
             if version != SCHEMA_VERSION:
                 connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 

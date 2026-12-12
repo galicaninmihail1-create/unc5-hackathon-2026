@@ -172,6 +172,16 @@ def test_moderation_verdict_requires_bilateral_approval_and_independent_acceptan
             ),
             201,
         )
+        before_removal = require(lead.get(group), 200)
+        require(
+            write(
+                lead,
+                group + "/close-proposals",
+                "pending-close",
+                expected_roster_version=before_removal["version"],
+            ),
+            201,
+        )
         target_period = next(
             row["admission_id"]
             for row in require(lead.get(group + "/members"), 200)
@@ -233,6 +243,10 @@ def test_moderation_verdict_requires_bilateral_approval_and_independent_acceptan
             write(mentor, action, "accept", action="accept", expected_version=2), 200
         )
         assert reviewer_view["reason"] == "safety: Verified safety concern"
+        audit = reviewer_view["moderation_snapshot"]
+        assert audit["automatic_hold"] and audit["close_round_version"] == 1
+        assert audit["roster_version"] == before_removal["version"]
+        assert audit["close_ballots"]["unanswered"] == 2
         assert mentor.get(group + "/messages").status_code in {403, 404}
         assert (
             write(
@@ -644,3 +658,309 @@ def test_close_and_message_conflict_uses_committed_archive_boundary(settings):
         else:
             assert stored == []
         assert require(lead.get(group), 200)["status"] == "archived"
+
+
+def test_moderation_objection_holds_and_invalidates_the_live_close_round(settings):
+    app = create_app(settings)
+    with browser(app) as lead, browser(app) as member, browser(app) as outsider:
+        register(lead, "lead")
+        register(member, "member")
+        register(outsider, "other")
+        path, _, issue = work_issue(lead, member)
+        target = next(
+            row["id"]
+            for row in require(lead.get(path + "/members"), 200)
+            if row["role"] == "member"
+        )
+        proposals = path + "/discussion-proposals"
+        require(
+            write(
+                lead,
+                proposals,
+                "start",
+                problem_id=issue,
+                invitee_ids=[target],
+                intent="propose_and_join",
+            ),
+            202,
+        )
+        received = require(member.get(proposals), 200)[0]
+        accepted = require(
+            write(
+                member,
+                f"{proposals}/{received['id']}/decisions",
+                "accept",
+                semantic_version=1,
+                expected_decision_version=0,
+                action="accept",
+            ),
+            200,
+        )
+        group = path + "/discussions/" + accepted["discussion_id"]
+        period = require(member.get(group), 200)["admission_id"]
+        cursor = snapshot(member, path)["cursor"]
+        assert (
+            write(
+                lead,
+                group + "/removals",
+                "remove",
+                basis="communication",
+                expected_period=period,
+                target_id=target,
+                reason="Documented violation",
+            ).status_code
+            == 204
+        )
+        assert not require(lead.get(group), 200)["hold"]
+        assert member.get(group + "/messages").status_code == 404
+        notices = feed(member, path, cursor)["events"]
+        assert [event["kind"] for event in notices] == ["chat_changed"]
+        assert notices[0]["object_id"] is None
+        view = require(lead.get(group), 200)
+        round_ = require(
+            write(
+                lead, group + "/close-proposals", "close", expected_roster_version=view["version"]
+            ),
+            201,
+        )
+        disputes = path + "/discussion-disputes"
+        case = require(member.get(disputes), 200)[0]
+        assert not case["hold"] and case["moderation_snapshot"] is None
+        review = disputes + "/" + case["dispute_id"]
+        assert outsider.get(review).status_code == 404
+        dispute = require(
+            write(
+                member,
+                review + "/actions",
+                "object",
+                action="object",
+                expected_version=0,
+                reason="I contest the removal.",
+            ),
+            200,
+        )
+        assert dispute["hold"] and dispute["moderation_snapshot"] is None
+        assert require(lead.get(group), 200)["hold"]
+        assert (
+            write(
+                lead,
+                f"{proposals}/{round_['id']}/decisions",
+                "close-after-objection",
+                semantic_version=round_["version"],
+                expected_decision_version=0,
+                action="accept",
+            ).status_code
+            == 409
+        )
+
+
+def test_moderation_for_responsibility_uses_current_accepted_reassignment(settings):
+    from test_governance import action, offer
+
+    app = create_app(settings)
+    with browser(app) as lead, browser(app) as member:
+        register(lead, "lead")
+        register(member, "member")
+        path, task_url, issue = work_issue(lead, member)
+        memberships = {row["role"]: row["id"] for row in require(lead.get(path + "/members"), 200)}
+        governance = path + "/governance"
+        for version, client, recipient in ((3, member, "member"), (4, lead, "teamlead")):
+            change = offer(
+                lead,
+                governance,
+                f"change-{version}",
+                "responsibility",
+                {
+                    "task_id": task_url.rsplit("/", 1)[-1],
+                    "recipient_id": memberships[recipient],
+                    "expected_version": version,
+                    "reason": "Agreed change of responsibility",
+                },
+            )
+            approved = action(client, governance, change, "responsibility", f"accept-{version}")
+            assert approved["status"] == "accepted"
+            if version == 3:
+                obsolete = approved["proposal_id"]
+        proposals = path + "/discussion-proposals"
+        target = memberships["member"]
+        require(
+            write(
+                lead,
+                proposals,
+                "start-new",
+                problem_id=issue,
+                invitee_ids=[target],
+                intent="propose_and_join",
+            ),
+            202,
+        )
+        received = require(member.get(proposals), 200)[0]
+        accepted = require(
+            write(
+                member,
+                f"{proposals}/{received['id']}/decisions",
+                "accept",
+                semantic_version=1,
+                expected_decision_version=0,
+                action="accept",
+            ),
+            200,
+        )
+        group = path + "/discussions/" + accepted["discussion_id"]
+        period = require(member.get(group), 200)["admission_id"]
+        body = {
+            "basis": "responsibility_change",
+            "expected_period": period,
+            "target_id": target,
+            "reason": "The responsibility changed",
+        }
+        stale = write(
+            lead, group + "/removals", "stale", **body, responsibility_decision_id=obsolete
+        )
+        assert stale.status_code == 409
+        assert stale.json()["error"]["code"] == "responsibility_change_required"
+        assert member.get(group).status_code == 200
+        assert (
+            write(
+                lead,
+                group + "/removals",
+                "current",
+                **body,
+                responsibility_decision_id=approved["proposal_id"],
+            ).status_code
+            == 204
+        )
+        assert member.get(group).status_code == 404
+        assert not require(lead.get(group), 200)["hold"]
+
+
+def test_forced_removal_and_late_ballot_cannot_restore_history(settings):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
+
+    app = create_app(settings)
+    with browser(app) as lead, browser(app) as peer, browser(app) as late:
+        register(lead, "lead")
+        register(peer, "peer")
+        identity = register(late, "late").json()["id"]
+        path, _, issue = work_issue(lead, peer)
+        joined(lead, late, path)
+        memberships = require(lead.get(path + "/members"), 200)
+        late_id = next(item["id"] for item in memberships if item["user_id"] == identity)
+        peer_id = next(
+            item["id"] for item in memberships if item["role"] == "member" and item["id"] != late_id
+        )
+        proposals = path + "/discussion-proposals"
+        require(
+            write(
+                lead,
+                proposals,
+                "seed",
+                problem_id=issue,
+                invitee_ids=[peer_id, late_id],
+                intent="propose_and_join",
+            ),
+            202,
+        )
+        initial = require(peer.get(proposals), 200)[0]
+        address = f"{proposals}/{initial['id']}/decisions"
+        accepted = require(
+            write(
+                peer,
+                address,
+                "accept",
+                action="accept",
+                semantic_version=1,
+                expected_decision_version=0,
+            ),
+            200,
+        )
+        group = path + "/discussions/" + accepted["discussion_id"]
+        room = require(lead.get(group), 200)
+        require(
+            write(
+                lead,
+                group + "/invitations",
+                "direct",
+                member_id=late_id,
+                expected_roster_version=room["version"],
+            ),
+            202,
+        )
+        invitation = next(row for row in require(late.get(proposals), 200) if row["kind"] == "join")
+        require(
+            write(
+                late,
+                f"{proposals}/{invitation['id']}/decisions",
+                "join",
+                action="accept",
+                semantic_version=1,
+                expected_decision_version=0,
+            ),
+            200,
+        )
+        late_period = require(late.get(group), 200)["admission_id"]
+        for index in range(2):
+            require(
+                write(
+                    lead,
+                    group + "/messages",
+                    f"note-{index}",
+                    expected_period=room["admission_id"],
+                    body=f"Prior private {index}",
+                ),
+                201,
+            )
+        old_cursor = require(late.get(group + "/messages", params={"limit": 1}), 200)["next_cursor"]
+        assert old_cursor
+        old_version = next(
+            row["version"]
+            for row in require(late.get(proposals), 200)
+            if row["id"] == initial["id"]
+        )
+
+        barrier = Barrier(2)
+
+        def remove():
+            barrier.wait(timeout=5)
+            return write(
+                lead,
+                group + "/removals",
+                "race-remove",
+                target_id=late_id,
+                expected_period=late_period,
+                basis="safety",
+                reason="Safety incident",
+            )
+
+        def vote():
+            barrier.wait(timeout=5)
+            return write(
+                late,
+                address,
+                "race-accept",
+                action="accept",
+                semantic_version=old_version,
+                expected_decision_version=0,
+            )
+
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            outgoing = pool.submit(remove)
+            pending = pool.submit(vote)
+            assert outgoing.result(timeout=10).status_code == 204
+            assert pending.result(timeout=10).status_code in {200, 404, 409}
+        hidden = late.get(group + "/messages", params={"cursor": old_cursor})
+        assert hidden.status_code == 404 and "Prior private" not in hidden.text
+        assert require(late.get(path + "/discussions"), 200) == []
+        assert require(late.get(proposals), 200) == []
+        current = require(lead.get(group), 200)
+        assert (
+            write(
+                lead,
+                group + "/invitations",
+                "regrant",
+                member_id=late_id,
+                expected_roster_version=current["version"],
+            ).status_code
+            == 409
+        )

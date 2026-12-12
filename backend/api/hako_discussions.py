@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Response
-from pydantic import Field, StrictBool, StringConstraints
+from pydantic import Field, StrictBool, StringConstraints, model_validator
 
 from backend.api.auth import Auth, CookieToken, CurrentUser, require_csrf
 from backend.api.conversations import ChatWrite
@@ -107,8 +107,15 @@ class PeriodWrite(LobbyModel):
 
 class RemoveWrite(PeriodWrite):
     target_id: UUID
-    basis: Literal["safety", "communication"]
+    basis: Literal["safety", "communication", "responsibility_change"]
     reason: Annotated[str, Field(min_length=1, max_length=1000)]
+    responsibility_decision_id: UUID | None = None
+
+    @model_validator(mode="after")
+    def check_responsibility(self):
+        if (self.basis == "responsibility_change") != (self.responsibility_decision_id is not None):
+            raise ValueError("Для смены ответственности укажите утверждённое решение.")
+        return self
 
 
 class GroupMessageWrite(LobbyModel):
@@ -394,6 +401,10 @@ def remove(
             key,
             target=str(body.target_id),
             reason=f"{body.basis}: {body.reason}",
+            basis=body.basis,
+            decision=str(body.responsibility_decision_id)
+            if body.responsibility_decision_id
+            else None,
             expected_period=str(body.expected_period),
             now=int(time()),
         )
