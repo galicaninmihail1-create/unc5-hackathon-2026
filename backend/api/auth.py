@@ -1,7 +1,8 @@
 """Cookie sessions and project authorization dependencies."""
 
 from collections.abc import AsyncIterator
-from typing import Annotated
+from typing import Annotated, Literal
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Request, Response
 from fastapi.security import APIKeyCookie
@@ -174,3 +175,41 @@ def logout(request: Request, response: Response, auth: Auth) -> None:
 @router.get("/me", response_model=UserResponse, responses={401: unauthorized})
 def me(user: CurrentUser) -> User:
     return user
+
+
+class AccountDeletion(Model):
+    password: LoginPassword
+    confirm_deletion: Literal[True]
+
+
+class AccountDeletionImpact(Model):
+    project_id: UUID
+    transfer_ownership: bool
+    transfer_lead: bool
+
+
+@router.get(
+    "/me/deletion-impact", response_model=list[AccountDeletionImpact], responses={401: unauthorized}
+)
+def deletion_impact(user: CurrentUser, token: CookieToken, auth: Auth) -> list[dict]:
+    return auth.deletion_impact(user.id, token)
+
+
+@router.delete("/me", status_code=204, responses={401: unauthorized, 429: too_many_attempts})
+def delete_account(
+    body: AccountDeletion,
+    request: Request,
+    response: Response,
+    user: CurrentUser,
+    token: CookieToken,
+    auth: Auth,
+) -> None:
+    auth.delete_account(user.id, token, body.password.get_secret_value())
+    response.headers["Cache-Control"] = "no-store"
+    response.delete_cookie(
+        _cookie_name(request),
+        path="/",
+        httponly=True,
+        secure=request.app.state.secure_session_cookie,
+        samesite="lax",
+    )

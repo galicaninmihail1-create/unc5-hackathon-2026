@@ -50,6 +50,8 @@ def project(client):
 def drop_chat_schema(conn):
     """Remove chat and dialogue objects to simulate an older on-disk database."""
     for name in (
+        "protected_archive_no_new_lead",
+        "protected_archive_no_lead_change",
         "chat_admit_new_member",
         "chat_readmit_member",
         "chat_task_insert",
@@ -59,6 +61,8 @@ def drop_chat_schema(conn):
     if any(row[1] == "conversation" for row in conn.execute("PRAGMA table_info(ai_usage)")):
         conn.execute("ALTER TABLE ai_usage DROP COLUMN conversation")
     for name in (
+        "project_sealed_archives",
+        "account_tombstones",
         "hako_actor_turns",
         "hako_queue_turns",
         "personal_data_transfers",

@@ -339,6 +339,10 @@ def test_upgrade_v25_keeps_project_order_and_rolls_back_on_invalid_ddl(settings,
     with db.transaction(write=True) as repo:
         conn = repo.connection
         conn.execute("INSERT INTO hako_queue_turns VALUES (?, 7)", (project,))
+        conn.execute("DROP TRIGGER protected_archive_no_new_lead")
+        conn.execute("DROP TRIGGER protected_archive_no_lead_change")
+        conn.execute("DROP TABLE project_sealed_archives")
+        conn.execute("DROP TABLE account_tombstones")
         conn.execute("DROP TABLE hako_actor_turns")
         conn.execute("PRAGMA user_version=25")
 
@@ -354,7 +358,7 @@ def test_upgrade_v25_keeps_project_order_and_rolls_back_on_invalid_ddl(settings,
     db.initialize()
     db.initialize()
     with db.transaction() as repo:
-        assert repo.connection.execute("PRAGMA user_version").fetchone() == (26,)
+        assert repo.connection.execute("PRAGMA user_version").fetchone() == (27,)
         assert repo.connection.execute("PRAGMA quick_check").fetchone() == ("ok",)
         assert repo.connection.execute("PRAGMA foreign_key_check").fetchall() == []
         assert repo.connection.execute("SELECT * FROM hako_queue_turns").fetchone() == (project, 7)

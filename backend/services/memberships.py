@@ -214,33 +214,9 @@ class MembershipService:
                 state, kind = "removed", "membership_removed"
             if member["role"] == "teamlead":
                 raise DomainError("teamlead_required", "Сначала передайте полномочия тимлида.")
-            if member["state"] in {"active", "pending"}:
-                conn.execute(
-                    "UPDATE project_memberships SET state = ? WHERE id = ?", (state, member["id"])
-                )
-                if member["state"] == "active":
-                    bump_lobby(conn, project)
-                    end_assignments(repo, project, actor, member["id"])
-                if conn.execute("PRAGMA user_version").fetchone()[0] >= 19:
-                    from backend.services import discussions
-
-                    author = (
-                        member["id"]
-                        if member_id is None
-                        else conn.execute(
-                            "SELECT id FROM project_memberships WHERE project_id=? AND user_id=?",
-                            (project, actor),
-                        ).fetchone()[0]
-                    )
-                    discussions.end_project_membership(
-                        conn,
-                        project,
-                        member["id"],
-                        author,
-                        forced=member_id is not None,
-                        now=int(time()),
-                    )
-                record_event(conn, project, actor, kind, member_id=member["id"])
+            end_member(
+                repo, project, actor, member["id"], member["state"], state, kind, int(time())
+            )
 
     def transfer(self, project: str, actor: str, member_id: str) -> dict:
         with self.database.transaction(write=True) as repo:
@@ -253,6 +229,39 @@ class MembershipService:
                 (project, actor),
             ).fetchone()[0]
             return change_lead(conn, project, actor, source_id, member_id, legacy=True)
+
+
+def end_member(
+    repo: Repository,
+    project: str,
+    actor: str,
+    member_id: str,
+    previous: str,
+    state: str,
+    kind: str,
+    at: int,
+) -> None:
+    if previous not in {"active", "pending"}:
+        return
+    conn = repo.connection
+    conn.execute("UPDATE project_memberships SET state=? WHERE id=?", (state, member_id))
+    if previous == "active":
+        bump_lobby(conn, project)
+        end_assignments(repo, project, actor, member_id)
+    if conn.execute("PRAGMA user_version").fetchone()[0] >= 19:
+        from backend.services import discussions
+
+        forced = state == "removed"
+        author = (
+            conn.execute(
+                "SELECT id FROM project_memberships WHERE project_id=? AND user_id=?",
+                (project, actor),
+            ).fetchone()[0]
+            if forced
+            else member_id
+        )
+        discussions.end_project_membership(conn, project, member_id, author, forced=forced, now=at)
+    record_event(conn, project, actor, kind, member_id=member_id)
 
 
 def change_lead(conn, project, actor, source_id, member_id, *, legacy=False):
