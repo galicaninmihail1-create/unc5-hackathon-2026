@@ -14,7 +14,7 @@
 | `d4b1663` | WP3 synthetic fixtures + contract-shape harness |
 | `4531483` | WP4 live HTTP smoke + evidence |
 | `65ac238` | WP5 defects + quality rubric + WP6 browser blocker evidence |
-| delivery docs | RUNBOOK, UX_FINDINGS, INTEGRATION, REPORT, CHANGED_FILES, OPEN_ISSUES, SHA256SUMS |
+| `1763930` | delivery docs: RUNBOOK, UX_FINDINGS, INTEGRATION, REPORT, CHANGED_FILES, OPEN_ISSUES |
 
 Точный tip: `git rev-parse HEAD` / `HEAD_AT_PACKAGING.txt` в ZIP.
 Продуктовый HEAD под тестом — `0f2a2d7`.
