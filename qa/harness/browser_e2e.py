@@ -33,7 +33,7 @@ OUT = OUT_DIR / "E2E_RESULT.json"
 API = "/api/v1"
 BACKEND = "http://127.0.0.1:8000"
 FRONTEND = "http://127.0.0.1:5173"
-PASSWORD = "qa browser password 2026"
+PASSPHRASE = "qa browser password 2026"
 
 
 def port_free(port: int) -> bool:
@@ -238,7 +238,7 @@ def main() -> int:
                     }""",
                     {
                         "username": "browser_qa",
-                        "password": PASSWORD,
+                        "password": PASSPHRASE,
                         "display_name": "Browser QA",
                     },
                 )
@@ -341,7 +341,7 @@ def main() -> int:
         "product_base": next(
             line.split(":", 1)[1].strip()
             for line in (ROOT / "qa/BASE_AND_HEAD.txt").read_text(encoding="utf-8").splitlines()
-            if line.startswith("HEAD:")
+            if line.startswith(("PRODUCT_BASE:", "BASE_SHA:", "HEAD:"))
         ),
         "harness_commit": subprocess.run(
             ["git", "rev-parse", "HEAD"], cwd=ROOT, capture_output=True, text=True, check=True

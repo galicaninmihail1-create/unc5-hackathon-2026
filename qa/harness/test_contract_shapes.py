@@ -108,9 +108,7 @@ def required_inputs(
     return required, alternatives, value_sets
 
 
-OPERATIONS = {
-    item["op"]: item for item in load(CONTRACT_DIR / "operations.json")["operations"]
-}
+OPERATIONS = {item["op"]: item for item in load(CONTRACT_DIR / "operations.json")["operations"]}
 SCENARIOS = load(CONTRACT_DIR / "scenarios.json")["cases"]
 PROVIDER_VECTORS = load(CONTRACT_DIR / "provider_vectors.json")["vectors"]
 BASELINE = load(CONTRACT_DIR / "baseline_fixtures.json")
@@ -118,9 +116,7 @@ BASELINE = load(CONTRACT_DIR / "baseline_fixtures.json")
 SYNTHETIC_FILES = sorted(SYNTHETIC_DIR.glob("*.json"))
 SYNTHETIC_PAYLOADS = {path.name: load(path) for path in SYNTHETIC_FILES}
 SYNTHETIC_CASES = [
-    (path.stem, case)
-    for path in SYNTHETIC_FILES
-    for case in SYNTHETIC_PAYLOADS[path.name]["cases"]
+    (path.stem, case) for path in SYNTHETIC_FILES for case in SYNTHETIC_PAYLOADS[path.name]["cases"]
 ]
 
 
@@ -138,8 +134,11 @@ def test_synthetic_case_ids_are_unique() -> None:
     assert len(ids) == len(set(ids)), "дублирование ID fixtures"
 
 
-@pytest.mark.parametrize(("area", "case"), SYNTHETIC_CASES,
-                         ids=[f"{area}-{case['id']}" for area, case in SYNTHETIC_CASES])
+@pytest.mark.parametrize(
+    ("area", "case"),
+    SYNTHETIC_CASES,
+    ids=[f"{area}-{case['id']}" for area, case in SYNTHETIC_CASES],
+)
 def test_case_shape(area: str, case: dict) -> None:
     assert SYNTHETIC_ID.match(case["id"]), case["id"]
     assert case["op"] in OPERATIONS, case["op"]
@@ -151,24 +150,28 @@ def test_case_shape(area: str, case: dict) -> None:
     assert len(case["expect"]) >= 10, case["id"]
 
 
-@pytest.mark.parametrize(("area", "case"), SYNTHETIC_CASES,
-                         ids=[f"{area}-{case['id']}" for area, case in SYNTHETIC_CASES])
+@pytest.mark.parametrize(
+    ("area", "case"),
+    SYNTHETIC_CASES,
+    ids=[f"{area}-{case['id']}" for area, case in SYNTHETIC_CASES],
+)
 def test_inputs_match_logical_contract(area: str, case: dict) -> None:
     required, alternatives, value_sets = required_inputs(case["op"], OPERATIONS)
     for name in required:
         assert name in case["input"], f"{case['id']}: нет поля {name}"
     for group in alternatives:
-        assert any(name in case["input"] for name in group), (
-            f"{case['id']}: нужно одно из {group}"
-        )
+        assert any(name in case["input"] for name in group), f"{case['id']}: нужно одно из {group}"
     for key, values in value_sets.items():
         assert case["input"].get(key) in values, f"{case['id']}: {key} вне {values}"
     assert "actor_id" not in case["input"], "actor берётся из сессии, не из клиента"
     assert not (set(iter_keys(case["input"])) & FORBIDDEN_KEYS), case["id"]
 
 
-@pytest.mark.parametrize(("area", "case"), SYNTHETIC_CASES,
-                         ids=[f"{area}-{case['id']}" for area, case in SYNTHETIC_CASES])
+@pytest.mark.parametrize(
+    ("area", "case"),
+    SYNTHETIC_CASES,
+    ids=[f"{area}-{case['id']}" for area, case in SYNTHETIC_CASES],
+)
 def test_response_is_safe_and_shaped(area: str, case: dict) -> None:
     response = case["response"]
     keys = set(iter_keys(response))
@@ -184,8 +187,11 @@ def test_response_is_safe_and_shaped(area: str, case: dict) -> None:
             assert marker not in lowered, f"{case['id']}: утечка {marker}"
 
 
-@pytest.mark.parametrize(("area", "case"), SYNTHETIC_CASES,
-                         ids=[f"{area}-{case['id']}" for area, case in SYNTHETIC_CASES])
+@pytest.mark.parametrize(
+    ("area", "case"),
+    SYNTHETIC_CASES,
+    ids=[f"{area}-{case['id']}" for area, case in SYNTHETIC_CASES],
+)
 def test_versions_and_timestamps(area: str, case: dict) -> None:
     for key, value in case["input"].items():
         if key == "expected_version":

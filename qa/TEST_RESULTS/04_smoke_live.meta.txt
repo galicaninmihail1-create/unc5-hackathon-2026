@@ -1,8 +1,8 @@
 COMMAND: .venv/bin/python qa/harness/smoke_live.py
-DATE: 2026-12-12 00:16:52 +05
+DATE: 2026-12-12 09:07:59 +05
 TYPE: live HTTP (real uvicorn on 127.0.0.1, temporary SQLite, AI_DISABLED=true)
 EXIT: 0
 RESULT: 20 checks PASS
 LOG: qa/TEST_RESULTS/04_smoke_live.log
 EVIDENCE: qa/evidence/SMOKE_LIVE.json
-NOTE: two independent sessions; AI and browser E2E remain NOT RUN
+NOTE: re-run after harness cleanup; two independent sessions; AI and browser E2E remain NOT RUN

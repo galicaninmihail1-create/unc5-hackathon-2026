@@ -31,7 +31,7 @@ import httpx
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "qa/evidence/SMOKE_LIVE.json"
 CSRF = {"X-Hakai-CSRF": "1"}
-PASSWORD = "qa smoke password 2026"
+PASSPHRASE = "qa smoke password 2026"
 API = "/api/v1"
 
 EVENT = {
@@ -112,7 +112,7 @@ def client(base: str, *, csrf: bool = True) -> httpx.Client:
 def register(session: httpx.Client, username: str) -> dict:
     response = session.post(
         API + "/auth/register",
-        json={"username": username, "password": PASSWORD, "display_name": username},
+        json={"username": username, "password": PASSPHRASE, "display_name": username},
     )
     if response.status_code != 201:
         raise SmokeError(f"register {username}: {response.status_code} {response.text}")
@@ -285,7 +285,9 @@ def run_flow(base: str, checks: list[dict]) -> None:
             {"status": response.status_code, "code": error_code(response)},
         )
     )
-    response = anonymous.post(API + "/auth/register", json={"username": "x", "password": PASSWORD})
+    response = anonymous.post(
+        API + "/auth/register", json={"username": "x", "password": PASSPHRASE}
+    )
     checks.append(
         expect(
             "csrf_required",
@@ -852,7 +854,7 @@ def main() -> int:
     product_base = next(
         line.split(":", 1)[1].strip()
         for line in base.read_text(encoding="utf-8").splitlines()
-        if line.startswith("HEAD:")
+        if line.startswith(("PRODUCT_BASE:", "BASE_SHA:", "HEAD:"))
     )
     port = free_port()
     url = f"http://127.0.0.1:{port}"

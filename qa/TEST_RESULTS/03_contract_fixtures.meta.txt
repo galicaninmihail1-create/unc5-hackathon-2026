@@ -1,7 +1,7 @@
 COMMAND: .venv/bin/python -m pytest qa/harness -q
-DATE: 2026-12-12 00:04:53 +05
+DATE: 2026-12-12 09:07:59 +05
 TYPE: fixture (structure only; not a product acceptance run)
 EXIT: 0
 RESULT: 243 passed
 LOG: qa/TEST_RESULTS/03_contract_fixtures.log
-NOTE: validates operations.json shape, fixture inputs/responses, safe errors, no quota/usage keys and no secret patterns
+NOTE: re-run after LF normalization of CSV evidence; validates operations.json shape, fixture inputs/responses, safe errors, no quota/usage keys and no secret patterns

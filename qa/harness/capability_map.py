@@ -32,16 +32,26 @@ CASES: list[dict] = [
         "priority": "P0-A",
         "title": "Две независимые сессии, приглашение и лобби",
         "steps": [
-            {"name": "register/login/me", "http": [
-                ("post", "/auth/register"), ("post", "/auth/login"), ("get", "/auth/me")]},
-            {"name": "project + invite", "http": [
-                ("post", "/projects"), ("post", "/projects/{project_id}/invitations")]},
+            {
+                "name": "register/login/me",
+                "http": [("post", "/auth/register"), ("post", "/auth/login"), ("get", "/auth/me")],
+            },
+            {
+                "name": "project + invite",
+                "http": [("post", "/projects"), ("post", "/projects/{project_id}/invitations")],
+            },
             {"name": "accept invitation", "http": [("post", "/invitations/accept")]},
-            {"name": "lobby", "http": [
-                ("get", "/projects/{project_id}/lobby"),
-                ("post", "/projects/{project_id}/lobby/confirm-team")]},
-            {"name": "snapshot both sessions", "http": [
-                ("get", "/projects/{project_id}/snapshot")]},
+            {
+                "name": "lobby",
+                "http": [
+                    ("get", "/projects/{project_id}/lobby"),
+                    ("post", "/projects/{project_id}/lobby/confirm-team"),
+                ],
+            },
+            {
+                "name": "snapshot both sessions",
+                "http": [("get", "/projects/{project_id}/snapshot")],
+            },
         ],
     },
     {
@@ -49,25 +59,49 @@ CASES: list[dict] = [
         "priority": "P0-A",
         "title": "Кейс → требования → роли → концепция → паспорт → план",
         "steps": [
-            {"name": "case", "http": [
-                ("post", "/projects/{project_id}/case/manual"),
-                ("post", "/projects/{project_id}/case/analysis")]},
-            {"name": "requirements", "http": [
-                ("put", "/projects/{project_id}/requirements/draft"),
-                ("post", "/projects/{project_id}/requirements/approve"),
-                ("get", "/projects/{project_id}/requirements/{requirement_id}/confirmations")]},
-            {"name": "working roles", "http": [
-                ("put", "/projects/{project_id}/working-roles/draft"),
-                ("post", "/projects/{project_id}/working-roles/approve")]},
-            {"name": "concept", "http": [
-                ("post", "/projects/{project_id}/concepts/generate"),
-                ("post", "/projects/{project_id}/concepts/{concept_id}/select")]},
-            {"name": "passport", "http": [
-                ("put", "/projects/{project_id}/passport/draft"),
-                ("post", "/projects/{project_id}/passport/approve")]},
-            {"name": "plan", "http": [
-                ("post", "/projects/{project_id}/plan/generate"),
-                ("post", "/projects/{project_id}/plan/approve")]},
+            {
+                "name": "case",
+                "http": [
+                    ("post", "/projects/{project_id}/case/manual"),
+                    ("post", "/projects/{project_id}/case/analysis"),
+                ],
+            },
+            {
+                "name": "requirements",
+                "http": [
+                    ("put", "/projects/{project_id}/requirements/draft"),
+                    ("post", "/projects/{project_id}/requirements/approve"),
+                    ("get", "/projects/{project_id}/requirements/{requirement_id}/confirmations"),
+                ],
+            },
+            {
+                "name": "working roles",
+                "http": [
+                    ("put", "/projects/{project_id}/working-roles/draft"),
+                    ("post", "/projects/{project_id}/working-roles/approve"),
+                ],
+            },
+            {
+                "name": "concept",
+                "http": [
+                    ("post", "/projects/{project_id}/concepts/generate"),
+                    ("post", "/projects/{project_id}/concepts/{concept_id}/select"),
+                ],
+            },
+            {
+                "name": "passport",
+                "http": [
+                    ("put", "/projects/{project_id}/passport/draft"),
+                    ("post", "/projects/{project_id}/passport/approve"),
+                ],
+            },
+            {
+                "name": "plan",
+                "http": [
+                    ("post", "/projects/{project_id}/plan/generate"),
+                    ("post", "/projects/{project_id}/plan/approve"),
+                ],
+            },
         ],
     },
     {
@@ -75,24 +109,46 @@ CASES: list[dict] = [
         "priority": "P0-A",
         "title": "Задача, evidence, отчёт, review, human approve",
         "steps": [
-            {"name": "task start", "http": [
-                ("post", "/projects/{project_id}/plan/tasks/{task_id}/start")]},
-            {"name": "result revision", "http": [
-                ("post", "/projects/{project_id}/plan/tasks/{task_id}/results")]},
-            {"name": "evidence", "http": [
-                ("post", "/projects/{project_id}/results/{revision_id}/evidence")]},
-            {"name": "review", "http": [
-                ("post", "/projects/{project_id}/results/{revision_id}/reviews")]},
-            {"name": "critical review", "http": [
-                ("post", "/projects/{project_id}/results/{revision_id}/critical-review"),
-                ("post", "/projects/{project_id}/results/{revision_id}"
-                 "/critical-review/decisions")]},
-            {"name": "world/Kanban state", "http": [
-                ("get", "/projects/{project_id}/work-state"),
-                ("get", "/projects/{project_id}/snapshot")]},
-            {"name": "external report import", "absent": (
-                "отдельный маршрут импорта внешнего отчёта не опубликован; "
-                "есть только revision результата")},
+            {
+                "name": "task start",
+                "http": [("post", "/projects/{project_id}/plan/tasks/{task_id}/start")],
+            },
+            {
+                "name": "result revision",
+                "http": [("post", "/projects/{project_id}/plan/tasks/{task_id}/results")],
+            },
+            {
+                "name": "evidence",
+                "http": [("post", "/projects/{project_id}/results/{revision_id}/evidence")],
+            },
+            {
+                "name": "review",
+                "http": [("post", "/projects/{project_id}/results/{revision_id}/reviews")],
+            },
+            {
+                "name": "critical review",
+                "http": [
+                    ("post", "/projects/{project_id}/results/{revision_id}/critical-review"),
+                    (
+                        "post",
+                        "/projects/{project_id}/results/{revision_id}/critical-review/decisions",
+                    ),
+                ],
+            },
+            {
+                "name": "world/Kanban state",
+                "http": [
+                    ("get", "/projects/{project_id}/work-state"),
+                    ("get", "/projects/{project_id}/snapshot"),
+                ],
+            },
+            {
+                "name": "external report import",
+                "absent": (
+                    "отдельный маршрут импорта внешнего отчёта не опубликован; "
+                    "есть только revision результата"
+                ),
+            },
         ],
     },
     {
@@ -100,17 +156,34 @@ CASES: list[dict] = [
         "priority": "P0-A",
         "title": "Hako fake, unavailable и ручной путь",
         "steps": [
-            {"name": "threads/messages", "http": [
-                ("get", "/projects/{project_id}/threads"),
-                ("post", "/projects/{project_id}/threads/{thread_id}/messages")]},
-            {"name": "answer job", "http": [
-                ("post", "/projects/{project_id}/threads/{thread_id}/messages/{message_id}/answer"),
-                ("get", "/projects/{project_id}/jobs/{job_id}"),
-                ("post", "/projects/{project_id}/jobs/{job_id}/cancel")]},
-            {"name": "manual continue", "http": [
-                ("post", "/projects/{project_id}/plan/tasks/{task_id}/start")]},
-            {"name": "novice UI / fake progress", "absent": (
-                "нового UI Hako в baseline нет; проверка отображения только MANUAL/NOT RUN")},
+            {
+                "name": "threads/messages",
+                "http": [
+                    ("get", "/projects/{project_id}/threads"),
+                    ("post", "/projects/{project_id}/threads/{thread_id}/messages"),
+                ],
+            },
+            {
+                "name": "answer job",
+                "http": [
+                    (
+                        "post",
+                        "/projects/{project_id}/threads/{thread_id}/messages/{message_id}/answer",
+                    ),
+                    ("get", "/projects/{project_id}/jobs/{job_id}"),
+                    ("post", "/projects/{project_id}/jobs/{job_id}/cancel"),
+                ],
+            },
+            {
+                "name": "manual continue",
+                "http": [("post", "/projects/{project_id}/plan/tasks/{task_id}/start")],
+            },
+            {
+                "name": "novice UI / fake progress",
+                "absent": (
+                    "нового UI Hako в baseline нет; проверка отображения только MANUAL/NOT RUN"
+                ),
+            },
         ],
     },
     {
@@ -135,8 +208,10 @@ CASES: list[dict] = [
         "priority": "P0-B",
         "title": "Смена состава инвалидирует старое голосование",
         "steps": [
-            {"name": "vote and version change", "logical": [
-                "governance.propose", "governance.vote"]},
+            {
+                "name": "vote and version change",
+                "logical": ["governance.propose", "governance.vote"],
+            },
         ],
     },
     {
@@ -208,8 +283,10 @@ CASES: list[dict] = [
         "priority": "P0-B",
         "title": "Технический архив и сохранённый спор",
         "steps": [
-            {"name": "group/dispute state", "logical": [
-                "group.detail", "group.membership", "dispute.read"]},
+            {
+                "name": "group/dispute state",
+                "logical": ["group.detail", "group.membership", "dispute.read"],
+            },
         ],
     },
     {
@@ -233,13 +310,19 @@ CASES: list[dict] = [
         "priority": "P0-A/B",
         "title": "Профиль новичка, навыки, инструменты",
         "steps": [
-            {"name": "skills", "http": [
-                ("get", "/projects/{project_id}/skills"),
-                ("get", "/projects/{project_id}/skills/me"),
-                ("put", "/projects/{project_id}/skills/me")]},
+            {
+                "name": "skills",
+                "http": [
+                    ("get", "/projects/{project_id}/skills"),
+                    ("get", "/projects/{project_id}/skills/me"),
+                    ("put", "/projects/{project_id}/skills/me"),
+                ],
+            },
             {"name": "tools catalog", "logical": ["tools.profile", "tools.update"]},
-            {"name": "tools UI/alias", "absent": (
-                "каталог инструментов и алиасы не опубликованы в baseline")},
+            {
+                "name": "tools UI/alias",
+                "absent": ("каталог инструментов и алиасы не опубликованы в baseline"),
+            },
         ],
     },
     {
@@ -247,8 +330,10 @@ CASES: list[dict] = [
         "priority": "P0-A/B",
         "title": "Пакеты задач, stale/regen, отзыв",
         "steps": [
-            {"name": "request/read/download", "logical": [
-                "package.request", "package.read", "package.download"]},
+            {
+                "name": "request/read/download",
+                "logical": ["package.request", "package.read", "package.download"],
+            },
         ],
     },
     {
@@ -256,12 +341,20 @@ CASES: list[dict] = [
         "priority": "P0-A/B",
         "title": "Согласие на внешнюю обработку и revoke до отправки",
         "steps": [
-            {"name": "memory and consent", "http": [
-                ("get", "/projects/{project_id}/memory"),
-                ("post", "/projects/{project_id}/memory/{memory_id}/decisions")]},
-            {"name": "provider outbound gate", "absent": (
-                "транспорт провайдера — внутренний seam, не HTTP baseline; "
-                "реальные вызовы заблокированы (AUD-001/F-05/R-06)")},
+            {
+                "name": "memory and consent",
+                "http": [
+                    ("get", "/projects/{project_id}/memory"),
+                    ("post", "/projects/{project_id}/memory/{memory_id}/decisions"),
+                ],
+            },
+            {
+                "name": "provider outbound gate",
+                "absent": (
+                    "транспорт провайдера — внутренний seam, не HTTP baseline; "
+                    "реальные вызовы заблокированы (AUD-001/F-05/R-06)"
+                ),
+            },
         ],
     },
     {
@@ -269,8 +362,10 @@ CASES: list[dict] = [
         "priority": "P0-B",
         "title": "Отзыв памяти, экспорт, перенос между проектами",
         "steps": [
-            {"name": "revoke", "http": [
-                ("post", "/projects/{project_id}/memory/{memory_id}/decisions")]},
+            {
+                "name": "revoke",
+                "http": [("post", "/projects/{project_id}/memory/{memory_id}/decisions")],
+            },
             {"name": "export", "logical": ["data.export"]},
             {"name": "transfer", "logical": ["data.transfer"]},
         ],
@@ -281,9 +376,13 @@ CASES: list[dict] = [
         "title": "Удаление аккаунта без преемника",
         "steps": [
             {"name": "logical delete", "logical": ["data.delete"]},
-            {"name": "account deletion route", "absent": (
-                "маршрута удаления аккаунта нет; физическое удаление и backup — "
-                "политика DR-018, зона Дениса/Айдара")},
+            {
+                "name": "account deletion route",
+                "absent": (
+                    "маршрута удаления аккаунта нет; физическое удаление и backup — "
+                    "политика DR-018, зона Дениса/Айдара"
+                ),
+            },
         ],
     },
     {
@@ -299,13 +398,21 @@ CASES: list[dict] = [
         "priority": "P0-A/B",
         "title": "Ошибка AI, resync, отсутствие фиктивного прогресса",
         "steps": [
-            {"name": "events/snapshot resync", "http": [
-                ("get", "/projects/{project_id}/events"),
-                ("get", "/projects/{project_id}/snapshot")]},
-            {"name": "job error surface", "http": [
-                ("get", "/projects/{project_id}/jobs/{job_id}")]},
-            {"name": "motion/reduced motion", "absent": (
-                "анимаций и UI-состояний в baseline нет — MANUAL/NOT RUN")},
+            {
+                "name": "events/snapshot resync",
+                "http": [
+                    ("get", "/projects/{project_id}/events"),
+                    ("get", "/projects/{project_id}/snapshot"),
+                ],
+            },
+            {
+                "name": "job error surface",
+                "http": [("get", "/projects/{project_id}/jobs/{job_id}")],
+            },
+            {
+                "name": "motion/reduced motion",
+                "absent": ("анимаций и UI-состояний в baseline нет — MANUAL/NOT RUN"),
+            },
         ],
     },
     {
@@ -314,8 +421,10 @@ CASES: list[dict] = [
         "title": "Соло-проект без события и гостевой вход",
         "steps": [
             {"name": "solo project", "http": [("post", "/projects")]},
-            {"name": "guest identity", "absent": (
-                "гостевой вход и привязка аккаунта не реализованы (DR-001, P0-B)")},
+            {
+                "name": "guest identity",
+                "absent": ("гостевой вход и привязка аккаунта не реализованы (DR-001, P0-B)"),
+            },
         ],
     },
     {
@@ -331,18 +440,33 @@ CASES: list[dict] = [
         "priority": "P0-A/B",
         "title": "Смена контракта, reconnect, stale пакетов",
         "steps": [
-            {"name": "technical workspace", "http": [
-                ("get", "/projects/{project_id}/technical-workspace"),
-                ("post", "/projects/{project_id}/technical-workspace/resources"),
-                ("post", "/projects/{project_id}/technical-workspace/resources/"
-                 "{resource_id}/approve")]},
-            {"name": "contract revision impact", "http": [
-                ("post", "/projects/{project_id}/technical-workspace/resources/"
-                 "{resource_id}/revisions"),
-                ("get", "/projects/{project_id}/technical-workspace/revisions/"
-                 "{revision_id}/impact")]},
-            {"name": "reconnect/resync", "http": [
-                ("get", "/projects/{project_id}/events")]},
+            {
+                "name": "technical workspace",
+                "http": [
+                    ("get", "/projects/{project_id}/technical-workspace"),
+                    ("post", "/projects/{project_id}/technical-workspace/resources"),
+                    (
+                        "post",
+                        "/projects/{project_id}/technical-workspace/resources/"
+                        "{resource_id}/approve",
+                    ),
+                ],
+            },
+            {
+                "name": "contract revision impact",
+                "http": [
+                    (
+                        "post",
+                        "/projects/{project_id}/technical-workspace/resources/"
+                        "{resource_id}/revisions",
+                    ),
+                    (
+                        "get",
+                        "/projects/{project_id}/technical-workspace/revisions/{revision_id}/impact",
+                    ),
+                ],
+            },
+            {"name": "reconnect/resync", "http": [("get", "/projects/{project_id}/events")]},
             {"name": "stale packages", "logical": ["package.read"]},
         ],
     },
@@ -351,9 +475,13 @@ CASES: list[dict] = [
         "priority": "P0-B",
         "title": "Restore backup с удалённой памятью",
         "steps": [
-            {"name": "restore/tombstones", "absent": (
-                "техническая зона Айдара (backup/retention); вне HTTP-продукта, "
-                "продуктовый outcome проверяется после интеграции")},
+            {
+                "name": "restore/tombstones",
+                "absent": (
+                    "техническая зона Айдара (backup/retention); вне HTTP-продукта, "
+                    "продуктовый outcome проверяется после интеграции"
+                ),
+            },
         ],
         "verdict_override": "NOT_RUN",
     },
@@ -362,9 +490,13 @@ CASES: list[dict] = [
         "priority": "P0-A/B",
         "title": "Полный путь после merge",
         "steps": [
-            {"name": "integrated browser path", "absent": (
-                "интеграционный прогон на общей ветке; на этой базе UI нет, "
-                "реальный провайдер заблокирован")},
+            {
+                "name": "integrated browser path",
+                "absent": (
+                    "интеграционный прогон на общей ветке; на этой базе UI нет, "
+                    "реальный провайдер заблокирован"
+                ),
+            },
         ],
         "verdict_override": "NOT_RUN",
     },
@@ -437,51 +569,57 @@ def main() -> None:
                 for method, path in step["http"]:
                     full = "/api/v1" + path
                     exists = (method.upper(), full) in openapi
-                    case_rows.append({
-                        "case_id": case["id"],
-                        "priority": case["priority"],
-                        "case_title": case["title"],
-                        "step": step["name"],
-                        "kind": "http",
-                        "method": method.upper(),
-                        "path": full,
-                        "exists_baseline": "yes" if exists else "NO",
-                        "logical_op": "",
-                        "auth_csrf_role": AUTH_READ if method == "get" else AUTH_WRITE,
-                        "case_verdict": "",
-                        "note": "" if exists else "отсутствует в OpenAPI BE-009.2D",
-                    })
+                    case_rows.append(
+                        {
+                            "case_id": case["id"],
+                            "priority": case["priority"],
+                            "case_title": case["title"],
+                            "step": step["name"],
+                            "kind": "http",
+                            "method": method.upper(),
+                            "path": full,
+                            "exists_baseline": "yes" if exists else "NO",
+                            "logical_op": "",
+                            "auth_csrf_role": AUTH_READ if method == "get" else AUTH_WRITE,
+                            "case_verdict": "",
+                            "note": "" if exists else "отсутствует в OpenAPI BE-009.2D",
+                        }
+                    )
             elif "logical" in step:
                 for op in step["logical"]:
-                    case_rows.append({
+                    case_rows.append(
+                        {
+                            "case_id": case["id"],
+                            "priority": case["priority"],
+                            "case_title": case["title"],
+                            "step": step["name"],
+                            "kind": "logical",
+                            "method": "",
+                            "path": "",
+                            "exists_baseline": "not_http",
+                            "logical_op": op,
+                            "auth_csrf_role": "server-side; actor из сессии, не из client",
+                            "case_verdict": "",
+                            "note": "предложенный logical-контракт, не HTTP endpoint",
+                        }
+                    )
+            else:
+                case_rows.append(
+                    {
                         "case_id": case["id"],
                         "priority": case["priority"],
                         "case_title": case["title"],
                         "step": step["name"],
-                        "kind": "logical",
+                        "kind": "absent",
                         "method": "",
                         "path": "",
-                        "exists_baseline": "not_http",
-                        "logical_op": op,
-                        "auth_csrf_role": "server-side; actor из сессии, не из client",
+                        "exists_baseline": "no",
+                        "logical_op": "",
+                        "auth_csrf_role": "",
                         "case_verdict": "",
-                        "note": "предложенный logical-контракт, не HTTP endpoint",
-                    })
-            else:
-                case_rows.append({
-                    "case_id": case["id"],
-                    "priority": case["priority"],
-                    "case_title": case["title"],
-                    "step": step["name"],
-                    "kind": "absent",
-                    "method": "",
-                    "path": "",
-                    "exists_baseline": "no",
-                    "logical_op": "",
-                    "auth_csrf_role": "",
-                    "case_verdict": "",
-                    "note": step["absent"],
-                })
+                        "note": step["absent"],
+                    }
+                )
         verdict = case_verdict(case, statuses)
         verdicts[case["id"]] = verdict
         for row in case_rows:

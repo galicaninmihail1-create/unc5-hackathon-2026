@@ -1,16 +1,17 @@
-BRANCH: develop_local
-HEAD: 0f2a2d7cd854813fc4fbee1268580b13c4d5d797
-HEAD_SUBJECT: Document BE-009.2D acceptance and deferred requirements
+PRODUCT_BASE: 0f2a2d7cd854813fc4fbee1268580b13c4d5d797
+PRODUCT_BASE_SUBJECT: Document BE-009.2D acceptance and deferred requirements
+QA_BRANCH: develop_local
+QA_HEAD: 65ac238 (WP6 evidence; delivery docs follow in this branch)
 BASE_BRANCH: codex/hako-core-be0091
 BASE_HEAD: 0f2a2d7cd854813fc4fbee1268580b13c4d5d797
-BASE_MATCH: yes (develop_local == published BE-009.2D clean baseline)
+BASE_MATCH: yes (develop_local started from the published BE-009.2D clean baseline)
 UPSTREAM: origin/codex/hako-core-be0091 (not pushed from develop_local)
-WORKTREE: clean except untracked qa/ (this delivery) and handoff package
+WORKTREE: clean before packaging; QA delivery files are tracked on develop_local
 HANDOFF_PACKAGE: HAKAI_ANDRE_FINAL_HANDOFF_20261212/ (excluded via .git/info/exclude)
 HANDOFF_PACKAGE_CHECK: python3 common/tools/check_package.py -> OK (2026-12-11)
-API_BASELINE: common/sources/R03/current_backend/OPENAPI_BE-009.2D.json (128 paths / 152 operations / 253 schemas)
+API_BASELINE: docs/OPENAPI_BE-009.2D.json (128 paths / 152 operations / 253 schemas)
 
-DATE: 2026-12-11
+DATE: 2026-12-12
 OS: macOS 27.2.1 arm64
 PYTHON: 3.12.0 (.venv, pip 26.3.1)
 NODE: v26.15.0
@@ -19,6 +20,8 @@ PRODUCT_DEPS: backend/requirements-dev.txt installed, pip check OK
 REAL_AI: disabled (HAKO_ENABLED=false, no provider credentials, no real calls)
 
 NOTES:
-- Repository docs/SPECIFICATION.md equals R03 baseline (2.3), not the proposed 2.3.1 text.
-- docs/AI_BEHAVIOR_TEST_MATRIX.md currently has 60 T-IDs; proposed matrix has T01-T70.
-- DR registry is available only in the handoff (sources/R03/current_backend/DEFERRED_REQUIREMENTS.md).
+- Repository docs/SPECIFICATION.md equals the R03 baseline (2.3), not the proposed 2.3.1 text.
+- docs/AI_BEHAVIOR_TEST_MATRIX.md currently has 60 T-IDs; the proposed matrix has T01-T70.
+- The DR registry exists only in the handoff (sources/R03/current_backend/DEFERRED_REQUIREMENTS.md).
+- QA_HEAD is the last evidence commit before the delivery-docs commit. The exact tip is recorded
+  in the ZIP as HEAD_AT_PACKAGING.txt and can always be checked with `git rev-parse HEAD`.
