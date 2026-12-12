@@ -1,14 +1,16 @@
 """Project completion records based on team-visible, checkable work."""
 
 import json
+from datetime import UTC, datetime
 from uuid import uuid4
 
 from backend.ai.hako_context import check_material, select_fields
 from backend.api.defense_models import EpilogueView
 from backend.database.hako import stale_jobs
 from backend.database.launch import stages
+from backend.database.membership import record_event
 from backend.database.store import encode
-from backend.services import defense
+from backend.services import defense, sync_publish
 from backend.services.errors import DomainError
 from backend.services.verification import verification_context
 
@@ -20,13 +22,17 @@ def projection(conn, project, actor, now):
 
 def current(conn, project):
     row = conn.execute(
-        "SELECT id,completed_at,snapshot FROM project_outcomes WHERE project_id=?", (project,)
+        "SELECT id,completed_at,snapshot,archived_at,archive_version FROM project_outcomes "
+        "WHERE project_id=?",
+        (project,),
     ).fetchone()
     if row:
         return json.loads(row[2]) | {
             "outcome_id": row[0],
             "completed_at": row[1],
             "state": "completed",
+            "archived_at": row[3],
+            "archive_version": row[4],
         }
     _, _, concept, _, passport = stages(conn, project)
     readiness = defense._current(conn, project)
@@ -47,6 +53,8 @@ def current(conn, project):
         "notes": None,
         "outcome_id": None,
         "completed_at": None,
+        "archived_at": None,
+        "archive_version": 0,
         "state": "working",
     }
 
@@ -64,11 +72,71 @@ def finish(conn, project, actor, now, body):
     snapshot.update(defense=body.defense, notes=body.notes)
     snapshot["basis"] = defense._digest([result, snapshot])
     conn.execute(
-        "INSERT INTO project_outcomes VALUES (?,?,?,?,?)",
+        """INSERT INTO project_outcomes (project_id,id,actor_id,completed_at,snapshot)
+           VALUES (?,?,?,?,?)""",
         (project, result, actor, now, encode(snapshot)),
     )
     stale_jobs(conn, project, now)
     return result
+
+
+def _archive_changed(conn, project, actor, archived):
+    record_event(conn, project, actor, "project_changed", archived=archived)
+    sync_publish.publish(
+        conn,
+        project,
+        "team",
+        "project_changed",
+        project,
+        None,
+        actor,
+        str(uuid4()),
+        datetime.now(UTC).isoformat(),
+    )
+
+
+def archive(conn, project, actor, now, expected, proposal):
+    current_row = conn.execute(
+        """UPDATE project_outcomes SET archived_at=?,archive_version=archive_version+1
+           WHERE project_id=? AND archive_version=? AND archived_at IS NULL RETURNING id""",
+        (now, project, expected),
+    ).fetchone()
+    if current_row is None:
+        raise DomainError("version_conflict", "Состояние архива проекта изменилось.")
+    conn.execute(
+        """UPDATE ai_jobs SET state='stale',error_code='context_changed',finished_at=?,
+           lease_until=NULL,attempt_token=NULL
+           WHERE project_id=? AND state IN ('queued','running')""",
+        (now, project),
+    )
+    conn.execute(
+        """UPDATE governance_proposals SET status='stale',version=version+1
+           WHERE project_id=? AND status='pending' AND id<>?""",
+        (project, proposal),
+    )
+    _archive_changed(conn, project, actor, True)
+    return current_row[0]
+
+
+def restore(conn, project, actor, expected):
+    from backend.services import governance_policy
+
+    _, role, _ = governance_policy.identity(conn, project, actor)
+    if role != "teamlead":
+        raise DomainError("forbidden", "Требуются полномочия тимлида.", 403)
+    updated = conn.execute(
+        """UPDATE project_outcomes SET archived_at=NULL,archive_version=archive_version+1
+           WHERE project_id=? AND archive_version=? AND archived_at IS NOT NULL""",
+        (project, expected),
+    ).rowcount
+    state = current(conn, project)
+    if not updated and not (
+        state["archived_at"] is None and state["archive_version"] == expected + 1
+    ):
+        raise DomainError("version_conflict", "Состояние архива проекта изменилось.")
+    if updated:
+        _archive_changed(conn, project, actor, False)
+    return state
 
 
 def download(conn, project, actor, now, format_, expected_basis):

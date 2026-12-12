@@ -399,7 +399,7 @@ def test_additive_migration_rollback_preserves_v14_rows_blob_and_history(setting
     db.initialize()
     with db.transaction() as repo:
         conn = repo.connection
-        assert conn.execute("PRAGMA user_version").fetchone() == (33,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (34,)
         assert conn.execute("SELECT id,author_id,original FROM case_versions").fetchone() == saved
         assert conn.execute("SELECT COUNT(*) FROM sync_events").fetchone() == event_count
         assert conn.execute("SELECT COUNT(*) FROM chat_messages").fetchone() == (0,)

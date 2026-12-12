@@ -291,7 +291,7 @@ def test_atomic_v3_migration_and_backfill(settings, monkeypatch):
     db.initialize()
     with db.transaction() as repo:
         conn = repo.connection
-        assert conn.execute("PRAGMA user_version").fetchone() == (33,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (34,)
         assert conn.execute("SELECT * FROM project_memberships").fetchone() == (
             "m",
             "p",

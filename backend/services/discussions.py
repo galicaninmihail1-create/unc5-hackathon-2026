@@ -408,6 +408,15 @@ def decide(
            WHERE proposal_id=? AND member_id=? AND version=?""",
         (decision, proposal_id, member, expected_decision_version),
     )
+    if (
+        proposal["kind"] == "close"
+        and decision == "refuse"
+        and conn.execute("PRAGMA user_version").fetchone()[0] >= 34
+    ):
+        conn.execute(
+            "UPDATE discussion_ballots SET expressed_dissent=1 WHERE proposal_id=? AND member_id=?",
+            (proposal_id, member),
+        )
     team = _team(conn, project)
     accepted = {
         row[0]: row[1]
@@ -686,6 +695,15 @@ def _held(conn: Connection, group: str) -> bool:
 
 
 def _can_reopen(conn: Connection, group: str, accepting) -> bool:
+    if conn.execute(
+        """SELECT 1 FROM discussions g JOIN discussion_moderation d ON d.discussion_id=g.id
+           LEFT JOIN discussion_dispute_reviews r ON r.dispute_id=d.id
+           LEFT JOIN discussion_dispute_settlements s ON s.dispute_id=d.id
+           WHERE g.id=? AND g.state='restricted' AND s.dispute_id IS NULL
+             AND (r.verdict IS NULL OR r.verdict='insufficient') LIMIT 1""",
+        (group,),
+    ).fetchone():
+        return False
     return all(
         verdict == "unjustified" and target in accepting
         for target, verdict in _unsettled_removals(conn, group)
@@ -870,14 +888,20 @@ def _moderation_context(conn: Connection, group: str, target: str, now: int, bas
                 (closing[0],),
             )
         }
+    previously_refused = (
+        "b.expressed_dissent=1"
+        if conn.execute("PRAGMA user_version").fetchone()[0] >= 34
+        else "b.decision='refuse'"
+    )
     dissent = (
         conn.execute(
-            """SELECT 1 FROM discussion_ballots b
+            f"""SELECT 1 FROM discussion_ballots b
            JOIN discussion_proposals p ON p.id=b.proposal_id
            JOIN discussion_periods period ON period.discussion_id=p.discussion_id
               AND period.member_id=b.member_id AND period.membership_epoch=b.membership_epoch
            WHERE p.discussion_id=? AND p.kind='close' AND b.member_id=?
-             AND period.ended_reason IS NULL AND b.decision='refuse' AND b.invalidated=0 LIMIT 1""",
+             AND period.ended_reason IS NULL AND {previously_refused}
+             AND b.invalidated=0 LIMIT 1""",
             (group, target),
         ).fetchone()
         is not None

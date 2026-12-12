@@ -35,3 +35,20 @@ def project_completed(conn: Connection, project: str) -> bool:
         conn.execute("SELECT 1 FROM project_outcomes WHERE project_id=?", (project,)).fetchone()
         is not None
     )
+
+
+PROJECT_ARCHIVE_SCHEMA = (
+    "ALTER TABLE project_outcomes ADD COLUMN archived_at INTEGER",
+    "ALTER TABLE project_outcomes ADD COLUMN archive_version INTEGER NOT NULL DEFAULT 0 "
+    "CHECK(archive_version>=0)",
+)
+
+
+def project_archived(conn: Connection, project: str) -> bool:
+    return conn.execute("PRAGMA user_version").fetchone()[0] >= 34 and (
+        conn.execute(
+            "SELECT 1 FROM project_outcomes WHERE project_id=? AND archived_at IS NOT NULL",
+            (project,),
+        ).fetchone()
+        is not None
+    )

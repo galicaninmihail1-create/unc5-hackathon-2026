@@ -192,3 +192,82 @@ def test_epilogue_records_human_completion_and_versioned_private_download(settin
         assert "ONLY_PRIVATE_CONTENT" not in artifact.text
         assert not run(worker)
         assert not fake.await_count
+
+
+def test_archive_is_read_only_until_explicit_teamlead_restore(settings):
+    from test_conversations import messages, send, spaces
+    from test_external_processing import set_choice
+    from test_governance import activate_collective, votes
+    from test_hako import run
+    from test_hako_dialogue import request, setup_dialogue, state_url
+    from test_memberships import accept, invite
+    from test_planning import before_event
+    from test_sync import feed, snapshot
+
+    app, jobs, fake, worker = setup_dialogue(settings)
+    app.state.planning.clock = before_event
+    jobs.planning_clock = before_event
+    with browser(app) as lead, browser(app) as member, browser(app) as stranger:
+        register(lead, "lead")
+        register(member, "member")
+        register(stranger, "stranger")
+        path, _, _ = materialize(lead, member=member)
+        governance = path + "/governance"
+        address = path + "/defense/epilogue"
+        waiting_invite = invite(lead, path)
+        consent = path + "/external-processing/consent"
+        set_choice(member, consent, "allow")
+        assert activate_collective([lead, member], governance)["status"] == "accepted"
+        before = require(lead.get(address), 200)
+        finish = offer(
+            lead,
+            governance,
+            "finish",
+            "finalize_project",
+            {
+                "expected_basis": before["basis"],
+                "defense": "not_recorded",
+                "notes": "Explicit partial result.",
+            },
+        )
+        assert (
+            votes([lead, member], governance, finish, ["yes", "yes"], "finish")["status"]
+            == "accepted"
+        )
+        url = messages(path, spaces(member, path)["private"])
+        body = require(send(member, url, "before-archive", "What did we learn?"), 201)
+        pending = require(request(member, url, body, "before-archive"), 202)
+        plan = require(lead.get(path + "/plan"), 200)
+        cursor = snapshot(member, path)["cursor"]
+        archive = offer(
+            member, governance, "archive", "archive_project", {"expected_archive_version": 0}
+        )
+        assert (
+            votes([lead, member], governance, archive, ["yes", "yes"], "archive")["status"]
+            == "accepted"
+        )
+        archived = require(member.get(address), 200)
+        assert archived["archived_at"] and archived["archive_version"] == 1
+        assert any(
+            event["kind"] == "project_changed" for event in feed(member, path, cursor)["events"]
+        )
+        assert require(lead.get(path + "/plan"), 200)["tasks"] == plan["tasks"]
+        denied = send(member, url, "after-archive", "This must remain read-only.")
+        assert require(denied, 409)["error"]["code"] == "project_archived"
+        assert lead.patch(path, json={"name": "Hidden edit"}).status_code == 409
+        assert stranger.get(address).status_code == 404
+        assert accept(stranger, waiting_invite).status_code == 404
+        assert require(member.get(state_url(url, pending)), 200)["state"] == "stale"
+        assert not run(worker) and fake.await_count == 0
+        assert (
+            set_choice(member, consent, "withdraw", version=1, allow=False)["status"] == "refused"
+        )
+        restoration = address + "/restore"
+        assert member.post(restoration, json={"expected_archive_version": 1}).status_code == 403
+        assert lead.post(restoration, json={"expected_archive_version": 0}).status_code == 409
+        resumed = require(lead.post(restoration, json={"expected_archive_version": 1}), 200)
+        assert resumed["archived_at"] is None and resumed["archive_version"] == 2
+        assert resumed["basis"] == archived["basis"]
+        assert resumed["outcome_id"] == archived["outcome_id"]
+        assert accept(stranger, waiting_invite).status_code == 200
+        assert send(member, url, "after-restore", "Continue manually.").status_code == 201

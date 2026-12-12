@@ -12,6 +12,7 @@ from backend.api.defense_models import (
     DefensePracticeWrite,
     DefenseView,
     EpilogueView,
+    ProjectArchiveWrite,
 )
 from backend.api.hako import Key
 from backend.api.planning import ERRORS, require_project_member
@@ -86,3 +87,18 @@ def download_epilogue(
             "Cache-Control": "no-store",
         },
     )
+
+
+@router.post("/epilogue/restore", response_model=EpilogueView)
+def restore_project(
+    project_id: UUID,
+    body: ProjectArchiveWrite,
+    user: CurrentUser,
+    token: CookieToken,
+    auth: Auth,
+):
+    with auth.database.transaction(write=True) as repo:
+        sync_feed.authenticate(repo.connection, user.id, token)
+        return epilogue.restore(
+            repo.connection, str(project_id), user.id, body.expected_archive_version
+        )

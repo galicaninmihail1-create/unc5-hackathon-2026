@@ -469,7 +469,7 @@ def test_v19_migration_rollback_preserves_v18_material_and_events(settings, monk
     db.initialize()
     with db.transaction() as repo:
         conn = repo.connection
-        assert conn.execute("PRAGMA user_version").fetchone() == (33,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (34,)
         assert conn.execute("SELECT id,original FROM case_versions").fetchall() == old
         assert (
             conn.execute("SELECT * FROM sync_events ORDER BY ordinal").fetchall() == before_events
@@ -561,7 +561,7 @@ def test_v22_upgrade_is_atomic_and_preserves_existing_dispute_and_blob(settings,
     with db.transaction() as repo:
         conn = repo.connection
         assert snapshot(conn) == original
-        assert conn.execute("PRAGMA user_version").fetchone() == (33,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (34,)
         assert conn.execute("PRAGMA quick_check").fetchone() == ("ok",)
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
 
@@ -941,3 +941,63 @@ def test_project_exclusion_invalidates_close_votes_and_leaves_hold(settings):
                     now=NOW,
                 )
             assert denied.value.code == "proposal_not_open"
+
+
+def test_prior_closing_dissent_survives_ballot_change_and_round_expiry(settings):
+    app = create_app(settings)
+    db = app.state.auth.database
+    with browser(app) as lead, browser(app) as member:
+        leader = register(lead, "lead").json()["id"]
+        subject = register(member, "member").json()["id"]
+        path, _, issue = work_issue(lead, member)
+        project = path.rsplit("/", 1)[-1]
+        people = {row["user_id"]: row["id"] for row in require(lead.get(path + "/members"), 200)}
+        with db.transaction(write=True) as repo:
+            conn = repo.connection
+            invitation = discussions.propose(
+                conn, project, leader, issue, {people[subject]}, "invite", join_self=True, now=NOW
+            )
+            group = vote(conn, project, subject, invitation, "accept")["discussion_id"]
+            closing = discussions.propose_change(
+                conn,
+                project,
+                leader,
+                group,
+                "close",
+                kind="close",
+                expected_roster_version=roster(conn, group),
+                now=NOW,
+                ttl=20,
+            )
+            vote(conn, project, subject, closing, "refuse", choice="refuse")
+            discussions.decide(
+                conn,
+                project,
+                subject,
+                closing,
+                "withdraw",
+                decision="withdraw",
+                expected_version=1,
+                expected_decision_version=1,
+                now=NOW + 1,
+            )
+            discussions.leave_or_remove(
+                conn,
+                project,
+                leader,
+                group,
+                "remove-after-expiry",
+                target=people[subject],
+                reason="Safety incident",
+                basis="safety",
+                now=NOW + 21,
+                expected_period=period(conn, group, people[subject]),
+            )
+            detail = conn.execute(
+                """SELECT json_extract(context,'$.recorded_dissent'),
+                          json_extract(context,'$.close_round_version')
+                   FROM discussion_moderation WHERE discussion_id=?""",
+                (group,),
+            ).fetchone()
+            assert tuple(detail) == (1, None)
+            assert discussions.group_view(conn, project, leader, group)["hold"] is True

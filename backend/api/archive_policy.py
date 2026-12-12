@@ -1,0 +1,71 @@
+"""Restrict workspace modifications to the active project lifecycle."""
+
+from collections.abc import AsyncIterator
+from uuid import UUID
+
+from fastapi import Request
+
+from backend.api.auth import _cookie_name
+from backend.database.store import project_write_scope
+
+PROJECT_PREFIX = "/api/v1/projects/{project_id}"
+_AUTHORIZED_WITHDRAWALS = {
+    ("DELETE", ""),
+    ("DELETE", "/data/exports/{export_id}"),
+    ("DELETE", "/invitations/{invitation_id}"),
+    ("DELETE", "/members/{member_id}"),
+    ("POST", "/leave"),
+    ("POST", "/shared-excerpts/{excerpt_id}/revocations"),
+    ("POST", "/external-processing/project/revocation"),
+    ("POST", "/external-processing/dialogue/project/revocation"),
+    ("POST", "/discussion-disputes/{dispute_id}/actions"),
+    ("POST", "/defense/epilogue/restore"),
+}
+
+
+async def _withdrawal(request: Request, path: str) -> bool:
+    if (request.method, path) in _AUTHORIZED_WITHDRAWALS:
+        return True
+    if request.method != "POST":
+        return False
+    if path == "/governance/delegations/{delegation_id}/{action}":
+        return request.path_params.get("action") == "revoke"
+    if path not in {
+        "/memory/{memory_id}/decisions",
+        "/external-processing/consent",
+        "/external-processing/dialogue/consent",
+        "/governance/proposals",
+    }:
+        return False
+    try:
+        body = await request.json()
+    except ValueError:
+        return False
+    if not isinstance(body, dict):
+        return False
+    if path == "/memory/{memory_id}/decisions":
+        return body.get("action") in ("revoke", "exclude")
+    if path == "/governance/proposals":
+        return body.get("decision_kind") == "archive_project"
+    return body.get("allow") is False
+
+
+async def require_project_write_scope(request: Request) -> AsyncIterator[None]:
+    path = getattr(request.scope.get("route"), "path", "")
+    if (
+        request.method in {"GET", "HEAD", "OPTIONS"}
+        or not path.startswith(PROJECT_PREFIX)
+        or await _withdrawal(request, path[len(PROJECT_PREFIX) :])
+    ):
+        yield
+        return
+    try:
+        project = str(UUID(request.path_params["project_id"]))
+    except (ValueError, KeyError):
+        yield
+        return
+    scope = project_write_scope.set((project, request.cookies.get(_cookie_name(request))))
+    try:
+        yield
+    finally:
+        project_write_scope.reset(scope)

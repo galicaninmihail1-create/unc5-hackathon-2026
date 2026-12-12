@@ -8,7 +8,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.docs import get_swagger_ui_html, get_swagger_ui_oauth2_redirect_html
@@ -17,6 +17,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 from starlette.exceptions import HTTPException
 
+from backend.api.archive_policy import require_project_write_scope
 from backend.api.routes import router
 from backend.config import Settings
 from backend.database.store import Database
@@ -79,6 +80,7 @@ def create_app(
         title="hakai. — API",
         version="1.0.0",
         lifespan=lifespan,
+        dependencies=[Depends(require_project_write_scope)],
         docs_url=None,
         redoc_url=None,
     )

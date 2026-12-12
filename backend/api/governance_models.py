@@ -21,6 +21,7 @@ Kind = Literal[
     "external_dialogue_transfer",
     "submit_project",
     "finalize_project",
+    "archive_project",
     "requirements",
     "concept",
     "roles",

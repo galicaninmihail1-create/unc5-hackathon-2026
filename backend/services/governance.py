@@ -10,7 +10,7 @@ from uuid import uuid4
 from pydantic import ValidationError
 
 from backend.api.case_models import ApproveRequirements
-from backend.api.defense_models import DefenseSubmission, ProjectOutcomeWrite
+from backend.api.defense_models import DefenseSubmission, ProjectArchiveWrite, ProjectOutcomeWrite
 from backend.api.external_processing_models import ExternalProjectChoice
 from backend.api.governance_models import (
     GovernanceCalendarReplan,
@@ -46,6 +46,7 @@ PAYLOADS = {
     "external_dialogue_transfer": ExternalProjectChoice,
     "submit_project": DefenseSubmission,
     "finalize_project": ProjectOutcomeWrite,
+    "archive_project": ProjectArchiveWrite,
     "requirements": ApproveRequirements,
     "concept": ConceptDecision,
     "roles": Decision,
@@ -136,10 +137,11 @@ def _electorate(conn, project, kind, payload):
 
 
 def _decision_source(conn, project, kind, payload):
-    if kind == "finalize_project":
+    if kind in {"finalize_project", "archive_project"}:
         from backend.services import epilogue
 
-        return epilogue.current(conn, project)["basis"]
+        snapshot = epilogue.current(conn, project)
+        return [snapshot["basis"], snapshot["archive_version"]]
     if kind in {"plan", "responsibility", "replan"}:
         draft = plan_version(conn, project, state="draft")
         current = plan_version(conn, project, state="approved")
@@ -736,6 +738,12 @@ class GovernanceService:
             grant = _grant(conn, project, payload["delegation_id"])
             self._revoke(conn, project, grant, state, now)
             return grant["id"]
+        if kind == "archive_project":
+            from backend.services import epilogue
+
+            return epilogue.archive(
+                conn, project, actor, now, payload["expected_archive_version"], row["id"]
+            )
         if kind == "finalize_project":
             from backend.services import epilogue
 

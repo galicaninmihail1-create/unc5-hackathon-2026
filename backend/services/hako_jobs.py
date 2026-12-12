@@ -17,7 +17,7 @@ from backend.ai.hako_context import check_material
 from backend.ai.hako_core import prompt_versions
 from backend.ai.launch_analysis import build_launch_context
 from backend.config import Settings
-from backend.database.defense import project_completed
+from backend.database.defense import project_archived, project_completed
 from backend.database.hako import context_versions, daily_reserved_calls
 from backend.database.launch import operation_versions
 from backend.database.membership import active_role
@@ -105,7 +105,9 @@ class PreparedContext:
 
 
 def fresh(conn: Connection, job: Row, settings: Settings, *, task: dict | None = None) -> bool:
-    if job["operation"] != "conversation" and project_completed(conn, job["project_id"]):
+    if project_archived(conn, job["project_id"]) or (
+        job["operation"] != "conversation" and project_completed(conn, job["project_id"])
+    ):
         return False
     payload = json.loads(job["input"])
     if job["operation"] == "conversation":

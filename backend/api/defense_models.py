@@ -92,6 +92,8 @@ class EpilogueView(LobbyModel):
     state: Literal["working", "completed"]
     outcome_id: UUID | None
     completed_at: datetime | None
+    archived_at: datetime | None = None
+    archive_version: int = 0
     basis: str
     plan_id: UUID | None
     concept_id: UUID | None
@@ -103,3 +105,7 @@ class EpilogueView(LobbyModel):
     requirements: list[DefenseRequirement]
     results: list[DefenseResult]
     tasks: list[EpilogueTask]
+
+
+class ProjectArchiveWrite(LobbyModel):
+    expected_archive_version: Annotated[int, Field(ge=0)]

@@ -13,7 +13,12 @@ from typing import Any
 from backend.database.account_lifecycle import ACCOUNT_LIFECYCLE_SCHEMA
 from backend.database.cases import CASE_SCHEMA
 from backend.database.conversations import CHAT_SCHEMA
-from backend.database.defense import DEFENSE_SCHEMA, OUTCOME_SCHEMA
+from backend.database.defense import (
+    DEFENSE_SCHEMA,
+    OUTCOME_SCHEMA,
+    PROJECT_ARCHIVE_SCHEMA,
+    project_archived,
+)
 from backend.database.discussions import DISCUSSION_SCHEMA
 from backend.database.disputes import DISPUTE_CONTINUATION_SCHEMA, DISPUTE_SCHEMA
 from backend.database.execution import EXECUTION_SCHEMA, PROBLEM_EPISODE_SCHEMA
@@ -54,9 +59,12 @@ from backend.database.verification import VERIFICATION_SCHEMA
 from backend.services.errors import DomainError, not_found
 
 project_scope: ContextVar[tuple[str, str, str] | None] = ContextVar("project_scope", default=None)
+project_write_scope: ContextVar[tuple[str, str | None] | None] = ContextVar(
+    "project_write_scope", default=None
+)
 
 TABLES = frozenset({"projects", "tasks", "sprints", "ceremonies", "coach_replies"})
-SCHEMA_VERSION = 33
+SCHEMA_VERSION = 34
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS projects (
@@ -489,6 +497,19 @@ class Database:
             if version < 33 <= SCHEMA_VERSION:
                 for statement in SCOPED_USAGE_SCHEMA:
                     connection.execute(statement)
+            if version < 34 <= SCHEMA_VERSION:
+                for statement in PROJECT_ARCHIVE_SCHEMA:
+                    connection.execute(statement)
+                connection.execute(
+                    "ALTER TABLE discussion_ballots ADD COLUMN expressed_dissent INTEGER NOT NULL "
+                    "DEFAULT 0 CHECK(expressed_dissent IN (0,1))"
+                )
+                connection.execute(
+                    """UPDATE discussion_ballots SET expressed_dissent=1 WHERE decision='refuse'
+                       AND proposal_id IN (
+                           SELECT id FROM discussion_proposals WHERE kind='close'
+                       )"""
+                )
             if version != SCHEMA_VERSION:
                 connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
@@ -504,6 +525,15 @@ class Database:
                     raise not_found("Проект")
                 if role != expected_role:
                     raise DomainError("forbidden", "Полномочия изменились.", 403)
+            if write and (mutation := project_write_scope.get()):
+                project, token = mutation
+                if project_archived(connection, project):
+                    from backend.services.auth import user_for_session
+
+                    actor = user_for_session(connection, token)
+                    if active_role(connection, project, actor.id) is None:
+                        raise not_found("Проект")
+                    raise DomainError("project_archived", "Проект доступен только для чтения.")
             yield Repository(connection)
             if write and connection.execute("PRAGMA user_version").fetchone()[0] >= 14:
                 from backend.services.sync_publish import flush

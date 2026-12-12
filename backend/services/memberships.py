@@ -6,6 +6,7 @@ from sqlite3 import Connection, Cursor, Row
 from time import time
 from uuid import uuid4
 
+from backend.database.defense import project_archived
 from backend.database.guests import is_guest
 from backend.database.hako import stale_jobs
 from backend.database.lobby import bump_lobby
@@ -205,6 +206,8 @@ def redeem_invitation(conn: Connection, actor: str, token: str) -> dict:
     if invite is None or (invite["role"] == "mentor" and is_guest(conn, actor)):
         raise invalid
     project = invite["project_id"]
+    if project_archived(conn, project):
+        raise invalid
     existing = conn.execute(
         MEMBERS + " WHERE m.project_id = ? AND m.user_id = ?", (project, actor)
     ).fetchone()
