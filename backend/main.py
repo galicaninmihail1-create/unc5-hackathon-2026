@@ -70,6 +70,14 @@ def create_app(
                     except sqlite3.OperationalError:
                         logger.warning("Governance queue database unavailable")
 
+        async def review_once():
+            try:
+                await asyncio.to_thread(
+                    hako_proactive.scan, database, settings, now=int(planning_clock().timestamp())
+                )
+            except sqlite3.OperationalError:
+                logger.warning("Project deadline review database unavailable")
+
         async def review_project_deadlines():
             while not stop.is_set():
                 try:
@@ -77,11 +85,10 @@ def create_app(
                         stop.wait(), timeout=settings.hako_review_interval_seconds
                     )
                 except TimeoutError:
-                    try:
-                        await asyncio.to_thread(hako_proactive.scan, database, settings)
-                    except sqlite3.OperationalError:
-                        logger.warning("Project deadline review database unavailable")
+                    await review_once()
 
+        # Recover missed deadlines before the first snapshot is available to clients.
+        await review_once()
         async with asyncio.TaskGroup() as tasks:
             tasks.create_task(finalize_governance())
             tasks.create_task(review_project_deadlines())

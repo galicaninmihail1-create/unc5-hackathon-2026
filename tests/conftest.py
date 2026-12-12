@@ -62,6 +62,14 @@ def drop_problem_merges(conn):
 
 
 def drop_group_dialogue(conn):
+    for table in (
+        "support_actions",
+        "work_support",
+        "addressed_access",
+        "route_revisions",
+        "work_review_schedule",
+    ):
+        conn.execute(f"DROP TABLE IF EXISTS {table}")
     conn.execute("DROP TABLE IF EXISTS discussion_answer_jobs")
     for table in ("discussion_messages", "discussion_proposals"):
         if any(row[1] == "is_hako" for row in conn.execute(f"PRAGMA table_info({table})")):

@@ -133,6 +133,29 @@ def accept_responsibility(
     )
 
 
+@router.post(
+    "/proposals/{proposal_id}/decline-responsibility", response_model=GovernanceProposalView
+)
+def decline_responsibility(
+    project_id: UUID,
+    proposal_id: UUID,
+    body: GovernanceVersionWrite,
+    key: Key,
+    user: CurrentUser,
+    token: CookieToken,
+    service: Governance,
+):
+    return service.act(
+        str(project_id),
+        user.id,
+        token,
+        key,
+        str(proposal_id),
+        body.expected_version,
+        "decline_responsibility",
+    )
+
+
 @router.get("/delegations", response_model=list[GovernanceDelegationView])
 def delegations(
     project_id: UUID,

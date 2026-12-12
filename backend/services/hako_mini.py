@@ -13,6 +13,14 @@ from backend.services.errors import DomainError, not_found
 
 SCENARIOS = {
     "task_follow_up": "Что сейчас мешает продвижению по этой задаче?",
+    "diagnostic_retry": (
+        "Несколько проверок не дали решения. Что уже удалось исключить? "
+        "Сопоставьте ожидаемый результат и фактическое наблюдение или попросите помощи."
+    ),
+    "work_blocker": (
+        "По задаче зафиксировано препятствие. Что уже проверено и какой шаг ещё доступен? "
+        "Можно запросить помощь, отложить вопрос или отказаться."
+    ),
     "critical_blocker": (
         "В критической задаче зарегистрировано препятствие. Укажите последнее "
         "воспроизводимое наблюдение и нужную помощь."
@@ -57,6 +65,14 @@ def _has_current_source(conn: Connection, scope: conversations.ChatAccess, quest
         return False
     if "source_blocker_id" in question.keys() and question["source_blocker_id"]:
         if project_completed(conn, question["project_id"]):
+            return False
+        if (
+            conn.execute("PRAGMA user_version").fetchone()[0] >= 37
+            and conn.execute(
+                "SELECT 1 FROM work_support WHERE question_id=? AND closed_at IS NOT NULL",
+                (question["question_id"],),
+            ).fetchone()
+        ):
             return False
         return _active_blocker(
             conn,
@@ -153,7 +169,7 @@ def open_for_task(
         raise DomainError("version_conflict", "Контекст задачи изменился.")
     member = str(scope.member.membership_id)
     if blocker_id and (
-        scenario != "critical_blocker"
+        scenario not in {"critical_blocker", "work_blocker", "diagnostic_retry"}
         or task_version is None
         or not _active_blocker(conn, project, str(task_id), member, blocker_id)
     ):
@@ -304,6 +320,14 @@ def act(
         )
         _notify(conn, scope, now)
     conn.execute("INSERT INTO chat_mini_actions VALUES (?,?,?)", (question_id, key, digest))
+    if (
+        action != "read"
+        and "source_blocker_id" in question.keys()
+        and question["source_blocker_id"]
+    ):
+        from backend.services import work_support
+
+        work_support.refresh(conn, project, int(now.timestamp()))
     return get(conn, project, actor, question_id)
 
 

@@ -531,6 +531,13 @@ class PlanningService:
         if task["version"] != payload["expected_version"]:
             raise DomainError("version_conflict", "Обновите версию задачи.")
         status = task["execution"]["work_status"]
+        if (
+            target == task["reviewer_membership_id"]
+            or target in task["additional_assignee_membership_ids"]
+        ):
+            raise DomainError(
+                "invalid_assignee", "Сохраните независимость и уникальность назначения."
+            )
         if status not in {"todo", "in_progress", "deferred"}:
             raise DomainError("invalid_transition", "Назначение для текущего статуса недоступно.")
         row = conn.execute(
@@ -575,7 +582,9 @@ class PlanningService:
 
         calendar_fields = ("planned_start", "planned_end", "deadline", "work_intervals")
         patch = {key: payload[key] for key in calendar_fields}
-        plan = approved["data"]
+        from backend.services import replanning
+
+        _, _, _, plan, _ = replanning._live(conn, project)
         live = {
             item["local_id"]: item
             for item in _working_tasks(conn, project)
@@ -671,6 +680,14 @@ class PlanningService:
                 _review_tasks(conn, project, approved, current) if approved else ([], None)
             )
             validation = visible["validation"] if visible else None
+            if approved and current and not needs_review:
+                from backend.services import replanning
+
+                if replanning.latest(conn, project)[0]:
+                    _, _, _, live, _ = replanning._live(conn, project)
+                    validation = _validate(
+                        conn, project, current, PlanContent.model_validate(live), None
+                    )
             return {
                 "ready_for_planning": current is not None,
                 "passport_id": current["passport_id"] if current else None,
@@ -1199,7 +1216,21 @@ class PlanningService:
                 previous_status=task["status"],
                 new_status=effective_status(record["status"], blockers),
             )
-            if (
+            if conn.execute("PRAGMA user_version").fetchone()[0] >= 37 and kind in {
+                "blocker_added",
+                "blocker_recurred",
+                "blocker_reopened",
+                "blocker_resolved",
+            }:
+                from backend.services import work_support
+
+                work_support.refresh(
+                    conn,
+                    project,
+                    int(datetime.fromisoformat(at).timestamp()),
+                    circumstances={links[0]["id"]: getattr(command, "circumstance", None)},
+                )
+            elif (
                 kind in {"blocker_added", "blocker_recurred", "blocker_reopened"}
                 and task["priority"] == "critical"
                 and conn.execute("PRAGMA user_version").fetchone()[0] >= 25

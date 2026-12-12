@@ -42,15 +42,23 @@ def _server_proposal(conn: Connection, proposal: Row) -> bool:
 
 
 def _problem_recipients(conn: Connection, project: str, issue: str) -> set[str]:
+    additional = ""
+    if conn.execute("PRAGMA user_version").fetchone()[0] >= 37:
+        additional = """ OR json_extract(t.data,'$.priority')='high'
+            OR json_extract(t.data,'$.integration')=1 OR EXISTS (
+                SELECT 1 FROM work_support s
+                WHERE s.blocker_id=b.id AND s.closed_at IS NULL AND s.circumstance<>'blocker'
+            )"""
     return {
         row[0]
         for row in conn.execute(
-            """WITH blocker AS (
+            f"""WITH blocker AS (
                    SELECT b.task_id,b.related_task_id,b.plan_id FROM task_blockers b
                    JOIN tasks t ON t.id=b.task_id
                    JOIN plan_versions p ON p.id=b.plan_id
                    WHERE b.project_id=? AND b.id=? AND b.resolved_at IS NULL
-                     AND p.state='approved' AND json_extract(t.data,'$.priority')='critical'
+                     AND p.state='approved'
+                     AND (json_extract(t.data,'$.priority')='critical' {additional})
                      AND json_extract(t.data,'$.status') IN ('todo','in_progress')
                ), affected AS (
                    SELECT task_id FROM blocker UNION SELECT related_task_id FROM blocker
@@ -75,6 +83,11 @@ def _problem_recipients(conn: Connection, project: str, issue: str) -> set[str]:
 
 def propose_critical_blocker(conn: Connection, project: str, actor: str, issue: str, now: int):
     if not _server_proposals_installed(conn):
+        return
+    if conn.execute(
+        "SELECT 1 FROM discussion_proposals WHERE project_id=? AND issue_id=? AND is_hako=1",
+        (project, issue),
+    ).fetchone():
         return
     targets = _problem_recipients(conn, project, issue)
     member, _, _ = _actor(conn, project, actor)

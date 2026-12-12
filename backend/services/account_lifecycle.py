@@ -116,6 +116,16 @@ def _clear_private(conn: Connection, project: str, member: str, at: int) -> None
     conn.execute("DELETE FROM work_focus WHERE membership_id=?", (member,))
     conn.execute("DELETE FROM notifications WHERE project_id=? AND membership_id=?", params)
     conn.execute("DELETE FROM notification_sources WHERE membership_id=?", (member,))
+    if conn.execute("PRAGMA user_version").fetchone()[0] >= 37:
+        conn.execute("DELETE FROM support_actions WHERE project_id=? AND member_id=?", params)
+        conn.execute("DELETE FROM work_support WHERE project_id=? AND member_id=?", params)
+        conn.execute(
+            """UPDATE work_support SET contact=NULL,contact_state='stale',advice=NULL,
+                     version=version+1 WHERE project_id=?
+                     AND json_extract(contact,'$[0]')=?""",
+            params,
+        )
+        conn.execute("DELETE FROM addressed_access WHERE project_id=? AND member_id=?", params)
     conn.execute("DELETE FROM hako_tool_profiles WHERE member_id=?", (member,))
     conn.execute("DELETE FROM hako_diagnostic_attempts WHERE project_id=? AND member_id=?", params)
     conn.execute("DELETE FROM personal_data_exports WHERE project_id=? AND member_id=?", params)

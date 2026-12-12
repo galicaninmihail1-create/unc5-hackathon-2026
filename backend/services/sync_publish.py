@@ -57,13 +57,25 @@ PROJECT_ALERTS = {
     "hako_proposal_ready": ("hako_proposal_ready", "info"),
     "hako_failed": ("hako_failed", "warning"),
 }
-SCHEDULED_ALERTS = frozenset(
+SCOPED_ALERTS = frozenset(
+    {
+        "work_help_request",
+        "work_help_changed",
+        "work_escalation",
+        "work_critical",
+        "work_deadline",
+        "work_replan",
+        "work_dependency",
+        "work_review",
+    }
+)
+SCHEDULED_ALERTS = SCOPED_ALERTS | frozenset(
     {"defense_review_due", "defense_critical_risk", "critical_blocker_reminder"}
 )
 
 NOTIFICATION_KINDS = frozenset(
     kind for kind, _ in (*TASK_ALERTS.values(), *PROJECT_ALERTS.values())
-) | (SCHEDULED_ALERTS - {"defense_critical_risk"})
+) | (SCHEDULED_ALERTS - {"defense_critical_risk", "work_critical"})
 GROUPABLE = {"task_completed", "task_started", "milestone_confirmed", "blocker_resolved"}
 REVIEW_EVENTS = {
     "assignment_changed",
@@ -640,3 +652,20 @@ def flush(conn: Connection) -> None:
             changes.extend(_transitions(conn, project))
         for change in changes:
             _emit(conn, project, change, people, links, dependents)
+        if any(
+            kind.startswith(
+                (
+                    "membership_",
+                    "technical_",
+                    "governance_",
+                    "plan_task_",
+                    "assignment_",
+                    "ownership_",
+                    "project_",
+                )
+            )
+            for kind, *_ in changes
+        ):
+            from backend.services import work_support
+
+            work_support.refresh(conn, project)

@@ -62,6 +62,7 @@ from backend.api.technical import router as technical_router
 from backend.api.verification import milestones as milestone_router
 from backend.api.verification import router as verification_router
 from backend.api.work import router as work_router
+from backend.api.work_support import router as work_support_router
 from backend.services.coach import CoachService
 from backend.services.errors import DomainError
 from backend.services.projects import ProjectService
@@ -359,5 +360,6 @@ router.include_router(memory_router)
 router.include_router(packages_router)
 router.include_router(skills_router)
 router.include_router(mentor_questions_router)
+router.include_router(work_support_router)
 router.include_router(defense_router)
 router.include_router(personal_data_router)

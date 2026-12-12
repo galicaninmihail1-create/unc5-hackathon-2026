@@ -123,6 +123,14 @@ def project_execution(
 
     revisions = latest_revisions(conn, project)
     technical_contracts, bindings = task_technical_basis(conn, project)
+    live_contracts = {
+        row[0]
+        for row in conn.execute(
+            "SELECT id FROM technical_revisions WHERE project_id=? "
+            "AND kind='contract' AND state='approved'",
+            (project,),
+        )
+    }
     people = conn.execute(
         """SELECT count(*) FROM project_memberships
            WHERE project_id=? AND state='active' AND role IN ('teamlead','member')""",
@@ -167,7 +175,15 @@ def project_execution(
             )
             for parent in sorted(unmet)
         ]
-        if (result := revisions.get(id_)) and not result["closed_at"]:
+        if not technical_contracts.get(id_, set()) <= live_contracts:
+            blockers.append(
+                _server_blocker(
+                    id_,
+                    "technical_context",
+                    "Пересмотрите редакцию технической зависимости рабочего плана.",
+                )
+            )
+        elif (result := revisions.get(id_)) and not result["closed_at"]:
             bound, current = bindings.get(result["id"], ({}, True))
             required = technical_contracts.get(id_, set())
             if not current or not required <= set(bound.get("contract_revisions", [])):

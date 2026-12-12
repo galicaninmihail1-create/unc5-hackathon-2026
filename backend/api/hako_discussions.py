@@ -147,7 +147,13 @@ class MiniView(LobbyModel):
     question_id: UUID
     thread_id: UUID
     task_id: UUID
-    scenario: Literal["task_follow_up", "optional_practice", "critical_blocker"]
+    scenario: Literal[
+        "task_follow_up",
+        "optional_practice",
+        "critical_blocker",
+        "work_blocker",
+        "diagnostic_retry",
+    ]
     state: Literal["pending", "snoozed", "answered", "refused", "canceled", "stale"]
     version: int
     read_at: datetime | None

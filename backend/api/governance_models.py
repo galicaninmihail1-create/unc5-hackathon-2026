@@ -7,7 +7,7 @@ from uuid import UUID
 from pydantic import Field, JsonValue
 
 from backend.api.lobby_models import Instant, LobbyModel, Version
-from backend.api.plan_models import Intervals
+from backend.api.plan_models import Intervals, Reservation
 
 Mode = Literal["solo", "teamlead", "collective", "delegated"]
 Vote = Literal["yes", "no", "abstain"]
@@ -162,3 +162,30 @@ class GovernanceDelegationView(LobbyModel):
     expires_at: datetime
     version: int
     allowed_actions: list[str]
+
+
+class RouteCalendar(LobbyModel):
+    planned_start: Instant | None
+    planned_end: Instant | None
+    deadline: Instant | None
+    work_intervals: Intervals
+
+
+class RouteChange(LobbyModel):
+    task_id: UUID
+    expected_version: Version
+    assignee_membership_id: UUID | None = None
+    additional_assignee_membership_ids: Annotated[list[UUID], Field(max_length=49)] | None = None
+    depends_on: Annotated[list[UUID], Field(max_length=99)] | None = None
+    contract_revision_ids: Annotated[list[UUID], Field(max_length=100)] | None = None
+    calendar: RouteCalendar | None = None
+
+
+class GovernanceRouteReplan(LobbyModel):
+    field: Literal["route"]
+    expected_revision: Version
+    expected_basis: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+    source_blocker_id: UUID | None = None
+    changes: Annotated[list[RouteChange], Field(max_length=100)]
+    reservations: Annotated[list[Reservation], Field(max_length=60)] | None = None
+    reason: Reason

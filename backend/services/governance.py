@@ -22,6 +22,7 @@ from backend.api.governance_models import (
     GovernanceResponsibility,
     GovernanceReviewer,
     GovernanceRevoke,
+    GovernanceRouteReplan,
 )
 from backend.api.launch_models import ConceptDecision, Decision
 from backend.api.plan_models import ApprovePlan
@@ -90,12 +91,14 @@ def _normalized(kind, payload):
         model_type = PAYLOADS[kind]
         if kind == "replan" and parameters.get("field") == "calendar":
             model_type = GovernanceCalendarReplan
+        if kind == "replan" and parameters.get("field") == "route":
+            model_type = GovernanceRouteReplan
         model = model_type.model_validate(parameters)
     except (ValidationError, ValueError, KeyError):
         raise DomainError(
             "invalid_governance_payload", "Проверьте параметры решения.", 422
         ) from None
-    if kind == "merge_problem":
+    if kind == "merge_problem" or (kind == "replan" and model.field == "route"):
         from backend.ai.hako_context import check_material
 
         check_material(model.reason)
@@ -143,6 +146,10 @@ def _electorate(conn, project, kind, payload):
 
 
 def _decision_source(conn, project, kind, payload):
+    if kind == "replan" and payload.get("field") == "route":
+        from backend.services import replanning
+
+        return replanning.fingerprint(conn, project)
     if kind == "merge_problem":
         from backend.services import problem_merges
 
@@ -236,6 +243,10 @@ def _still_current(conn, row, now):
 
 
 def _consent_targets(conn, project, kind, payload):
+    if kind == "replan" and payload.get("field") == "route":
+        from backend.services import replanning
+
+        return replanning.required_acceptance(conn, project, payload)
     if kind == "replan" and payload.get("field") == "calendar":
         row = conn.execute(
             "SELECT membership_id FROM task_assignments "
@@ -252,7 +263,14 @@ def _consent_targets(conn, project, kind, payload):
     if kind == "plan":
         draft = plan_version(conn, project, state="draft")
         if draft and draft["version"] == payload["expected_version"]:
-            return {task["assignee_membership_id"] for task in draft["data"]["tasks"]}
+            return {
+                member
+                for task in draft["data"]["tasks"]
+                for member in [
+                    task["assignee_membership_id"],
+                    *task["additional_assignee_membership_ids"],
+                ]
+            }
     if kind in {"roles", "roles_reconfirm"}:
         head = latest(conn, project, "roles")
         if head and head["version"] == payload["expected_version"]:
@@ -305,7 +323,7 @@ def _view(conn, row, member, actor, now):
             if ballot is not None and row["collective"] and now < row["deadline"]:
                 actions.append("vote")
             if consent is not None and consent[0] is None:
-                actions.append("accept_responsibility")
+                actions.extend(["accept_responsibility", "decline_responsibility"])
             if (ballot is not None or actor == row["author_id"]) and (
                 voted == total or now >= row["deadline"] or not row["collective"]
             ):
@@ -462,23 +480,43 @@ class GovernanceService:
         with self.database.transaction() as repo:
             conn = repo.connection
             member, role, _ = self._session(conn, project, actor, token)
+            now = int(self.clock())
+            state = policy.read(conn, project, now)
+            if role == "mentor" and state.coordinator != member:
+                return []
             rows = conn.execute(
-                """SELECT id FROM governance_proposals p WHERE p.project_id=? AND (
+                """SELECT id FROM governance_proposals p WHERE p.project_id=?
+                   AND (? OR json_extract(p.basis,'$.version')=?) AND (
                     p.author_id=? OR EXISTS (SELECT 1 FROM governance_ballots b
                                              WHERE b.proposal_id=p.id AND b.member_id=?)
                     OR EXISTS (SELECT 1 FROM governance_consents c
                                WHERE c.proposal_id=p.id AND c.member_id=?)
                     OR (? AND p.kind<>'appoint_reviewer'))
                    ORDER BY p.rowid DESC LIMIT ? OFFSET ?""",
-                (project, actor, member, member, role in {"member", "teamlead"}, limit, offset),
+                (
+                    project,
+                    role != "mentor",
+                    state.version,
+                    actor,
+                    member,
+                    member,
+                    role in {"member", "teamlead"},
+                    limit,
+                    offset,
+                ),
             ).fetchall()
-            now = int(self.clock())
             return [
                 _view(conn, _proposal(conn, project, row[0]), member, actor, now) for row in rows
             ]
 
     def _visible_proposal(self, conn, row, member, role, actor):
-        if role in {"member", "teamlead"} or row["author_id"] == actor:
+        if role in {"member", "teamlead"}:
+            return
+        if role == "mentor":
+            state = policy.read(conn, row["project_id"], int(self.clock()))
+            if state.coordinator != member or json.loads(row["basis"])["version"] != state.version:
+                raise not_found("Предложение проекта")
+        if row["author_id"] == actor:
             return
         if (
             conn.execute(
@@ -619,6 +657,15 @@ class GovernanceService:
                     "UPDATE governance_ballots SET vote=? WHERE proposal_id=? AND member_id=?",
                     (vote, proposal, member),
                 )
+            elif action == "decline_responsibility":
+                conn.execute(
+                    """UPDATE governance_proposals SET status='rejected',version=version+1,
+                       error_code='responsibility_declined' WHERE id=? AND status='pending'""",
+                    (proposal,),
+                )
+                _remember(conn, project, actor, key, digest, proposal)
+                record_event(conn, project, actor, "governance_decision_changed", status="rejected")
+                return _view(conn, _proposal(conn, project, proposal), member, actor, now)
             elif action == "accept_responsibility":
                 conn.execute(
                     "UPDATE governance_consents SET accepted_at=? "
@@ -698,6 +745,17 @@ class GovernanceService:
                WHERE id=? AND status='pending'""",
             (status, result, error, row["id"]),
         )
+        if row["kind"] in {
+            "replan",
+            "responsibility",
+            "mode",
+            "revoke_delegation",
+            "finalize_project",
+            "archive_project",
+        }:
+            from backend.services import work_support
+
+            work_support.refresh(conn, row["project_id"], now)
         if row["kind"] != "appoint_reviewer":
             record_event(
                 conn,
@@ -823,10 +881,24 @@ class GovernanceService:
                 resource,
                 governance_repo=repo,
             )["id"]
+        if kind == "replan" and payload.get("field") == "route":
+            from backend.services import replanning
+
+            return replanning.apply(
+                repo, project, actor, payload, row["id"], self.planning.clock(), now
+            )
         if kind == "replan" and payload.get("field") == "calendar":
-            return self.planning.reschedule(repo, project, actor, payload)
+            result = self.planning.reschedule(repo, project, actor, payload)
+            from backend.services import replanning
+
+            replanning.record_existing(conn, project, row["id"], now)
+            return result
         if kind in {"responsibility", "replan"}:
-            return self.planning.reassign(repo, project, actor, payload, row["id"])
+            result = self.planning.reassign(repo, project, actor, payload, row["id"])
+            from backend.services import replanning
+
+            replanning.record_existing(conn, project, row["id"], now)
+            return result
         if kind == "appoint_reviewer":
             from backend.services.discussion_disputes import appoint_collectively
 
@@ -927,4 +999,7 @@ class GovernanceService:
             else:
                 self._revoke(conn, project, row, state, now)
             _remember(conn, project, actor, key, digest, identifier)
+            from backend.services import work_support
+
+            work_support.refresh(conn, project, now)
             return _grant_view(conn, _grant(conn, project, identifier), member, actor, now)

@@ -8,7 +8,7 @@ from backend.config import Settings
 from backend.database.defense import project_completed
 from backend.database.governance import own_project
 from backend.database.store import Database, encode
-from backend.services import defense, sync_publish
+from backend.services import defense, sync_publish, work_review, work_support
 from backend.services.launch import event_data
 
 CRITICAL_WINDOW_SECONDS = 15 * 60
@@ -19,6 +19,8 @@ def scan(database: Database, settings: Settings, *, now: int | None = None) -> N
     tick = int(time()) if now is None else now
     lead = settings.hako_defense_audit_lead_seconds
     with database.transaction() as repo:
+        if repo.connection.execute("PRAGMA user_version").fetchone()[0] < 29:
+            return
         projects = repo.connection.execute(
             """SELECT id FROM projects
                WHERE coalesce(json_extract(data,'$.project_kind'),'hackathon')<>'own'
@@ -26,9 +28,11 @@ def scan(database: Database, settings: Settings, *, now: int | None = None) -> N
                     unixepoch(json_extract(data,'$.event.submission_deadline')) BETWEEN ? AND ?
                     OR unixepoch(json_extract(data,'$.event.defense_at')) BETWEEN ? AND ?
                  )
+               UNION SELECT project_id FROM plan_versions WHERE state='approved'
                UNION SELECT q.project_id FROM chat_mini_questions q
                    JOIN chat_messages m ON m.id=q.question_id
-                   WHERE q.scenario='critical_blocker' AND q.state IN ('pending','snoozed')
+                   WHERE q.scenario IN ('critical_blocker','work_blocker')
+                     AND q.state IN ('pending','snoozed')
                      AND unixepoch(m.created_at)<=?
                UNION SELECT project_id FROM notifications WHERE kind IN
                    ('defense_review_due','defense_critical_risk','critical_blocker_reminder')
@@ -42,6 +46,8 @@ def scan(database: Database, settings: Settings, *, now: int | None = None) -> N
             completed = project_completed(conn, project)
             _refresh_defense_notice(conn, project, tick, lead, people, completed)
             _refresh_blocker_notices(conn, project, tick, people, completed)
+            work_support.refresh(conn, project, tick)
+            work_review.scan(conn, project, tick, settings)
 
 
 def review_critical_change(conn, project, now, lead):
@@ -120,9 +126,11 @@ def _refresh_blocker_notices(conn, project, now, people, completed):
         ()
         if completed
         else conn.execute(
-            """SELECT q.member_id,q.membership_epoch,q.task_id,q.source_blocker_id
+            """SELECT q.member_id,q.membership_epoch,q.task_id,q.source_blocker_id,
+                  q.question_id,q.version
            FROM chat_mini_questions q JOIN chat_messages m ON m.id=q.question_id
-           WHERE q.project_id=? AND q.scenario='critical_blocker'
+           WHERE q.project_id=?
+             AND q.scenario IN ('critical_blocker','work_blocker','diagnostic_retry')
              AND q.source_blocker_id IS NOT NULL
              AND (q.state='pending' OR q.state='snoozed' AND unixepoch(q.snooze_until)<=?)
              AND unixepoch(m.created_at)<=?""",
@@ -130,15 +138,24 @@ def _refresh_blocker_notices(conn, project, now, people, completed):
         ).fetchall()
     )
     active = set()
-    for member, epoch, task, blocker in rows:
+    for member, epoch, task, blocker, question, version in rows:
         recipient = people.get(member)
         if (
             not recipient
             or recipient[2] != epoch
             or not _active_blocker(conn, project, task, member, blocker)
+            or (
+                conn.execute("PRAGMA user_version").fetchone()[0] >= 37
+                and conn.execute(
+                    "SELECT 1 FROM work_support WHERE question_id=? AND closed_at IS NOT NULL",
+                    (question,),
+                ).fetchone()
+            )
         ):
             continue
-        event = str(uuid5(NAMESPACE_URL, encode([project, member, epoch, blocker])))
+        event = str(
+            uuid5(NAMESPACE_URL, encode([project, member, epoch, blocker, question, version]))
+        )
         active.add(event)
         sync_publish.addressed_notice(
             conn,

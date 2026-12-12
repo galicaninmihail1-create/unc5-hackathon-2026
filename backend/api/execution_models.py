@@ -39,6 +39,23 @@ class BlockerWrite(LobbyModel):
     expected_version: Version
     kind: ManualBlockerKind
     description: Reason
+    circumstance: (
+        Literal[
+            "contradiction",
+            "repeated_failure",
+            "missing_information",
+            "specialist_needed",
+            "dependency_change",
+            "requirement_risk",
+            "deadline_risk",
+            "integration_risk",
+            "tool_exhausted",
+            "service_unavailable",
+            "person_unavailable",
+            "security_risk",
+        ]
+        | None
+    ) = None
     related_task_id: UUID | None = None
 
 

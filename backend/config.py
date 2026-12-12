@@ -61,6 +61,7 @@ class Settings:
     hako_max_attempts: int = 3
     hako_review_interval_seconds: int = 300
     hako_defense_audit_lead_seconds: int = 3600
+    hako_risk_review_minutes: tuple[int, ...] = (60, 180, 360, 1440, 30)
 
     def case_ai_available(self) -> bool:
         return self.hako_enabled and not self.ai_disabled and self.gigachat_free_quota_confirmed
@@ -101,6 +102,14 @@ class Settings:
             hako_review_interval_seconds=_integer("HAKO_REVIEW_INTERVAL_SECONDS", 300, 30, 3600),
             hako_defense_audit_lead_seconds=_integer(
                 "HAKO_DEFENSE_AUDIT_LEAD_SECONDS", 3600, 60, 86400
+            ),
+            hako_risk_review_minutes=tuple(
+                _integer(f"HAKO_REVIEW_{key}_MINUTES", value, 1, 10080)
+                for key, value in zip(
+                    ("SHORT", "MEDIUM", "WEEK", "LONG", "FINAL"),
+                    cls.hako_risk_review_minutes,
+                    strict=True,
+                )
             ),
             gigachat_free_quota_confirmed=(
                 os.getenv("GIGACHAT_FREE_QUOTA_CONFIRMED", "false").strip().lower() == "true"
