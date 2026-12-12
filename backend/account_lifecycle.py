@@ -59,11 +59,12 @@ def cleanup_transient_data(db: Database, now: int) -> dict[str, int]:
         ).rowcount
         context = conn.execute(
             """UPDATE ai_jobs
-               SET input=json_remove(input,'$.help_request','$.projection_digest')
+               SET input=json_remove(input,'$.help_request','$.projection_digest','$.source_time')
                WHERE operation='conversation' AND state NOT IN ('queued','running')
                  AND finished_at<=? AND
                  (json_type(input,'$.help_request') IS NOT NULL
-                  OR json_type(input,'$.projection_digest') IS NOT NULL)""",
+                  OR json_type(input,'$.projection_digest') IS NOT NULL
+                  OR json_type(input,'$.source_time') IS NOT NULL)""",
             (now - day,),
         ).rowcount
         usage = conn.execute(

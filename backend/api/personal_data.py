@@ -28,13 +28,15 @@ ProfileField = Literal[
     "preferred_directions",
     "learning_goals",
     "technical_level",
+    "ai_experience",
+    "hackathon_experience",
     "analytical_skills",
     "research_skills",
     "presentation_skills",
     "organizational_skills",
 ]
 
-ExportSection = Literal["profile", "personal_history", "personal_memory"]
+ExportSection = Literal["profile", "personal_history", "personal_memory", "work_context"]
 ToolVersions = Annotated[dict[str, Version], Field(max_length=30)]
 
 

@@ -302,3 +302,95 @@ def test_marked_sensitive_or_payment_content_cannot_receive_message_consent(sett
                 allow=True,
             )
             assert require(response, 422)["error"]["code"] == "ai_context_restricted"
+
+
+@pytest.mark.parametrize("revoke_first", [False, True])
+def test_two_local_admissions_and_revocation_serialize_single_reservation(settings, revoke_first):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier, Event
+
+    from test_conversations import messages, send, spaces
+    from test_hako_dialogue import request, setup_dialogue, state_url
+
+    app, jobs, fake, _ = setup_dialogue(settings)
+    with browser(app) as lead:
+        register(lead, "lead")
+        path = create(lead)
+        endpoint = path + "/external-processing/dialogue/consent"
+        assert (
+            offer(
+                lead,
+                path + "/governance",
+                "dialogue-consent",
+                "external_dialogue_transfer",
+                {
+                    "expected_version": 0,
+                    "policy_version": 1,
+                    "allow": True,
+                    "reason": "Authorize minimal synthetic source",
+                },
+            )["status"]
+            == "accepted"
+        )
+        url = messages(path, spaces(lead, path)["private"])
+        source = require(send(lead, url, "race", "Can you explain this work step?"), 201)
+        source_endpoint = endpoint + "?message_id=" + source["id"]
+        set_choice(lead, endpoint, "personal")
+        set_choice(lead, source_endpoint, "source")
+        requested = require(request(lead, url, source, "answer"), 202)
+        job, token = jobs.claim(dialogue=True)
+        prepared = jobs.context(job, token)
+        with jobs.database.transaction() as repo:
+            original = processing.evidence(repo.connection, prepared)
+        assert original is not None
+        call = jobs.reserve(job, token, False, prepared=prepared)
+        assert call and jobs.reserve(job, token, False, prepared=prepared) is None
+
+        start = Barrier(3)
+        ordered = Event()
+
+        def dispatch():
+            start.wait(timeout=5)
+            if revoke_first:
+                assert ordered.wait(5)
+            ok = jobs.authorize_dispatch(
+                job,
+                token,
+                call,
+                prepared,
+                repair=False,
+                external_admission=lambda conn, data: processing.evidence(conn, data) == original,
+            )
+            if ok:
+                ordered.set()
+            return ok
+
+        def revoke():
+            start.wait(timeout=5)
+            if not revoke_first:
+                assert ordered.wait(5)
+            verdict = set_choice(lead, source_endpoint, "withdraw", version=1, allow=False)
+            ordered.set()
+            return verdict["status"]
+
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            authorizers = [pool.submit(dispatch) for _ in range(2)]
+            withdrawal = pool.submit(revoke)
+            assert withdrawal.result(timeout=10) == "refused"
+            assert sum(response.result(timeout=10) for response in authorizers) == (
+                0 if revoke_first else 1
+            )
+        if revoke_first:
+            assert usage_rows(jobs)[-1][:2] == ("generate", "not_sent")
+        else:
+            assert usage_rows(jobs)[-1][:2] == ("generate", "dispatch_authorized")
+            jobs.usage(call, None, "received")
+            assert not jobs.complete(
+                job,
+                token,
+                result={"body": "Discarded synthetic reply"},
+                prepared=prepared,
+                external_admission=lambda conn, data: processing.evidence(conn, data) == original,
+            )
+        assert require(lead.get(state_url(url, requested)), 200)["response_id"] is None
+        assert fake.await_count == 0

@@ -5,6 +5,7 @@ import json
 from time import time
 from uuid import uuid4
 
+from backend.ai.hako_context import check_material, select_fields
 from backend.api.lobby_models import SkillProfile, SkillWrite
 from backend.database.store import encode
 from backend.services import conversations, governance_policy, hako_memory, hako_tool_profile
@@ -41,6 +42,109 @@ def _receipt(row, now):
     }
 
 
+def _work_context(conn, project, actor):
+    from backend.services import defense
+    from backend.services.launch import event_data
+    from backend.services.technical_state import current_resources, version_links_current
+    from backend.services.verification import verification_context
+
+    _, role, _ = governance_policy.identity(conn, project, actor)
+    if role not in {"member", "teamlead"}:
+        raise not_found("Рабочий контекст")
+    work = verification_context(conn, project)
+    readiness = defense._projection(conn, project, work)
+    resources = {row["id"]: row for row in current_resources(conn, project)}
+    exposed_fields = {
+        "workspace": (
+            "name",
+            "stack",
+            "product_structure",
+            "setup",
+            "build",
+            "migrations",
+            "dependencies",
+            "resources",
+            "limitations",
+            "decisions",
+            "demonstration",
+        ),
+        "component": ("name", "technologies", "responsibilities", "dependencies", "task_ids"),
+        "contract": (
+            "name",
+            "interface_type",
+            "providers",
+            "consumers",
+            "http",
+            "inline_spec",
+            "reference",
+            "inputs",
+            "outputs",
+            "validation_rules",
+            "error_handling",
+            "dependency_revisions",
+        ),
+        "artifact": (
+            "name",
+            "resource_type",
+            "component_id",
+            "version_label",
+            "reference",
+            "commit_hash",
+            "setup",
+            "migrations",
+            "limitations",
+            "demonstration",
+            "fallback_demo",
+        ),
+    }
+    projected = {
+        "plan_id": readiness["plan_id"],
+        "requirements_revision_id": readiness["requirements_revision_id"],
+        "schedule": select_fields(event_data(conn, project), ("submission_deadline", "defense_at")),
+        "requirements": readiness["requirements"],
+        "results": readiness["results"],
+        "tasks": [
+            select_fields(
+                item,
+                (
+                    "id",
+                    "version",
+                    "title",
+                    "goal",
+                    "status",
+                    "deadline",
+                    "planned_start",
+                    "planned_end",
+                    "depends_on",
+                    "criteria",
+                    "verification_method",
+                ),
+            )
+            for item in work[2].values()
+        ],
+        "technical": [
+            select_fields(item, ("id", "kind", "version"))
+            | {"material": select_fields(item["data"], exposed_fields[item["kind"]])}
+            for item in resources.values()
+            if item["kind"] in exposed_fields and version_links_current(item["data"], resources)
+        ],
+        "decisions": [
+            dict(zip(("id", "kind", "version", "result_ref"), row, strict=True))
+            for row in conn.execute(
+                """SELECT id,kind,version,result_ref FROM governance_proposals
+                   WHERE project_id=? AND status='accepted' AND kind IN
+                     ('requirements','concept','roles','roles_reconfirm','passport',
+                      'architecture','plan','replan','responsibility','submit_project',
+                      'finalize_project')
+                   ORDER BY rowid""",
+                (project,),
+            )
+        ],
+    }
+    check_material(projected)
+    return projected
+
+
 def _projection(conn, project, actor, sections):
     if sections == ["profile"]:
         return _data(conn, project, actor)[2]
@@ -48,6 +152,8 @@ def _projection(conn, project, actor, sections):
     if "profile" in sections:
         result.update(_data(conn, project, actor)[2])
         result["scope"] = "personal_project_data"
+    if "work_context" in sections:
+        result["work_context"] = _work_context(conn, project, actor)
     if "personal_history" in sections or "personal_memory" in sections:
         _, private = conversations._spaces(conn, project, actor)
         if "personal_history" in sections:

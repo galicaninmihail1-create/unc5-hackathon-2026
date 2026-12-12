@@ -143,3 +143,39 @@ def test_selective_tool_transfer_requires_both_versions_and_a_local_declaration(
             if row["id"] == "cursor"
         )
         assert (item["availability"], item["access"], item["version"]) == ("unknown", "unknown", 1)
+
+
+def test_work_export_rechecks_authorization_and_excludes_all_chat(settings):
+    from test_conversations import messages, send, spaces
+    from test_execution import decision, materialize, route
+
+    app = create_app(settings)
+    with browser(app) as lead, browser(app) as member, browser(app) as mentor:
+        for i, client in enumerate((lead, member, mentor)):
+            register(client, f"persona{i}")
+        path, approved, (root, child) = materialize(lead, member=member, mentor=mentor)
+        private = messages(path, spaces(lead, path)["private"])
+        team = messages(path, spaces(lead, path)["team"])
+        for url in (private, team):
+            require(send(lead, url, "transcript", "CHAT_IS_OUTSIDE_WORK_EXPORT"), 201)
+        address = path + "/data/exports"
+        request = {"format": "json", "explicit_consent": True, "sections": ["work_context"]}
+        assert command(mentor, address, "scoped-mentor", **request).status_code == 404
+
+        ready = require(command(member, address, "work", **request), 201)
+        url = f"{address}/{ready['export_id']}/download"
+        body = require(member.get(url), 200)
+        assert set(body) == {"scope", "work_context"}
+        snapshot = body["work_context"]
+        assert snapshot["plan_id"] == approved["id"]
+        assert {task["id"] for task in snapshot["tasks"]} == {root["id"], child["id"]}
+        assert snapshot["requirements"] and snapshot["schedule"]["submission_deadline"]
+        assert "CHAT_IS_OUTSIDE_WORK_EXPORT" not in str(body)
+        assert lead.get(url).status_code == 404
+
+        require(decision(lead, route(path, root), "defer", 1), 200)
+        assert member.get(url).status_code == 409
+        fresh = require(command(member, address, "work-fresh", **request), 201)
+        assert require(member.get(f"{address}/{fresh['export_id']}/download"), 200)
+        assert member.post(path + "/leave").status_code == 204
+        assert member.get(f"{address}/{fresh['export_id']}/download").status_code == 404

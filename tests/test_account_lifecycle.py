@@ -248,3 +248,4 @@ def test_cleanup_respects_expiry_and_keeps_revocation_provenance(settings):
                 )
                 assert input_["memory_refs"]
                 assert ("projection_digest" in input_) == (job == active)
+                assert ("source_time" in input_) == (job == active)
