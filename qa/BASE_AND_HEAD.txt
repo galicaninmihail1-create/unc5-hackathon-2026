@@ -1,7 +1,7 @@
 PRODUCT_BASE: 0f2a2d7cd854813fc4fbee1268580b13c4d5d797
 PRODUCT_BASE_SUBJECT: Document BE-009.2D acceptance and deferred requirements
 QA_BRANCH: develop_local
-QA_HEAD: 1763930 (delivery docs); the packaging tip is recorded in HEAD_AT_PACKAGING.txt
+QA_HEAD: cc78d82 (extended smoke/browser evidence); the packaging tip is recorded in HEAD_AT_PACKAGING.txt
 BASE_BRANCH: codex/hako-core-be0091
 BASE_HEAD: 0f2a2d7cd854813fc4fbee1268580b13c4d5d797
 BASE_MATCH: yes (develop_local started from the published BE-009.2D clean baseline)
