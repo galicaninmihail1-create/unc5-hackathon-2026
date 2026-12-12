@@ -11,6 +11,7 @@ from backend.ai.hako_assistance import HelpMode, HelpPurpose
 from backend.ai.hako_conversation import MessageInput
 from backend.api.auth import Auth, CookieToken, CurrentUser, require_csrf
 from backend.api.hako import Jobs, Key
+from backend.api.hako_packages import PackageKind
 from backend.api.lobby_models import LobbyModel
 from backend.api.models import ErrorResponse
 from backend.api.planning import ERRORS, require_project_member
@@ -150,6 +151,7 @@ class GuidedAnswerWrite(LobbyModel):
     mode: HelpMode = "explain"
     task_id: UUID | None = None
     tool: Annotated[str, Field(min_length=1, max_length=80)] | None = None
+    package_kind: PackageKind | None = None
     practice_id: UUID | None = None
     question_index: Annotated[int, Field(ge=0, le=19)] | None = None
 
@@ -173,6 +175,9 @@ def request_guided_answer(
 ) -> dict:
     with auth.database.transaction(write=True) as repo:
         sync_feed.authenticate(repo.connection, user.id, token)
+        guide = body.model_dump(
+            mode="json", exclude={"package_kind"} if body.package_kind is None else None
+        )
         return jobs.request_dialogue(
             repo.connection,
             str(project_id),
@@ -180,7 +185,7 @@ def request_guided_answer(
             str(thread_id),
             str(message_id),
             key,
-            body.model_dump(mode="json"),
+            guide,
         )
 
 

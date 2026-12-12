@@ -8,6 +8,7 @@ from backend.ai.hako_context import restricted_text
 from backend.ai.hako_conversation import Member, SourceRef
 from backend.ai.hako_tools import resolve_tool
 from backend.api.lobby_models import SkillProfile
+from backend.services.errors import not_found
 from backend.services.hako_diagnostics import recent_attempts
 from backend.services.task_execution import can_execute, manual_blockers
 
@@ -55,6 +56,47 @@ def declared_profile(conn: Connection, member: Member, request: str) -> tuple[in
     if languages:
         declared["languages"] = languages
     return (row[0], declared) if declared else (None, {})
+
+
+def competence(conn: Connection, project: str, member: str, role: str, task_id: str) -> dict:
+    from backend.database.planning import basis, plan_version
+    from backend.services.planning import _review_tasks, confirmed_directions
+
+    plan = plan_version(conn, project, state="approved")
+    if plan is None or role == "mentor":
+        raise not_found("Задача рабочего плана")
+    tasks, _ = _review_tasks(conn, project, plan, basis(conn, project))
+    target = next((task for task in tasks if task["id"] == task_id), None)
+    if target is None:
+        raise not_found("Задача рабочего плана")
+    direction = target["direction"]
+    normalized = normalize("NFKC", direction).strip().casefold()
+    references = confirmed_directions(
+        conn,
+        [
+            task
+            for task in tasks
+            if normalize("NFKC", task["direction"]).strip().casefold() == normalized
+        ],
+        member,
+    )
+    row = conn.execute(
+        "SELECT data FROM skill_profiles WHERE membership_id=?", (member,)
+    ).fetchone()
+    profile = SkillProfile.model_validate_json(row[0]) if row else None
+    interest = profile is not None and any(
+        normalize("NFKC", item).strip().casefold() == normalized
+        for item in profile.preferred_directions
+    )
+    return {
+        "direction": direction,
+        "declared_interest": True if interest else None,
+        "confirmed_work": references[:5],
+        "observation": {
+            "basis": "hypothesis",
+            "next_step": "offer_checklist" if references else "ask_preferred_depth",
+        },
+    }
 
 
 def task_diagnosis(

@@ -10,7 +10,7 @@ from fastapi import APIRouter, Depends, Path
 from backend.api.auth import Auth, CookieToken, CurrentUser, require_csrf
 from backend.api.lobby_models import LobbyModel, Version
 from backend.api.planning import ERRORS, Planning, require_project_member
-from backend.services import hako_tool_profile, sync_feed
+from backend.services import hako_adaptation, hako_tool_profile, sync_feed
 
 router = APIRouter(
     prefix="/projects/{project_id}/skills/me",
@@ -80,3 +80,26 @@ def direction_evidence(
     service: Planning,
 ):
     return service.direction_evidence(str(project_id), user.id, token)
+
+
+class CompetenceObservation(LobbyModel):
+    basis: Literal["hypothesis"]
+    next_step: Literal["offer_checklist", "ask_preferred_depth"]
+
+
+class CompetenceView(LobbyModel):
+    direction: str
+    declared_interest: Literal[True] | None
+    confirmed_work: list[DirectionEvidence]
+    observation: CompetenceObservation
+
+
+@router.get("/competence", response_model=CompetenceView)
+def current_competence(
+    project_id: UUID, task_id: UUID, user: CurrentUser, token: CookieToken, auth: Auth
+):
+    with auth.database.transaction() as repo:
+        conn = repo.connection
+        sync_feed.authenticate(conn, user.id, token)
+        member, role, _ = sync_feed.scope_for(conn, str(project_id), user.id)
+        return hako_adaptation.competence(conn, str(project_id), member, role, str(task_id))

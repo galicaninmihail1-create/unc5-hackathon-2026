@@ -428,6 +428,72 @@ def test_external_prompt_uses_permitted_task_without_exposing_private_tool_decla
         assert fake.await_count == 2
 
 
+def test_direction_adaptation_uses_only_own_confirmed_work_in_private_help(settings):
+    app, _, fake, worker = setup_dialogue(settings)
+    with browser(app) as lead, browser(app) as teammate, browser(app) as outsider:
+        register(lead, "lead")
+        register(outsider, "outsider")
+        reviewer = register(teammate, "reviewer").json()["id"]
+        path, _, (first, next_task) = materialize(
+            lead, member=teammate, change=reviewer_plan(lead, reviewer)
+        )
+        competence = path + "/skills/me/competence"
+        selected = {"task_id": next_task["id"]}
+        empty = require(lead.get(competence, params=selected))
+        assert empty["confirmed_work"] == []
+        assert empty["declared_interest"] is True
+        assert empty["observation"] == {
+            "basis": "hypothesis",
+            "next_step": "ask_preferred_depth",
+        }
+        assert outsider.get(competence, params=selected).status_code == 404
+
+        url, result, criterion, material = prepare(lead, path, first)
+        require(verdict(teammate, result, 5, criterion, evidence=[material]), 201)
+        require(move(teammate, url, "complete", 6, result), 200)
+        current = require(lead.get(competence, params=selected))
+        assert [ref["task_id"] for ref in current["confirmed_work"]] == [first["id"]]
+        assert current["observation"]["next_step"] == "offer_checklist"
+        assert require(teammate.get(competence, params=selected))["confirmed_work"] == []
+
+        private, team = (messages(path, spaces(lead, path)[kind]) for kind in ("private", "team"))
+        for channel in (private, team):
+            source = require(send(lead, channel, "depth", "Help choose a checking strategy."), 201)
+            require(guided(lead, channel, source, "depth", purpose="work_help", **selected), 202)
+            fake.return_value = assistance("explanation")
+            assert run(worker)
+            projection = context(fake.await_args.args[0])
+            if channel == private:
+                assert projection["competence"]["confirmed_work"][0]["task_id"] == first["id"]
+            else:
+                assert "competence" not in projection and "declared_profile" not in projection
+
+
+@pytest.mark.parametrize("kind", ["starter", "continuation"])
+def test_guided_package_respects_the_requested_kind_and_private_scope(settings, kind):
+    app, _, fake, worker = setup_dialogue(settings)
+    with browser(app) as lead:
+        register(lead, "lead")
+        path, _, (task, _) = materialize(lead)
+        selected = {"task_id": task["id"], "package_kind": kind}
+        team = messages(path, spaces(lead, path)["team"])
+        private = messages(path, spaces(lead, path)["private"])
+        team_source = require(send(lead, team, "package", "Prepare a working prompt."), 201)
+        assert (
+            guided(
+                lead, team, team_source, "package", purpose="external_prompt", **selected
+            ).status_code
+            == 404
+        )
+        own = require(send(lead, private, "package", "Prepare a working prompt."), 201)
+        require(guided(lead, private, own, "package", purpose="external_prompt", **selected), 202)
+        fake.return_value = assistance("external_prompt")
+        assert run(worker)
+        manifest = context(fake.await_args.args[0])["work_package"]
+        assert manifest["purpose"] == kind and kind in manifest
+        assert fake.await_count == 1
+
+
 @pytest.mark.parametrize("scope", ["project", "actor"])
 def test_scoped_budgets_are_private_and_isolated(settings, scope):
     from test_auth import PASSWORD, ROOT

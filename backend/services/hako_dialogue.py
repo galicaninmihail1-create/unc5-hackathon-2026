@@ -83,7 +83,8 @@ def project_context(
     messages = conn.execute(
         f"""SELECT m.id,m.reply_to,m.body,m.author_kind,{input_sequence} AS first_sequence,
                    json_extract(j.input,'$.profile_version') AS profile_version,
-                   json_extract(j.input,'$.tool_basis') AS tool_basis
+                   json_extract(j.input,'$.tool_basis') AS tool_basis,
+                   json_extract(j.input,'$.competence_context') AS competence_context
             FROM chat_messages m LEFT JOIN chat_answer_jobs l ON l.response_id=m.id
             LEFT JOIN ai_jobs j ON j.id=l.job_id
             WHERE m.thread_id=? AND ({input_sequence})>? AND m.sequence<?
@@ -94,6 +95,8 @@ def project_context(
     history_basis = set()
     for row in messages[:HISTORY_LIMIT]:
         if private:
+            if row["competence_context"]:
+                continue
             if row["profile_version"] is not None and row["profile_version"] != profile_version:
                 continue
             if row["tool_basis"] is not None and json.loads(row["tool_basis"]) != tool_basis:
@@ -128,13 +131,16 @@ def project_context(
         task_id = guide.get("task_id") or source["task_id"]
         if not task_id:
             raise DomainError("work_package_task_required", "Укажите задачу рабочего пакета.", 422)
+        kind = guide.get("package_kind") or "task"
+        if not private and kind != "task":
+            raise not_found("Рабочий пакет")
         manifest = hako_work_package.issue(
-            conn, project, actor, task_id, kind="task", tool=guide.get("tool")
+            conn, project, actor, task_id, kind=kind, tool=guide.get("tool")
         )["manifest"]
         if not private:
             manifest.pop("tool_declaration", None)
         context["work_package"] = manifest
-    elif guide and guide.get("tool"):
+    elif guide and (guide.get("tool") or guide.get("package_kind")):
         raise DomainError("work_package_tool_scope", "Выберите подготовку внешнего промпта.", 422)
     if guide:
         if guide["purpose"] == "defense_review":
@@ -174,23 +180,9 @@ def project_context(
         if profile:
             context["declared_profile"] = profile
         if guide and (target := guide.get("task_id") or source["task_id"]):
-            from backend.services.planning import _has_independent_review, _require_working_task
-
-            card = _require_working_task(conn, project, target)
-            current = card["current_result"]
-            member = str(access.member.membership_id)
-            if (
-                current
-                and current["author_membership_id"] == member
-                and card.get("result")
-                and card["result"]["confirmation_current"]
-                and _has_independent_review(conn, card, current, member)
-            ):
-                context["confirmed_work"] = {
-                    "direction": card["direction"],
-                    "source_result_id": current["id"],
-                    "result_version": current["version"],
-                }
+            context["competence"] = hako_adaptation.competence(
+                conn, project, str(access.member.membership_id), access.role, target
+            )
         if tools:
             context["tool_availability"] = [
                 {key: item[key] for key in ("id", "basis", "availability", "access")}
@@ -214,6 +206,7 @@ def project_context(
         **({"team_basis": team_basis} if team_basis is not None else {}),
         **({"profile_version": profile_version} if profile_version is not None else {}),
         **({"tool_basis": tool_basis} if tool_basis else {}),
+        **({"competence_context": True} if "competence" in context else {}),
         "thread_id": thread_id,
         "source_id": source_id,
         "member_id": str(access.member.membership_id),

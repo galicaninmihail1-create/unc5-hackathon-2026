@@ -770,26 +770,7 @@ class PlanningService:
             if role == "mentor" or plan is None:
                 return []
             tasks, _ = _review_tasks(conn, project, plan, basis(conn, project))
-            result = []
-            for card in tasks:
-                current = card["current_result"]
-                if not current or current["author_membership_id"] != member:
-                    continue
-                summary = card.get("result")
-                if not summary or not summary["confirmation_current"]:
-                    continue
-                if not _has_independent_review(conn, card, current, member):
-                    continue
-                result.append(
-                    {
-                        "direction": card["direction"],
-                        "task_id": card["id"],
-                        "task_version": card["version"],
-                        "result_id": current["id"],
-                        "result_version": current["version"],
-                    }
-                )
-            return result
+            return confirmed_directions(conn, tasks, member)
 
     def mentor_summary(
         self,
@@ -1263,6 +1244,30 @@ def _acting_member(conn: Connection, project: str, actor: str) -> tuple[str, str
         (project, actor),
     ).fetchone()
     return member[0], role
+
+
+def confirmed_directions(conn: Connection, tasks: list[dict], member: str) -> list[dict]:
+    references = []
+    for task in tasks:
+        current = task["current_result"]
+        summary = task.get("result")
+        if (
+            current
+            and current["author_membership_id"] == member
+            and summary
+            and summary["confirmation_current"]
+            and _has_independent_review(conn, task, current, member)
+        ):
+            references.append(
+                {
+                    "direction": task["direction"],
+                    "task_id": task["id"],
+                    "task_version": task["version"],
+                    "result_id": current["id"],
+                    "result_version": current["version"],
+                }
+            )
+    return references
 
 
 def _has_independent_review(conn, task, revision, member):
