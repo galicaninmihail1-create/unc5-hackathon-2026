@@ -18,6 +18,7 @@ from backend.account_lifecycle import FORMAT, apply_registry, export_registry
 from backend.database import store
 
 ACCOUNT = ROOT + "/auth/me"
+DELETE = ROOT + "/auth/account"
 DELETE_BODY = {"password": PASSWORD, "confirm_deletion": True}
 
 
@@ -46,11 +47,11 @@ def test_deletion_revokes_sessions_and_restored_copy_with_shared_history_intact(
             original.backup(backup)
 
         assert (
-            member.request("DELETE", ACCOUNT, json=DELETE_BODY | {"password": "no"}).status_code
+            member.request("DELETE", DELETE, json=DELETE_BODY | {"password": "no"}).status_code
             == 401
         )
         require(second.get(ACCOUNT))
-        assert member.request("DELETE", ACCOUNT, json=DELETE_BODY).status_code == 204
+        assert member.request("DELETE", DELETE, json=DELETE_BODY).status_code == 204
         assert second.get(ACCOUNT).status_code == 401
         assert second.get(f"{path}/data/exports/{receipt['export_id']}/download").status_code == 401
         assert member.post(ROOT + "/auth/login", json=credentials("member")).status_code == 401
@@ -135,7 +136,7 @@ def test_owner_can_transfer_or_seal_a_project_before_account_deletion(settings):
                 "transfer_lead": True,
             }
         ]
-        assert owner.request("DELETE", ACCOUNT, json=DELETE_BODY).status_code == 204
+        assert owner.request("DELETE", DELETE, json=DELETE_BODY).status_code == 204
         assert member.get(sealed).status_code == 404
         assert require(member.get(governance))["owner_id"] == successor
         with jobs.database.transaction(write=True) as repo:

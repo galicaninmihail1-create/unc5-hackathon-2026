@@ -199,7 +199,7 @@ def deletion_impact(user: CurrentUser, token: CookieToken, auth: Auth) -> list[d
     return auth.deletion_impact(user.id, token)
 
 
-@router.delete("/me", status_code=204, responses={401: unauthorized, 429: too_many_attempts})
+@router.delete("/account", status_code=204, responses={401: unauthorized, 429: too_many_attempts})
 def delete_account(
     body: AccountDeletion,
     request: Request,
