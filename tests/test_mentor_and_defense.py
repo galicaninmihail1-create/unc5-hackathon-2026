@@ -108,6 +108,7 @@ def test_defense_practice_has_an_explicit_audience_and_submission_preserves_clai
 
 def test_epilogue_records_human_completion_and_versioned_private_download(settings):
     from test_conversations import messages, send, spaces
+    from test_execution import decision, route
     from test_governance import activate_collective, votes
     from test_hako import run
     from test_hako_dialogue import setup_dialogue
@@ -127,11 +128,18 @@ def test_epilogue_records_human_completion_and_versioned_private_download(settin
         assert outside.get(address).status_code == 404
         private = messages(path, spaces(member, path)["private"])
         require(send(member, private, "private", "ONLY_PRIVATE_CONTENT"), 201)
+        require(decision(lead, route(path, root), "defer", 1, reason="PRIVATE_CHANGE_REASON"), 200)
         working = require(member.get(address), 200)
         assert working["state"] == "working" and working["outcome_id"] is None
         assert working["plan_id"] == approved["id"] and working["submission"] is None
         assert working["confirmed_readiness"] == "unconfirmed"
         assert {task["id"] for task in working["tasks"]} == {root["id"], child["id"]}
+        assert working["concept"]["name"] and working["concept"]["id"]
+        assert [
+            (event["kind"], event["task_id"], event["task_version"])
+            for event in working["route_changes"]
+        ] == [("deferred", root["id"], 2)]
+        assert "PRIVATE_CHANGE_REASON" not in str(working)
 
         draft = require(
             member.get(
@@ -271,3 +279,48 @@ def test_archive_is_read_only_until_explicit_teamlead_restore(settings):
         assert resumed["outcome_id"] == archived["outcome_id"]
         assert accept(stranger, waiting_invite).status_code == 200
         assert send(member, url, "after-restore", "Continue manually.").status_code == 201
+
+
+def test_defense_audit_uses_current_evidence_and_scoped_access(settings, monkeypatch):
+    from test_execution import add, decision, resolve, route
+    from test_planning import before_event
+    from test_verification import critical_plan
+
+    import backend.api.defense as defense_api
+
+    now = datetime.fromisoformat("2026-12-11T11:00:00+05:00").timestamp()
+    monkeypatch.setattr(defense_api, "time", lambda: now)
+    app = create_app(settings)
+    app.state.planning.clock = before_event
+    with browser(app) as lead, browser(app) as member, browser(app) as outsider:
+        register(lead, "lead")
+        reviewer = register(member, "member").json()["id"]
+        register(outsider, "other")
+        path, _, (task, _) = materialize(lead, member=member, change=critical_plan(lead, reviewer))
+        endpoint = path + "/defense/audit"
+        assert outsider.get(endpoint).status_code == 404
+        before = require(member.get(endpoint), 200)
+        assert before["submission"]["seconds_remaining"] == 3600
+        assert before["defense"]["seconds_remaining"] == 7200
+        assert before["confirmed_readiness"] == "unconfirmed"
+        assert before["unconfirmed_mandatory_requirements"]
+        assert before["critical_blockers"] == []
+        assert before["suggested_priority"] == "stabilize_demo"
+        assert "reproduce_demo_and_attach_evidence" in before["checks"]
+
+        url = route(path, task)
+        require(decision(lead, url, "start", 1), 200)
+        card = require(add(lead, url, 2, "SYNTHETIC_BLOCKER_BODY"), 200)
+        during = require(member.get(endpoint), 200)
+        assert during["critical_blockers"] == [{"task_id": task["id"], "task_version": 3}]
+        assert during["basis"] != before["basis"]
+        epilogue = require(lead.get(path + "/defense/epilogue"), 200)
+        assert task["id"] in epilogue["unresolved_blocker_task_ids"]
+        assert during["checks"][0] == "resolve_critical_blockers"
+        assert "SYNTHETIC_BLOCKER_BODY" not in str(during)
+
+        blocker = card["execution"]["blockers"][0]["id"]
+        require(resolve(lead, url, blocker, 3), 200)
+        after = require(member.get(endpoint), 200)
+        assert after["critical_blockers"] == []
+        assert after["confirmed_readiness"] == "unconfirmed"

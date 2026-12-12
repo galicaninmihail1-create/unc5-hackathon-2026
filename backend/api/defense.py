@@ -8,6 +8,7 @@ from fastapi import APIRouter, Depends, Query, Response
 
 from backend.api.auth import Auth, CookieToken, CurrentUser, require_csrf
 from backend.api.defense_models import (
+    DefenseAuditView,
     DefensePracticeView,
     DefensePracticeWrite,
     DefenseView,
@@ -31,6 +32,13 @@ def read(project_id: UUID, user: CurrentUser, token: CookieToken, auth: Auth):
     with auth.database.transaction() as repo:
         sync_feed.authenticate(repo.connection, user.id, token)
         return defense.read(repo.connection, str(project_id), user.id, int(time()))
+
+
+@router.get("/audit", response_model=DefenseAuditView)
+def audit(project_id: UUID, user: CurrentUser, token: CookieToken, auth: Auth):
+    with auth.database.transaction() as repo:
+        sync_feed.authenticate(repo.connection, user.id, token)
+        return defense.audit(repo.connection, str(project_id), user.id, int(time()))
 
 
 @router.post("/practice", response_model=DefensePracticeView, status_code=201)

@@ -34,13 +34,47 @@ def current(conn, project):
             "archived_at": row[3],
             "archive_version": row[4],
         }
-    _, _, concept, _, passport = stages(conn, project)
+    _, _, selection, _, passport = stages(conn, project)
+    concept = None
+    if selection:
+        concept = next(
+            (
+                select_fields(item, ("id", "name", "idea"))
+                for item in selection["data"]["concepts"]
+                if item["id"] == selection["data"]["selected_id"]
+            ),
+            None,
+        )
     readiness = defense._current(conn, project)
     _, _, work = verification_context(conn, project)
     facts = {
         "project_id": project,
-        "concept_id": concept["id"] if concept else None,
+        "concept_id": selection["id"] if selection else None,
+        "concept": concept,
         "goals": passport["data"]["goals"] if passport else [],
+        "route_changes": sorted(
+            (
+                {
+                    "task_id": task["id"],
+                    "task_version": event["version"],
+                    **select_fields(event, ("kind", "at")),
+                }
+                for task in work.values()
+                for event in task["history"]
+                if event["kind"]
+                in {
+                    "calendar_replanned",
+                    "deferred",
+                    "canceled",
+                    "restored",
+                    "responsibility_changed",
+                }
+            ),
+            key=lambda item: (item["at"], item["task_id"], item["task_version"]),
+        ),
+        "unresolved_blocker_task_ids": [
+            item["id"] for item in work.values() if item["execution"]["blockers"]
+        ],
         "tasks": [
             select_fields(item, ("id", "title", "status", "version")) for item in work.values()
         ],

@@ -2,10 +2,12 @@
 
 import hashlib
 import json
+from datetime import datetime
 from time import time
 from uuid import uuid4
 
 from backend.ai.hako_context import check_material, select_fields
+from backend.database.defense import project_completed
 from backend.database.planning import basis, plan_version
 from backend.database.store import encode
 from backend.services import governance_policy, task_results
@@ -25,9 +27,11 @@ def _actor(conn, project, actor, now):
     return member, role, epoch
 
 
-def _projection(conn, project):
+def _projection(conn, project, work=None):
     plan = plan_version(conn, project, state="approved")
-    revision, requirements, tasks = verification_context(conn, project)
+    revision, requirements, tasks = (
+        work if work is not None else verification_context(conn, project)
+    )
     states = requirement_states(conn, requirements, tasks, latest_decisions(conn, project))
     items = [
         select_fields(row, ("requirement_id", "description", "mandatory", "state", "decision_id"))
@@ -102,6 +106,60 @@ def _current(conn, project):
             saved, ("confirmed_readiness", "claimed_readiness", "notes")
         )
     return snapshot | {"submission": delivery}
+
+
+def audit(conn, project, actor, now):
+    _actor(conn, project, actor, now)
+    work = verification_context(conn, project)
+    readiness = _projection(conn, project, work)
+    event = event_data(conn, project)
+    blockers = [
+        {"task_id": task["id"], "task_version": task["version"]}
+        for task in work[2].values()
+        if task["priority"] == "critical"
+        and task["status"] not in {"done", "canceled"}
+        and task["execution"]["blockers"]
+    ]
+    missing = [
+        item["requirement_id"]
+        for item in readiness["requirements"]
+        if item["mandatory"] and item["state"] != "confirmed"
+    ]
+    checks = []
+    if not readiness["plan_id"]:
+        checks.append("confirm_plan")
+    if blockers:
+        checks.append("resolve_critical_blockers")
+    if missing:
+        checks.append("collect_mandatory_evidence")
+    if not readiness["results"]:
+        checks.append("reproduce_demo_and_attach_evidence")
+    if readiness["confirmed_readiness"] == "unconfirmed" and not checks:
+        checks.append("check_current_plan_and_requirements")
+
+    def deadline(value):
+        return {
+            "at": value,
+            "seconds_remaining": max(0, int(datetime.fromisoformat(value).timestamp() - now))
+            if value
+            else None,
+        }
+
+    submission = event.get("submission_deadline")
+    defense = event.get("defense_at")
+    completed = project_completed(conn, project)
+    return {
+        "basis": _digest([readiness["basis"], submission, defense, blockers, checks, completed]),
+        "submission": deadline(submission),
+        "defense": deadline(defense),
+        "confirmed_readiness": readiness["confirmed_readiness"],
+        "critical_blockers": blockers,
+        "unconfirmed_mandatory_requirements": missing,
+        "checks": checks,
+        "suggested_priority": (
+            "none" if completed else ("stabilize_demo" if checks else "offer_voluntary_practice")
+        ),
+    }
 
 
 def _prompt_data(snapshot):

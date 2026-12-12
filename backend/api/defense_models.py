@@ -54,6 +54,35 @@ class DefenseView(LobbyModel):
     submission: DefenseDeliveryView | None
 
 
+class DefenseDeadline(LobbyModel):
+    at: datetime | None
+    seconds_remaining: Annotated[int, Field(ge=0)] | None
+
+
+class DefenseBlocker(LobbyModel):
+    task_id: UUID
+    task_version: int
+
+
+class DefenseAuditView(LobbyModel):
+    basis: str
+    submission: DefenseDeadline
+    defense: DefenseDeadline
+    confirmed_readiness: Literal["confirmed", "unconfirmed"]
+    critical_blockers: list[DefenseBlocker]
+    unconfirmed_mandatory_requirements: list[UUID]
+    checks: list[
+        Literal[
+            "confirm_plan",
+            "resolve_critical_blockers",
+            "collect_mandatory_evidence",
+            "reproduce_demo_and_attach_evidence",
+            "check_current_plan_and_requirements",
+        ]
+    ]
+    suggested_priority: Literal["none", "stabilize_demo", "offer_voluntary_practice"]
+
+
 class DefensePracticeWrite(LobbyModel):
     scope: Literal["private", "team"]
     expected_basis: str
@@ -87,6 +116,21 @@ class EpilogueTask(LobbyModel):
     version: int
 
 
+class EpilogueConcept(LobbyModel):
+    id: UUID
+    name: str
+    idea: str
+
+
+class EpilogueRouteChange(LobbyModel):
+    task_id: UUID
+    task_version: int
+    at: datetime
+    kind: Literal[
+        "calendar_replanned", "deferred", "canceled", "restored", "responsibility_changed"
+    ]
+
+
 class EpilogueView(LobbyModel):
     project_id: UUID
     state: Literal["working", "completed"]
@@ -97,7 +141,10 @@ class EpilogueView(LobbyModel):
     basis: str
     plan_id: UUID | None
     concept_id: UUID | None
+    concept: EpilogueConcept | None = None
     goals: list[str]
+    route_changes: list[EpilogueRouteChange] = Field(default_factory=list)
+    unresolved_blocker_task_ids: list[UUID] = Field(default_factory=list)
     submission: DefenseDeliveryView | None
     defense: Literal["not_recorded", "confirmed_by_user"]
     notes: str | None
