@@ -15,6 +15,9 @@
 | `4531483` | WP4 live HTTP smoke + evidence |
 | `65ac238` | WP5 defects + quality rubric + WP6 browser blocker evidence |
 | `1763930` | delivery docs: RUNBOOK, UX_FINDINGS, INTEGRATION, REPORT, CHANGED_FILES, OPEN_ISSUES |
+| `70ef9f7` | secret-scan wording in REPORT |
+| `cc78d82` | extended live smoke (artifacts, skills, technical workspace) + browser motion/mobile evidence |
+| `32b2bdc` | extended evidence head in BASE_AND_HEAD |
 
 Точный tip: `git rev-parse HEAD` / `HEAD_AT_PACKAGING.txt` в ZIP.
 Продуктовый HEAD под тестом — `0f2a2d7`.
