@@ -378,6 +378,8 @@ def resolve_blocker(
         (actor, at, reason, task["project_id"], task["id"], blocker_id),
     ).fetchone()
     if changed:
+        if conn.execute("PRAGMA user_version").fetchone()[0] >= 22:
+            _invalidate_resolved_discussion_proposals(conn, task["project_id"], blocker_id)
         return
     if conn.execute(
         "SELECT 1 FROM task_blockers WHERE project_id=? AND task_id=? AND id=?",
@@ -385,6 +387,24 @@ def resolve_blocker(
     ).fetchone():
         raise DomainError("blocker_not_active", "Блокировка уже устранена.")
     raise not_found("Причина блокировки")
+
+
+def _invalidate_resolved_discussion_proposals(conn: Connection, project: str, blocker: str) -> None:
+    identity = identity_table(conn, project)
+    conn.execute(
+        f"""UPDATE discussion_proposals SET state='stale',version=version+1
+            WHERE project_id=? AND kind IN ('create','reopen') AND state='pending'
+              AND issue_id IN (
+                  SELECT i.id FROM {identity} i JOIN {identity} root
+                  ON root.project_id=i.project_id AND root.episode_id=i.episode_id
+                  WHERE root.id=? AND NOT EXISTS (
+                      SELECT 1 FROM {identity} siblings JOIN task_blockers b ON b.id=siblings.id
+                      WHERE siblings.episode_id=i.episode_id AND siblings.project_id=i.project_id
+                        AND b.resolved_at IS NULL
+                  )
+              )""",
+        (project, blocker),
+    )
 
 
 def observe_problem(
@@ -424,6 +444,13 @@ def observe_problem(
         (project, effective_episode),
     ).fetchone():
         raise DomainError("episode_superseded", "Для проблемы уже зарегистрирован новый эпизод.")
+    if command.relationship == "corrected_resolution":
+        conn.execute(
+            """UPDATE task_blockers SET resolved_by=NULL,resolved_at=NULL,resolution=NULL
+               WHERE project_id=? AND id=?""",
+            (project, episode),
+        )
+        return "blocker_reopened", episode
     next_episode = add_blocker(
         conn,
         task,

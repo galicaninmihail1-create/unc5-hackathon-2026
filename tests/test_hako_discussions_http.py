@@ -1164,3 +1164,61 @@ def test_v35_problem_merge_migration_rolls_back_without_changes(settings, monkey
         ]
         assert conn.execute("PRAGMA quick_check").fetchone() == ("ok",)
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_correcting_a_resolution_reuses_the_episode_and_does_not_revive_a_stale_ballot(settings):
+    app = create_app(settings)
+    with browser(app) as lead, browser(app) as member:
+        register(lead, "lead")
+        register(member, "member")
+        path, task_url, issue = work_issue(lead, member)
+        member_id = next(
+            row["id"]
+            for row in require(lead.get(path + "/members"), 200)
+            if row["role"] == "member"
+        )
+        proposals = path + "/discussion-proposals"
+        require(
+            write(
+                lead,
+                proposals,
+                "before",
+                problem_id=issue,
+                invitee_ids=[member_id],
+                intent="propose_and_join",
+            ),
+            202,
+        )
+        pending = require(member.get(proposals), 200)[0]
+        cleared = require(resolve(lead, task_url, issue, 3), 200)
+        endpoint = task_url + f"/blockers/{issue}"
+        assert require(lead.get(endpoint + "/episode"), 200)["resolved"]
+        args = {
+            "expected_version": cleared["version"],
+            "observation": "The verification was invalid",
+            "relationship": "corrected_resolution",
+        }
+        assert (
+            write(member, endpoint + "/observations", "not-authorized", **args).status_code == 403
+        )
+        opened = require(write(lead, endpoint + "/observations", "correct", **args), 200)
+        assert [row["id"] for row in opened["execution"]["blockers"]] == [issue]
+        assert require(lead.get(endpoint + "/episode"), 200) == {
+            "episode_id": issue,
+            "canonical_id": issue,
+            "previous_id": None,
+            "resolved": False,
+        }
+        assert require(member.get(proposals), 200)[0]["state"] == "stale"
+        assert (
+            write(
+                member,
+                f"{proposals}/{pending['id']}/decisions",
+                "old-ballot",
+                semantic_version=1,
+                expected_decision_version=0,
+                action="accept",
+            ).status_code
+            == 409
+        )
+        assert require(member.get(path + "/discussions"), 200) == []

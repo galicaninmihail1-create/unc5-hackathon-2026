@@ -1052,7 +1052,7 @@ class PlanningService:
                 raise DomainError("forbidden", MESSAGES["forbidden"], 403)
             if (
                 isinstance(command, ProblemObservation)
-                and command.relationship == "confirmed_recurrence"
+                and command.relationship in {"confirmed_recurrence", "corrected_resolution"}
                 and role != "teamlead"
             ):
                 raise DomainError("forbidden", "Требуются полномочия тимлида.", 403)
@@ -1200,7 +1200,7 @@ class PlanningService:
                 new_status=effective_status(record["status"], blockers),
             )
             if (
-                kind in {"blocker_added", "blocker_recurred"}
+                kind in {"blocker_added", "blocker_recurred", "blocker_reopened"}
                 and task["priority"] == "critical"
                 and conn.execute("PRAGMA user_version").fetchone()[0] >= 25
                 and not project_completed(conn, project)
@@ -1209,6 +1209,7 @@ class PlanningService:
             if task["priority"] == "critical" and kind in {
                 "blocker_added",
                 "blocker_recurred",
+                "blocker_reopened",
                 "blocker_resolved",
             }:
                 from backend.services.hako_proactive import review_critical_change

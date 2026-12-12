@@ -50,7 +50,7 @@ class ResolveBlocker(LobbyModel):
 class ProblemObservation(LobbyModel):
     expected_version: Version
     observation: Reason
-    relationship: Literal["same_episode", "confirmed_recurrence"]
+    relationship: Literal["same_episode", "confirmed_recurrence", "corrected_resolution"]
 
 
 class ProblemEpisode(LobbyModel):
