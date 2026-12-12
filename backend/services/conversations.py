@@ -113,29 +113,55 @@ def team_source_sequence(alias: str) -> str:
         ELSE {alias}.sequence END"""
 
 
-def _visible_after(access: ChatAccess, alias: str) -> str:
-    sequence = (
-        team_source_sequence(alias)
-        if access.thread.kind is ThreadKind.TEAM
-        else f"{alias}.sequence"
-    )
-    return f"({sequence})>?"
+def _private_reply_allowed(conn: Connection, alias: str, floor: int) -> str:
+    """Check current consent for direct and inherited memory in stored Hako replies."""
+    if conn.execute("PRAGMA user_version").fetchone()[0] < 17:
+        return "1"
+    return f"""({alias}.author_kind<>'hako' OR NOT EXISTS (
+        SELECT 1 FROM chat_answer_jobs l JOIN ai_jobs j ON j.id=l.job_id
+        WHERE l.response_id={alias}.id AND l.thread_id={alias}.thread_id AND (
+            EXISTS (
+                SELECT 1 FROM json_each(j.input) basis
+                JOIN json_each(CASE WHEN basis.type='array' THEN basis.value ELSE '[]' END) ref
+                LEFT JOIN hako_memory_revisions r
+                  ON r.id=json_extract(ref.value,'$[0]')
+                 AND r.version=json_extract(ref.value,'$[1]')
+                 AND r.project_id=l.project_id AND r.member_id=l.member_id
+                WHERE basis.key IN ('memory_refs','history_memory_refs')
+                  AND (r.state IS NOT 'consented' OR r.source_version<={int(floor)})
+            ) OR EXISTS (
+                SELECT 1 FROM hako_memory_revisions r
+                WHERE r.project_id=l.project_id AND r.member_id=l.member_id
+                  AND r.source_id=l.source_id AND r.state IN ('deleted','superseded')
+            )
+        )
+    ))"""
+
+
+def _visible_after(conn: Connection, access: ChatAccess, alias: str) -> str:
+    if access.thread.kind is ThreadKind.TEAM:
+        return f"({team_source_sequence(alias)})>?"
+    return f"{alias}.sequence>? AND {_private_reply_allowed(conn, alias, access.floor)}"
 
 
 def message_is_visible(conn: Connection, access: ChatAccess, message_id: str) -> bool:
     return (
         conn.execute(
             "SELECT 1 FROM chat_messages m WHERE m.thread_id=? AND m.id=? "
-            f"AND {_visible_after(access, 'm')}",
+            f"AND {_visible_after(conn, access, 'm')}",
             (access.thread_id, message_id, access.floor),
         ).fetchone()
         is not None
     )
 
 
-def _message_select(access: ChatAccess) -> str:
+def _message_select(conn: Connection, access: ChatAccess) -> str:
     # Historical links are resolved against today's working plan and the reader's history floor.
-    parent = team_source_sequence("p") if access.thread.kind is ThreadKind.TEAM else "p.sequence"
+    parent = (
+        team_source_sequence("p")
+        if access.thread.kind is ThreadKind.TEAM
+        else f"CASE WHEN {_private_reply_allowed(conn, 'p', access.floor)} THEN p.sequence END"
+    )
     return f"""SELECT m.*,
         CASE WHEN EXISTS (SELECT 1 {APPROVED_TASK}
             AND pt.project_id=m.project_id AND pt.task_id=m.task_id)
@@ -173,7 +199,7 @@ def history(
     task_filter = "" if task_id is None else " AND m.task_id=?"
     params = (thread_id, access.floor, *((str(task_id),) if task_id else ()))
     scope = _scope_tag(conn, access, task_id)
-    visibility = _visible_after(access, "m")
+    visibility = _visible_after(conn, access, "m")
     if cursor:
         data = sync_feed.decode_cursor(conn, "chat-history", cursor)
         if len(data) != 2 or data[0] != scope or not isinstance(data[1], str):
@@ -189,7 +215,7 @@ def history(
         task_filter += " AND m.sequence<?"
         params = (*params, boundary[0])
     rows = conn.execute(
-        _message_select(access)
+        _message_select(conn, access)
         + f" WHERE m.thread_id=? AND {visibility}"
         + task_filter
         + " ORDER BY m.sequence DESC LIMIT ?",
@@ -211,7 +237,7 @@ def _parent(conn: Connection, access: ChatAccess, reply_to: UUID | None) -> Mess
         return None
     row = conn.execute(
         "SELECT * FROM chat_messages m WHERE m.thread_id=? AND m.id=? "
-        f"AND {_visible_after(access, 'm')}",
+        f"AND {_visible_after(conn, access, 'm')}",
         (access.thread_id, str(reply_to), access.floor),
     ).fetchone()
     if row is None:
@@ -237,7 +263,8 @@ def append(
     member_id = str(access.member.membership_id)
     digest = hashlib.sha256(encode(body.model_dump(mode="json")).encode()).hexdigest()
     prior = conn.execute(
-        _message_select(access) + " WHERE m.thread_id=? AND m.author_id=? AND m.request_key=?",
+        _message_select(conn, access)
+        + " WHERE m.thread_id=? AND m.author_id=? AND m.request_key=?",
         (thread_id, member_id, key),
     ).fetchone()
     if prior:
@@ -315,6 +342,8 @@ def append(
         message.created_at.isoformat(),
     )
     return _public(
-        conn.execute(_message_select(access) + " WHERE m.id=?", (str(message.id),)).fetchone(),
+        conn.execute(
+            _message_select(conn, access) + " WHERE m.id=?", (str(message.id),)
+        ).fetchone(),
         access.floor,
     )

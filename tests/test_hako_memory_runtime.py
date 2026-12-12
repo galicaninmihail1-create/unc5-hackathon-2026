@@ -273,11 +273,16 @@ def test_memory_change_invalidates_dispatch_and_publication(settings, monkeypatc
         fake.return_value = AnalysisReply(
             '{"body":"I prefer Python in a generated reply"}', 1, 1, 2
         )
-        start(lead, url, "basis", "Python reminders?")
+        _, basis_job = start(lead, url, "basis", "Python reminders?")
         assert run(worker)
+        assert require(lead.get(state_url(url, basis_job)))["response_id"]
         fake.return_value = AnalysisReply('{"body":"I prefer Python via chat history"}', 1, 1, 2)
-        start(lead, url, "indirect", "Could you recap the last answer?")
+        _, inherited_job = start(lead, url, "indirect", "Could you recap the last answer?")
         assert run(worker)
+        inherited_reply = require(lead.get(state_url(url, inherited_job)))["response_id"]
+        link = require(
+            send(lead, url, "link", "Persist a link to the answer.", reply_to=inherited_reply), 201
+        )
         intermediate = context(fake.await_args.args[0])
         assert intermediate["memory"] == []
         assert QUOTE in json.dumps(intermediate["history"])
@@ -320,7 +325,14 @@ def test_memory_change_invalidates_dispatch_and_publication(settings, monkeypatc
         data = context(fake.await_args.args[0])
         assert data["memory"] == []
         assert QUOTE not in json.dumps(data)
-        assert get_history(lead, url)["messages"]
+        history = get_history(lead, url)["messages"]
+        assert history
+        assert "via chat history" not in json.dumps(history)
+        assert "in a generated reply" not in json.dumps(history)
+        assert next(row for row in history if row["id"] == link["id"])["reply_to"] is None
+        for derived in (basis_job, inherited_job):
+            status = require(lead.get(state_url(url, derived)))
+            assert (status["state"], status["response_id"]) == ("stale", None)
 
 
 def test_concurrent_accept_and_exclude_use_compare_and_swap(settings):
