@@ -8,7 +8,7 @@ from threading import Barrier, Event
 from unittest.mock import AsyncMock
 
 import pytest
-from conftest import drop_scoped_usage
+from conftest import drop_problem_merges, drop_scoped_usage
 from test_auth import browser, register
 from test_conversations import get_history, messages, require, send, spaces
 from test_execution import materialize
@@ -417,7 +417,7 @@ def test_upgrade_v15_preserves_chat_critical_review_and_queue_after_rollback(set
         assert replay["id"] == pending["id"] and replay["state"] == "succeeded"
     with db.transaction() as repo:
         conn = repo.connection
-        assert conn.execute("PRAGMA user_version").fetchone() == (34,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (35,)
         assert conn.execute("PRAGMA quick_check").fetchone() == ("ok",)
         assert not conn.execute("PRAGMA foreign_key_check").fetchall()
         assert conn.execute(
@@ -690,6 +690,7 @@ def test_v18_legacy_team_reply_retained_but_not_served_or_reused(settings, monke
             conn.execute("DROP TABLE chat_mini_questions")
             conn.execute("DROP TABLE chat_team_answer_basis")
             drop_scoped_usage(conn)
+            drop_problem_merges(conn)
             conn.execute("PRAGMA user_version=17")
 
         with monkeypatch.context() as patch:

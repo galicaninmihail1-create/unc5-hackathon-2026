@@ -21,7 +21,11 @@ from backend.database.defense import (
 )
 from backend.database.discussions import DISCUSSION_SCHEMA
 from backend.database.disputes import DISPUTE_CONTINUATION_SCHEMA, DISPUTE_SCHEMA
-from backend.database.execution import EXECUTION_SCHEMA, PROBLEM_EPISODE_SCHEMA
+from backend.database.execution import (
+    EXECUTION_SCHEMA,
+    PROBLEM_EPISODE_SCHEMA,
+    PROBLEM_MERGE_SCHEMA,
+)
 from backend.database.external_processing import (
     EXTERNAL_PROCESSING_SCHEMA,
     migrate_dialogue_consents,
@@ -64,7 +68,7 @@ project_write_scope: ContextVar[tuple[str, str | None] | None] = ContextVar(
 )
 
 TABLES = frozenset({"projects", "tasks", "sprints", "ceremonies", "coach_replies"})
-SCHEMA_VERSION = 34
+SCHEMA_VERSION = 35
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS projects (
@@ -510,6 +514,9 @@ class Database:
                            SELECT id FROM discussion_proposals WHERE kind='close'
                        )"""
                 )
+            if version < 35 <= SCHEMA_VERSION:
+                for statement in PROBLEM_MERGE_SCHEMA:
+                    connection.execute(statement)
             if version != SCHEMA_VERSION:
                 connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 

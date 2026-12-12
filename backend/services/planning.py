@@ -21,6 +21,7 @@ from backend.api.result_models import EvidenceWrite, ResultWrite, ReviewWrite
 from backend.api.verification_models import CriticalDecisionWrite
 from backend.config import Settings
 from backend.database.defense import project_completed
+from backend.database.execution import identity_table
 from backend.database.governance import own_project
 from backend.database.launch import candidate_case_id, effective_case_id, participants
 from backend.database.membership import active_role, record_event
@@ -745,19 +746,24 @@ class PlanningService:
             conn = repo.connection
             _acting_member(conn, project, actor)
             task = _require_working_task(conn, project, task_id)
+            identity = identity_table(conn, project)
             row = conn.execute(
-                """SELECT coalesce(r.canonical_id,b.id),r.previous_id,b.resolved_at IS NOT NULL
-                   FROM task_blockers b LEFT JOIN problem_recurrences r ON r.episode_id=b.id
+                f"""SELECT i.canonical_id,i.episode_id,r.previous_id,NOT EXISTS (
+                       SELECT 1 FROM {identity} alias JOIN task_blockers b2 ON b2.id=alias.id
+                       WHERE alias.project_id=b.project_id AND alias.episode_id=i.episode_id
+                       AND b2.resolved_at IS NULL
+                   ) FROM task_blockers b JOIN {identity} i ON i.id=b.id
+                   LEFT JOIN problem_recurrences r ON r.episode_id=i.episode_id
                    WHERE b.id=? AND b.project_id=? AND b.task_id=? AND b.plan_id=?""",
                 (episode, project, task_id, task["plan_id"]),
             ).fetchone()
             if row is None:
                 raise not_found("Рабочая проблема")
             return {
-                "episode_id": episode,
+                "episode_id": row[1],
                 "canonical_id": row[0],
-                "previous_id": row[1],
-                "resolved": bool(row[2]),
+                "previous_id": row[2],
+                "resolved": bool(row[3]),
             }
 
     def direction_evidence(self, project: str, actor: str, token: str | None) -> list[dict]:

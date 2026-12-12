@@ -6,6 +6,7 @@ from sqlite3 import Connection
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from backend.api.execution_models import Action, BlockerWrite, ProblemObservation
+from backend.database.execution import identity_table
 from backend.database.membership import record_event
 from backend.database.store import Repository
 from backend.services.critical_review import signed_is_current
@@ -395,22 +396,33 @@ def observe_problem(
     at: str,
 ) -> tuple[str, str]:
     project = task["project_id"]
+    identity = identity_table(conn, project)
     prior = conn.execute(
-        """SELECT b.kind,b.related_task_id,b.resolved_at,coalesce(r.canonical_id,b.id)
-           FROM task_blockers b LEFT JOIN problem_recurrences r ON r.episode_id=b.id
+        f"""SELECT b.kind,b.related_task_id,i.canonical_id,i.episode_id
+           FROM task_blockers b JOIN {identity} i ON i.id=b.id
            WHERE b.id=? AND b.project_id=? AND b.task_id=? AND b.plan_id=?""",
         (episode, project, task["id"], task["plan_id"]),
     ).fetchone()
     if prior is None:
         raise not_found("Рабочая проблема")
-    kind, related, resolved, canonical = prior
+    kind, related, canonical, effective_episode = prior
+    active = conn.execute(
+        f"""SELECT DISTINCT i.episode_id FROM {identity} i
+            JOIN task_blockers b ON b.id=i.id
+            WHERE i.project_id=? AND i.canonical_id=? AND b.resolved_at IS NULL""",
+        (project, canonical),
+    ).fetchall()
     if command.relationship == "same_episode":
-        if resolved is not None:
+        if not any(row[0] == effective_episode for row in active):
             raise DomainError("blocker_not_active", "Эпизод уже устранён.")
         return "blocker_observed", episode
-    if resolved is None:
+    if active:
         raise DomainError("episode_still_open", "Эта проблема ещё не устранена.")
-    if conn.execute("SELECT 1 FROM problem_recurrences WHERE previous_id=?", (episode,)).fetchone():
+    if conn.execute(
+        f"""SELECT 1 FROM problem_recurrences r JOIN {identity} i ON i.id=r.previous_id
+            WHERE i.project_id=? AND i.episode_id=?""",
+        (project, effective_episode),
+    ).fetchone():
         raise DomainError("episode_superseded", "Для проблемы уже зарегистрирован новый эпизод.")
     next_episode = add_blocker(
         conn,
@@ -425,7 +437,8 @@ def observe_problem(
         at,
     )
     conn.execute(
-        "INSERT INTO problem_recurrences VALUES (?,?,?)", (next_episode, canonical, episode)
+        "INSERT INTO problem_recurrences VALUES (?,?,?)",
+        (next_episode, canonical, effective_episode),
     )
     return "blocker_recurred", next_episode
 

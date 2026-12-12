@@ -203,7 +203,7 @@ def test_lifecycle_v26_ddl_rollback(settings, monkeypatch):
         ).fetchone()
     db.initialize()
     with db.transaction() as repo:
-        assert repo.connection.execute("PRAGMA user_version").fetchone() == (34,)
+        assert repo.connection.execute("PRAGMA user_version").fetchone() == (35,)
         assert repo.connection.execute("PRAGMA foreign_key_check").fetchall() == []
 
 

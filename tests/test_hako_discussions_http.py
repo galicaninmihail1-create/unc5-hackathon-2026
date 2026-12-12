@@ -964,3 +964,203 @@ def test_forced_removal_and_late_ballot_cannot_restore_history(settings):
             ).status_code
             == 409
         )
+
+
+def test_human_problem_merge_retains_hold_and_requires_resolution_of_all_reports(settings):
+    from test_execution import route
+    from test_governance import activate_collective, offer, votes
+
+    app = create_app(settings)
+    with browser(app) as lead, browser(app) as member, browser(app) as peer:
+        register(lead, "lead")
+        register(member, "member")
+        register(peer, "peer")
+        path, _, (root, child) = materialize(lead, member=member)
+        joined(lead, peer, path)
+        root_url, child_url = route(path, root), route(path, child)
+        primary = require(add(lead, root_url, 1, "Original report", key="root"), 200)
+        duplicate = require(add(lead, child_url, 1, "Same affected integration", key="child"), 200)
+        first = next(b["id"] for b in primary["execution"]["blockers"] if b["source"] == "manual")
+        second = next(
+            b["id"] for b in duplicate["execution"]["blockers"] if b["source"] == "manual"
+        )
+        team = {
+            row["role"]: row["id"]
+            for row in require(lead.get(path + "/members"), 200)
+            if row["role"] == "teamlead"
+        }
+        target = next(
+            row["id"]
+            for row in require(member.get(path + "/members"), 200)
+            if row["user_id"] == require(member.get("/api/v1/auth/me"), 200)["id"]
+        )
+        proposals = path + "/discussion-proposals"
+        require(
+            write(
+                lead,
+                proposals,
+                "start",
+                problem_id=first,
+                invitee_ids=[target],
+                intent="propose_and_join",
+            ),
+            202,
+        )
+        received = require(member.get(proposals), 200)[0]
+        accepted = require(
+            write(
+                member,
+                f"{proposals}/{received['id']}/decisions",
+                "accept",
+                semantic_version=1,
+                expected_decision_version=0,
+                action="accept",
+            ),
+            200,
+        )
+        group = path + "/discussions/" + accepted["discussion_id"]
+        lead_view = require(lead.get(group), 200)
+        require(
+            write(
+                lead,
+                group + "/close-proposals",
+                "close",
+                expected_roster_version=lead_view["version"],
+            ),
+            201,
+        )
+        period = require(member.get(group), 200)["admission_id"]
+        assert (
+            write(
+                lead,
+                group + "/removals",
+                "remove",
+                basis="communication",
+                expected_period=period,
+                target_id=target,
+                reason="Verified issue",
+            ).status_code
+            == 204
+        )
+        assert require(lead.get(group), 200)["hold"] is True
+
+        governance = path + "/governance"
+        parties = [lead, member, peer]
+        assert activate_collective(parties, governance)["status"] == "accepted"
+        info = {
+            "retained_episode_id": second,
+            "duplicate_episode_id": first,
+            "reason": "Both reports reference the same shared integration",
+        }
+        request = offer(lead, governance, "unify", "merge_problem", info)
+        assert request["status"] == "pending"
+        assert (
+            require(lead.get(root_url + f"/blockers/{first}/episode"), 200)["episode_id"] == first
+        )
+        complete = votes(parties, governance, request, ["yes"] * len(parties), "unify")
+        assert complete["status"] == "accepted"
+        assert offer(lead, governance, "unify", "merge_problem", info) == complete
+        first_endpoint = root_url + f"/blockers/{first}"
+        second_endpoint = child_url + f"/blockers/{second}"
+        assert require(lead.get(first_endpoint + "/episode"), 200) == {
+            "episode_id": second,
+            "canonical_id": second,
+            "previous_id": None,
+            "resolved": False,
+        }
+        assert require(lead.get(group), 200)["hold"] is True
+        assert peer.get(group).status_code == 404
+        before = require(peer.get(proposals), 200)
+        assert (
+            require(
+                write(
+                    peer,
+                    proposals,
+                    "new",
+                    problem_id=second,
+                    invitee_ids=[team["teamlead"]],
+                    intent="propose_and_join",
+                ),
+                202,
+            )["status"]
+            == "received"
+        )
+        assert require(peer.get(proposals), 200) == before
+
+        after = require(resolve(lead, root_url, first, 2), 200)
+        assert not require(lead.get(first_endpoint + "/episode"), 200)["resolved"]
+        recur = {
+            "observation": "The original error has returned",
+            "relationship": "confirmed_recurrence",
+            "expected_version": after["version"],
+        }
+        assert write(lead, first_endpoint + "/observations", "not-yet", **recur).status_code == 409
+        require(
+            write(
+                lead,
+                second_endpoint + "/resolve",
+                "clear-child",
+                expected_version=2,
+                reason="Verified correction",
+            ),
+            200,
+        )
+        assert require(lead.get(second_endpoint + "/episode"), 200)["resolved"]
+        working = require(write(lead, first_endpoint + "/observations", "recur", **recur), 200)
+        new = next(b["id"] for b in working["execution"]["blockers"] if b["source"] == "manual")
+        assert (
+            require(lead.get(root_url + f"/blockers/{new}/episode"), 200)["previous_id"] == second
+        )
+        assert (
+            require(
+                write(
+                    peer,
+                    proposals,
+                    "recur",
+                    problem_id=new,
+                    invitee_ids=[team["teamlead"]],
+                    intent="propose_and_join",
+                ),
+                202,
+            )["status"]
+            == "received"
+        )
+        assert require(peer.get(proposals), 200) == before
+
+
+def test_v35_problem_merge_migration_rolls_back_without_changes(settings, monkeypatch):
+    from sqlite3 import OperationalError
+
+    from backend.database import store
+
+    with monkeypatch.context() as old:
+        old.setattr(store, "SCHEMA_VERSION", 34)
+        app = create_app(settings)
+        with browser(app) as lead, browser(app) as member:
+            register(lead, "lead")
+            register(member, "member")
+            path, _, episode = work_issue(lead, member)
+    database = app.state.auth.database
+    with monkeypatch.context() as broken:
+        broken.setattr(store, "PROBLEM_MERGE_SCHEMA", (*store.PROBLEM_MERGE_SCHEMA, "INVALID DDL"))
+        with pytest.raises(OperationalError):
+            database.initialize()
+    with database.transaction() as repo:
+        conn = repo.connection
+        assert conn.execute("PRAGMA user_version").fetchone() == (34,)
+        assert not conn.execute(
+            "SELECT 1 FROM sqlite_schema WHERE name='problem_merges'"
+        ).fetchone()
+        assert conn.execute("SELECT id FROM task_blockers").fetchall() == [(episode,)]
+    database.initialize()
+    database.initialize()
+    with database.transaction() as repo:
+        conn = repo.connection
+        assert conn.execute("PRAGMA user_version").fetchone() == (35,)
+        assert conn.execute(
+            "SELECT project_id,id,canonical_id,episode_id FROM problem_identity"
+        ).fetchall() == [
+            (path.rsplit("/", 1)[-1], episode, episode, episode),
+        ]
+        assert conn.execute("PRAGMA quick_check").fetchone() == ("ok",)
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []

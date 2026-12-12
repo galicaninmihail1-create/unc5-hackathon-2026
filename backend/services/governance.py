@@ -16,6 +16,7 @@ from backend.api.governance_models import (
     GovernanceCalendarReplan,
     GovernanceGrant,
     GovernanceModeChange,
+    GovernanceProblemMerge,
     GovernanceRecipient,
     GovernanceReplan,
     GovernanceResponsibility,
@@ -55,6 +56,7 @@ PAYLOADS = {
     "architecture": TechnicalApproval,
     "plan": ApprovePlan,
     "appoint_reviewer": GovernanceReviewer,
+    "merge_problem": GovernanceProblemMerge,
 }
 
 
@@ -93,6 +95,10 @@ def _normalized(kind, payload):
         raise DomainError(
             "invalid_governance_payload", "Проверьте параметры решения.", 422
         ) from None
+    if kind == "merge_problem":
+        from backend.ai.hako_context import check_material
+
+        check_material(model.reason)
     return model.model_dump(mode="json") | extra
 
 
@@ -137,6 +143,10 @@ def _electorate(conn, project, kind, payload):
 
 
 def _decision_source(conn, project, kind, payload):
+    if kind == "merge_problem":
+        from backend.services import problem_merges
+
+        return problem_merges.source(conn, project, payload)
     if kind in {"finalize_project", "archive_project"}:
         from backend.services import epilogue
 
@@ -738,6 +748,10 @@ class GovernanceService:
             grant = _grant(conn, project, payload["delegation_id"])
             self._revoke(conn, project, grant, state, now)
             return grant["id"]
+        if kind == "merge_problem":
+            from backend.services import problem_merges
+
+            return problem_merges.apply(conn, project, payload, row["id"])
         if kind == "archive_project":
             from backend.services import epilogue
 

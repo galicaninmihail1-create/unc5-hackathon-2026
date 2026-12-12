@@ -31,6 +31,7 @@ Kind = Literal[
     "plan",
     "replan",
     "appoint_reviewer",
+    "merge_problem",
 ]
 CoordinatorAction = Literal[
     "requirements",
@@ -95,6 +96,12 @@ class GovernanceCalendarReplan(LobbyModel):
 class GovernanceReviewer(GovernanceRecipient):
     dispute_id: UUID
     expected_version: Version
+
+
+class GovernanceProblemMerge(LobbyModel):
+    retained_episode_id: UUID
+    duplicate_episode_id: UUID
+    reason: Reason
 
 
 class GovernanceProposalWrite(LobbyModel):

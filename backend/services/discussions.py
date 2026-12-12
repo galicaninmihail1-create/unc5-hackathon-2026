@@ -5,6 +5,7 @@ from datetime import UTC, datetime
 from sqlite3 import Connection, Row
 from uuid import uuid4
 
+from backend.database.execution import identity_table
 from backend.database.store import encode
 from backend.services import governance_policy, sync_feed, sync_publish
 from backend.services.errors import DomainError, not_found
@@ -33,12 +34,16 @@ def _team(conn: Connection, project: str) -> dict[str, int]:
 
 
 def _working_problem(conn: Connection, project: str, issue: str) -> Row | None:
+    identity = identity_table(conn, project)
     return conn.execute(
-        """SELECT b.id,b.task_id,b.kind,b.description,coalesce(r.canonical_id,b.id) AS canonical_id
+        f"""SELECT b.id,b.task_id,b.kind,b.description,i.canonical_id
            FROM task_blockers b JOIN plan_versions p
-           ON p.id=b.plan_id AND p.project_id=b.project_id
-           LEFT JOIN problem_recurrences r ON r.episode_id=b.id
-           WHERE b.id=? AND b.project_id=? AND b.resolved_at IS NULL AND p.state='approved'""",
+           ON p.id=b.plan_id AND p.project_id=b.project_id JOIN {identity} i ON i.id=b.id
+           WHERE b.id=? AND b.project_id=? AND p.state='approved' AND EXISTS (
+               SELECT 1 FROM {identity} source JOIN task_blockers report ON report.id=source.id
+               WHERE source.project_id=b.project_id AND source.episode_id=i.episode_id
+                 AND report.resolved_at IS NULL
+           )""",
         (issue, project),
     ).fetchone()
 
@@ -50,16 +55,16 @@ def _issue(conn: Connection, project: str, issue: str) -> None:
 
 def _blocked_by_related_discussion(conn: Connection, project: str, issue: str) -> bool:
     """Defer ambiguous reports in the same working scope while a dispute is open."""
+    identity = identity_table(conn, project)
     candidates = conn.execute(
-        """SELECT g.id,g.state,
-                  coalesce(current.canonical_id,b.id)=coalesce(prior.canonical_id,old.id)
+        f"""SELECT g.id,g.state,current.canonical_id=prior.canonical_id
            FROM task_blockers b JOIN task_blockers old
            ON old.project_id=b.project_id AND old.id<>b.id
            JOIN discussions g ON g.project_id=old.project_id AND g.issue_id=old.id
-           LEFT JOIN problem_recurrences current ON current.episode_id=b.id
-           LEFT JOIN problem_recurrences prior ON prior.episode_id=old.id
+           JOIN {identity} current ON current.id=b.id
+           JOIN {identity} prior ON prior.id=old.id
            WHERE b.id=? AND b.project_id=? AND (
-               coalesce(current.canonical_id,b.id)=coalesce(prior.canonical_id,old.id)
+               current.canonical_id=prior.canonical_id
                OR (old.task_id=b.task_id AND old.kind=b.kind
                    AND old.related_task_id IS b.related_task_id))""",
         (issue, project),
@@ -67,6 +72,21 @@ def _blocked_by_related_discussion(conn: Connection, project: str, issue: str) -
     return any(
         (same_problem and state in {"active", "restricted"}) or _held(conn, group)
         for group, state, same_problem in candidates
+    )
+
+
+def _contains_prior_group(conn: Connection, project: str, issue: str) -> bool:
+    identity = identity_table(conn, project)
+    return (
+        conn.execute(
+            f"""SELECT 1 FROM {identity} current
+            JOIN {identity} prior ON prior.project_id=current.project_id
+              AND prior.episode_id=current.episode_id
+            JOIN discussions g ON g.project_id=prior.project_id AND g.issue_id=prior.id
+            WHERE current.project_id=? AND current.id=? LIMIT 1""",
+            (project, issue),
+        ).fetchone()
+        is not None
     )
 
 
@@ -243,7 +263,9 @@ def propose(
     ).fetchone()
     kind = "reopen" if reopen else "create"
     joinable_archive = existing is not None and existing["state"] in {"archived", "restricted"}
-    if (reopen and not joinable_archive) or (not reopen and existing is not None):
+    if (reopen and not joinable_archive) or (
+        not reopen and _contains_prior_group(conn, project, issue)
+    ):
         return receipt
     if existing is not None:
         if not _can_reopen(conn, existing["id"], invitees | {member}) or any(
@@ -253,10 +275,13 @@ def propose(
             return receipt
     if _blocked_by_related_discussion(conn, project, issue):
         return receipt
+    identity = identity_table(conn, project)
     if conn.execute(
-        """SELECT 1 FROM discussion_proposals
-           WHERE project_id=? AND kind=? AND scope_key=? AND state='pending'""",
-        (project, kind, issue),
+        f"""SELECT 1 FROM discussion_proposals p JOIN {identity} prior ON prior.id=p.issue_id
+            JOIN {identity} current ON current.episode_id=prior.episode_id
+            WHERE p.project_id=? AND p.kind=? AND p.state='pending' AND p.expires_at>?
+              AND current.id=? LIMIT 1""",
+        (project, kind, now, issue),
     ).fetchone():
         return receipt
     conn.execute(
@@ -313,19 +338,19 @@ def invitation(conn: Connection, project: str, actor: str, proposal_id: str, now
 def _admission_allowed(conn: Connection, project: str, group: str, member: str) -> bool:
     # A justified removal releases the group hold and preserves the exclusion.
     # Membership renewals must preserve the exclusion of the same person.
+    identity = identity_table(conn, project)
     return (
         conn.execute(
-            """SELECT 1 FROM discussion_moderation d
+            f"""SELECT 1 FROM discussion_moderation d
            JOIN project_memberships excluded ON excluded.id=d.target_id
            JOIN project_memberships candidate ON candidate.user_id=excluded.user_id
            JOIN discussions active ON active.id=? AND active.project_id=d.project_id
            JOIN discussions origin ON origin.id=d.discussion_id
-           LEFT JOIN problem_recurrences current ON current.episode_id=active.issue_id
-           LEFT JOIN problem_recurrences prior ON prior.episode_id=origin.issue_id
+           JOIN {identity} current ON current.id=active.issue_id
+           JOIN {identity} prior ON prior.id=origin.issue_id
            LEFT JOIN discussion_dispute_reviews r ON r.dispute_id=d.id
            WHERE d.project_id=? AND candidate.id=?
-             AND coalesce(current.canonical_id,active.issue_id)
-                 =coalesce(prior.canonical_id,origin.issue_id)
+             AND current.canonical_id=prior.canonical_id
              AND candidate.project_id=d.project_id
              AND (r.verdict IS NOT 'unjustified' OR EXISTS (
                  SELECT 1 FROM discussion_dispute_materials m
@@ -399,7 +424,10 @@ def decide(
         raise DomainError("proposal_not_open", "Предложение больше не принимает решения.")
     if proposal["kind"] in {"create", "reopen"} and not late_accept:
         _issue(conn, project, proposal["issue_id"])
-        if _blocked_by_related_discussion(conn, project, proposal["issue_id"]):
+        issue = proposal["issue_id"]
+        if _blocked_by_related_discussion(conn, project, issue) or (
+            proposal["kind"] == "create" and _contains_prior_group(conn, project, issue)
+        ):
             raise DomainError("proposal_not_open", "Предложение больше не принимает решения.")
     if late_accept and view["decision"] == "accept":
         raise DomainError("proposal_not_open", "Используйте выход из обсуждения.")
