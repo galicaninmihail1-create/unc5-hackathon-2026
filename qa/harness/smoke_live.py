@@ -266,6 +266,47 @@ def plan_content(owner: str, reviewer: str, req: str) -> dict:
     }
 
 
+def technical_resource(kind: str, name: str, **details) -> dict:
+    return {"kind": kind, "name": name, "description": f"QA technical scope for {name}"} | details
+
+
+def technical_publish(
+    session: httpx.Client,
+    path: str,
+    key: str,
+    data: dict,
+    *,
+    resource: str | None = None,
+    version: int = 0,
+) -> dict:
+    url = path + "/technical-workspace/resources"
+    if resource:
+        url += f"/{resource}/revisions"
+    draft = require(
+        session.post(
+            url,
+            headers={"Idempotency-Key": key},
+            json={"expected_version": version, "reason": "QA technical review", "data": data},
+        ),
+        201,
+        key + " draft",
+    ).json()
+    approved = require(
+        session.post(
+            path + "/technical-workspace/resources/" + draft["resource_id"] + "/approve",
+            headers={"Idempotency-Key": key + "-approve"},
+            json={
+                "expected_version": draft["version"],
+                "revision_id": draft["id"],
+                "reason": "QA technical review",
+            },
+        ),
+        200,
+        key + " approve",
+    ).json()
+    return approved
+
+
 def run_flow(base: str, checks: list[dict]) -> None:
     lead, member, mentor, outsider = (client(base) for _ in range(4))
 
@@ -833,6 +874,183 @@ def run_flow(base: str, checks: list[dict]) -> None:
             "memory_acl_and_manual_mode",
             memory == [] and mentor.get(path + "/memory").status_code == 403,
             {"memory": memory, "mentor": mentor.get(path + "/memory").status_code},
+        )
+    )
+
+    idea = {
+        "problem": "Teams lose decisions",
+        "target_audience": "Novice hackathon teams",
+        "ideal_result": "Every decision is visible",
+        "selected_idea": "A shared decision log",
+        "value": "Less repeated work",
+    }
+    first_artifact = require(
+        lead.put(path + "/artifacts/idea", json={"data": idea, "expected_version": 0}),
+        200,
+        "idea artifact create",
+    ).json()
+    stale_artifact = lead.put(path + "/artifacts/idea", json={"data": idea, "expected_version": 0})
+    second_artifact = require(
+        lead.put(
+            path + "/artifacts/idea",
+            json={"data": idea | {"value": "One visible source of truth"}, "expected_version": 1},
+        ),
+        200,
+        "idea artifact update",
+    ).json()
+    read_artifact = require(lead.get(path + "/artifacts/idea"), 200, "idea artifact read")
+    checks.append(
+        expect(
+            "artifact_version_conflict",
+            first_artifact["version"] == 1
+            and second_artifact["version"] == 2
+            and stale_artifact.status_code == 409
+            and error_code(stale_artifact) == "version_conflict"
+            and read_artifact.json()["data"]["value"] == "One visible source of truth",
+            {
+                "versions": [first_artifact["version"], second_artifact["version"]],
+                "stale_status": stale_artifact.status_code,
+                "stale_code": error_code(stale_artifact),
+            },
+        )
+    )
+
+    own_skills = require(member.get(path + "/skills/me"), 200, "own skills").json()
+    team_skills = require(lead.get(path + "/skills"), 200, "team skills").json()
+    checks.append(
+        expect(
+            "skills_scope",
+            own_skills["version"] >= 1
+            and {row["membership_id"] for row in team_skills} == {owner, reviewer}
+            and all("private_constraints" not in row["data"] for row in team_skills)
+            and mentor.get(path + "/skills").status_code == 403,
+            {
+                "own_version": own_skills["version"],
+                "team_members": sorted(row["membership_id"] for row in team_skills),
+                "mentor_team_skills": mentor.get(path + "/skills").status_code,
+            },
+        )
+    )
+
+    tech_baseline = require(lead.get(path + "/snapshot"), 200, "technical baseline").json()
+    producer = technical_publish(
+        lead,
+        path,
+        "tech-producer",
+        technical_resource(
+            "component",
+            "Producer",
+            owner_id=owner,
+            technologies=["Python"],
+            responsibilities=["Serve the API"],
+        ),
+    )
+    consumer = technical_publish(
+        lead,
+        path,
+        "tech-consumer",
+        technical_resource(
+            "component",
+            "Consumer",
+            owner_id=reviewer,
+            technologies=["React"],
+            responsibilities=["Read the API"],
+        ),
+    )
+    workspace = technical_publish(
+        lead,
+        path,
+        "tech-workspace",
+        technical_resource(
+            "workspace",
+            "Shared workspace",
+            integration_owner_id=reviewer,
+            components=[producer["resource_id"], consumer["resource_id"]],
+            stack=["FastAPI", "React"],
+        ),
+    )
+    contract_data = technical_resource(
+        "contract",
+        "Exchange contract",
+        interface_type="http",
+        owner_id=owner,
+        providers=[producer["resource_id"]],
+        consumers=[consumer["resource_id"]],
+        task_ids=[root_task["id"]],
+        http={"method": "GET", "path": "/value", "response": "JSON integer"},
+    )
+    contract = technical_publish(lead, path, "tech-contract", contract_data)
+    artifact = technical_publish(
+        lead,
+        path,
+        "tech-artifact",
+        technical_resource(
+            "artifact",
+            "Prototype",
+            resource_type="prototype",
+            version_label="1",
+            component_id=producer["resource_id"],
+            commit_hash="a" * 40,
+        ),
+    )
+    overview = require(lead.get(path + "/technical-workspace"), 200, "technical overview").json()
+    contract_state = require(
+        lead.get(path + "/technical-workspace/resources/" + contract["resource_id"]),
+        200,
+        "technical contract state",
+    ).json()
+    approved_contract = contract_state["approved"]
+    changed_contract = technical_publish(
+        lead,
+        path,
+        "tech-contract-v2",
+        contract_data
+        | {
+            "breaking": True,
+            "compatibility_notes": "The consumer must read a string",
+            "adaptation": "Update the consumer parser",
+            "http": {"method": "GET", "path": "/value", "response": "JSON string"},
+        },
+        resource=approved_contract["resource_id"],
+        version=approved_contract["version"],
+    )
+    impact = require(
+        lead.get(path + "/technical-workspace/revisions/" + changed_contract["id"] + "/impact"),
+        200,
+        "technical impact",
+    ).json()
+    lead_tech = require(lead.get(path + "/technical-workspace"), 200, "lead technical view").json()
+    member_tech = require(
+        member.get(path + "/technical-workspace"), 200, "member technical view"
+    ).json()
+    tech_feed = require(
+        lead.get(path + "/events", params={"after": tech_baseline["cursor"]}),
+        200,
+        "technical events",
+    ).json()
+    tech_events = [
+        event["kind"] for event in tech_feed["events"] if event["kind"].startswith("technical_")
+    ]
+    kinds = {row["kind"] for row in overview["resources"]}
+    checks.append(
+        expect(
+            "technical_workspace_and_resync",
+            overview["workspace"] is not None
+            and workspace["state"] == "approved"
+            and artifact["state"] == "approved"
+            and {"component", "contract", "artifact"} <= kinds
+            and changed_contract["version"] > approved_contract["version"]
+            and str(root_task["id"]) in {str(value) for value in impact["task_ids"]}
+            and lead_tech["context_fingerprint"] == member_tech["context_fingerprint"]
+            and bool(tech_events),
+            {
+                "kinds": sorted(kinds),
+                "contract_version": [approved_contract["version"], changed_contract["version"]],
+                "impact_tasks": impact["task_ids"],
+                "same_fingerprint": lead_tech["context_fingerprint"]
+                == member_tech["context_fingerprint"],
+                "events": tech_events,
+            },
         )
     )
 

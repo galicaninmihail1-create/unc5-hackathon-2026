@@ -71,16 +71,17 @@
 
 | Файл | Содержание |
 |---|---|
-| `qa/evidence/SMOKE_LIVE.json` | 20 проверок, `product_base=0f2a2d7`, `status=PASS` |
+| `qa/evidence/SMOKE_LIVE.json` | 23 проверки, `product_base=0f2a2d7`, `status=PASS` |
 | `qa/evidence/CAPABILITY_MAP.csv` | 99 строк: HTTP/LOGICAL_ONLY/ABSENT/NOT_RUN |
 | `qa/evidence/CAPABILITY_MAP_SUMMARY.txt` | сводка карты |
 | `qa/evidence/CAPABILITY_PROBE.txt` | runtime probe auth/CSRF |
 | `qa/evidence/FIXTURE_COVERAGE.csv` | покрытие fixtures по Q-кейсам |
-| `qa/evidence/browser/E2E_RESULT.json` | 5 наблюдений, `status=BLOCKED` |
+| `qa/evidence/browser/E2E_RESULT.json` | 7 наблюдений, `status=BLOCKED` |
 | `qa/evidence/browser/01_landing.png` | landing |
 | `qa/evidence/browser/02_projects_unauth.png` | 401 + «Войдите в аккаунт» |
 | `qa/evidence/browser/03_projects_authenticated.png` | 200 после регистрации |
 | `qa/evidence/browser/04_create_csrf_error.png` | 403 CSRF alert |
+| `qa/evidence/browser/05_mobile_landing.png` | landing 390×844 без overflow |
 
 Скриншоты обезличены, viewport 1440×960, headless Chromium.
 
@@ -92,7 +93,7 @@
 | `qa/TEST_RESULTS/02_frontend_build.log` + `.meta.txt` | offline, typecheck/build |
 | `qa/TEST_RESULTS/03_contract_fixtures.log` + `.meta.txt` | fixture, 243 passed |
 | `qa/TEST_RESULTS/04_smoke_live.log` + `.meta.txt` | live HTTP, 20 PASS |
-| `qa/TEST_RESULTS/05_browser_e2e.log` + `.meta.txt` | browser, 5 PASS / BLOCKED |
+| `qa/TEST_RESULTS/05_browser_e2e.log` + `.meta.txt` | browser, 7 PASS / BLOCKED |
 
 ## 7. Чего в поставке нет
 

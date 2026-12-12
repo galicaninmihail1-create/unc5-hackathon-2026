@@ -60,7 +60,7 @@ fixtures и отсутствия квот/секретов, а не работа
 
 Скрипт сам поднимает `uvicorn` на свободном порту с временной SQLite,
 работает двумя независимыми сессиями и удаляет БД после прогона.
-Ожидание на базе: exit 0, **20 проверок PASS**.
+Ожидание на базе: exit 0, **23 проверки PASS**.
 Evidence: `qa/evidence/SMOKE_LIVE.json`; лог: `qa/TEST_RESULTS/04_smoke_live.log`.
 
 Что проверяется: health, 401 без сессии, 403 без CSRF, создание проекта,
@@ -94,7 +94,7 @@ AUTH_SECURE_COOKIE=false AI_DISABLED=true HAKO_ENABLED=false \
 
 Скрипт требует свободные порты **8000** и **5173**; сам поднимает uvicorn и
 Vite, снимает скриншоты и сетевые ответы. Ожидание на базе: exit 0,
-5 наблюдений PASS, итоговый статус **BLOCKED** — это подтверждение блокера,
+7 наблюдений PASS, итоговый статус **BLOCKED** — это подтверждение блокера,
 а не успешный продуктовый E2E.
 
 Причина: у frontend нет экрана входа и заголовка `X-Hakai-CSRF`; создание
@@ -131,8 +131,8 @@ rm -f qa/evidence/SMOKE_LIVE.json qa/evidence/browser/*.png qa/evidence/browser/
 
 - `pytest -q` — exit 0;
 - `pytest qa/harness -q` — exit 0;
-- `smoke_live.py` — exit 0, все 20 проверок PASS;
-- `browser_e2e.py` — 5 наблюдений PASS и подтверждённый BLOCKED **или**
+- `smoke_live.py` — exit 0, все 23 проверки PASS;
+- `browser_e2e.py` — 7 наблюдений PASS и подтверждённый BLOCKED **или**
   полноценный E2E после устранения D-002;
 - `git diff --check` — без ошибок;
 - в логах и evidence нет секретов, `.env`, реальных БД и персональных данных;

@@ -17,5 +17,8 @@ PASS  snapshot_matches_work_state
 PASS  events_cursor_contract
 PASS  threads_and_privacy
 PASS  memory_acl_and_manual_mode
+PASS  artifact_version_conflict
+PASS  skills_scope
+PASS  technical_workspace_and_resync
 PASS  logout_invalidates_session
-20 checks, status=PASS, evidence=qa/evidence/SMOKE_LIVE.json
+23 checks, status=PASS, evidence=qa/evidence/SMOKE_LIVE.json

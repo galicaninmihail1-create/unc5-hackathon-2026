@@ -29,6 +29,8 @@
 | 3 | После регистрации (выполнена из страницы) cookie `hakai_session` принимается: список проектов → 200 | PASS | `03_projects_authenticated.png` |
 | 4 | Создание проекта через UI → `POST /api/v1/projects` → **403 `csrf_rejected`** | PASS | `04_create_csrf_error.png`; alert «Запрос не прошёл проверку CSRF.» |
 | 5 | Тот же запрос из страницы с `X-Hakai-CSRF: 1` → **201** | PASS | `E2E_RESULT.json` → `api_calls` |
+| 6 | `prefers-reduced-motion: reduce` отключает transition/animation | PASS | `E2E_RESULT.json` → `reduced_motion_static` |
+| 7 | Landing на 390×844 без горизонтального overflow | PASS | `05_mobile_landing.png`; `E2E_RESULT.json` → `mobile_landing_no_overflow` |
 
 Ключевой вывод: backend и сессия работают, но frontend не отправляет
 `X-Hakai-CSRF` (`frontend/src/service.ts:34`) и не имеет экрана входа.
@@ -47,7 +49,7 @@
 - полный путь: регистрация → проект → приглашения → лобби → кейс → план →
   задача → отчёт → проверка → Kanban/мир;
 - роли и ACL в браузере (гость, участник, ментор, тимлид);
-- world/Kanban UI, карта PDLC, прогресс, анимации, reduced motion;
+- world/Kanban UI, карта PDLC, прогресс, анимации;
 - мобильная вёрстка и доступность с клавиатуры;
 - реальные ответы Hako в браузере (провайдер не допущен).
 

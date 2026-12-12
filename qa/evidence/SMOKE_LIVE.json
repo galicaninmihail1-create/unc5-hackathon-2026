@@ -1,9 +1,9 @@
 {
-  "generated_at": "2026-12-12T04:07:37+00:00",
-  "harness_commit": "65ac2386ca358bcd4952c057a729968744683eb2",
+  "generated_at": "2026-12-12T04:17:48+00:00",
+  "harness_commit": "70ef9f72770321c9ae4cea1249019d90d4de395e",
   "product_base": "0f2a2d7cd854813fc4fbee1268580b13c4d5d797",
-  "base_url": "http://127.0.0.1:53135",
-  "server_command": "/Users/andrekravitz/Documents/workplace/unc5-hackathon-2026/.venv/bin/python -m uvicorn backend.main:app --host 127.0.0.1 --port 53135",
+  "base_url": "http://127.0.0.1:53466",
+  "server_command": "/Users/andrekravitz/Documents/workplace/unc5-hackathon-2026/.venv/bin/python -m uvicorn backend.main:app --host 127.0.0.1 --port 53466",
   "environment": {
     "AUTH_SECURE_COOKIE": "false",
     "AI_DISABLED": "true",
@@ -68,7 +68,7 @@
       "name": "concept_human_selection",
       "status": "PASS",
       "detail": [
-        "b28db961-20ad-459c-bb1e-d9e36ea03889"
+        "b3c4efdb-bb8a-4487-97af-203ea97aa82b"
       ]
     },
     {
@@ -95,7 +95,7 @@
       "name": "plan_approved_and_readable",
       "status": "PASS",
       "detail": {
-        "approved": "98cd934d-da3f-4f77-828e-c3e526e0bc5d",
+        "approved": "6b11b525-884c-4728-a123-4b23e6b8a3db",
         "tasks": 2
       }
     },
@@ -186,6 +186,65 @@
       }
     },
     {
+      "name": "artifact_version_conflict",
+      "status": "PASS",
+      "detail": {
+        "versions": [
+          1,
+          2
+        ],
+        "stale_status": 409,
+        "stale_code": "version_conflict"
+      }
+    },
+    {
+      "name": "skills_scope",
+      "status": "PASS",
+      "detail": {
+        "own_version": 1,
+        "team_members": [
+          "12c10b82-febb-4f56-85f5-ecadce35c086",
+          "9ae52931-bed1-4dba-b717-d8376b96e458"
+        ],
+        "mentor_team_skills": 403
+      }
+    },
+    {
+      "name": "technical_workspace_and_resync",
+      "status": "PASS",
+      "detail": {
+        "kinds": [
+          "artifact",
+          "component",
+          "contract",
+          "workspace"
+        ],
+        "contract_version": [
+          1,
+          2
+        ],
+        "impact_tasks": [
+          "8425c916-c912-4dae-a552-8523280ef5b6",
+          "cdb5a098-05a2-446e-ac7e-bb46562e8d64"
+        ],
+        "same_fingerprint": true,
+        "events": [
+          "technical_component_draft",
+          "technical_component_approved",
+          "technical_component_draft",
+          "technical_component_approved",
+          "technical_workspace_draft",
+          "technical_workspace_approved",
+          "technical_contract_draft",
+          "technical_contract_approved",
+          "technical_artifact_draft",
+          "technical_artifact_approved",
+          "technical_contract_draft",
+          "technical_contract_approved"
+        ]
+      }
+    },
+    {
       "name": "logout_invalidates_session",
       "status": "PASS",
       "detail": 401
@@ -198,5 +257,5 @@
     "team size boundaries 2/6/20/50/51 and concurrent operations",
     "backup/restore, retention and tombstone policy"
   ],
-  "server_log_tail": " HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53144 - \"GET /api/v1/projects/dd06e8ca-6f4e-4c4f-8ae8-9ea54f9a2b34/plan/tasks/8d66d581-f946-4c1e-bdc6-d45197fc0989 HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53144 - \"POST /api/v1/projects/dd06e8ca-6f4e-4c4f-8ae8-9ea54f9a2b34/plan/tasks/98eb07c1-6583-4477-9fee-2b060659b78f/results HTTP/1.1\" 201 Created\nINFO:     127.0.0.1:53144 - \"POST /api/v1/projects/dd06e8ca-6f4e-4c4f-8ae8-9ea54f9a2b34/results/fecf6794-2cfe-41e9-b946-fdb1eced8253/evidence HTTP/1.1\" 201 Created\nINFO:     127.0.0.1:53144 - \"POST /api/v1/projects/dd06e8ca-6f4e-4c4f-8ae8-9ea54f9a2b34/results/fecf6794-2cfe-41e9-b946-fdb1eced8253/evidence HTTP/1.1\" 201 Created\nINFO:     127.0.0.1:53144 - \"POST /api/v1/projects/dd06e8ca-6f4e-4c4f-8ae8-9ea54f9a2b34/plan/tasks/98eb07c1-6583-4477-9fee-2b060659b78f/transitions HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53145 - \"POST /api/v1/projects/dd06e8ca-6f4e-4c4f-8ae8-9ea54f9a2b34/results/fecf6794-2cfe-41e9-b946-fdb1eced8253/reviews HTTP/1.1\" 201 Created\nINFO:     127.0.0.1:53144 - \"GET /api/v1/projects/dd06e8ca-6f4e-4c4f-8ae8-9ea54f9a2b34/results/fecf6794-2cfe-41e9-b946-fdb1eced8253/critical-review HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53145 - \"POST /api/v1/projects/dd06e8ca-6f4e-4c4f-8ae8-9ea54f9a2b34/plan/tasks/98eb07c1-6583-4477-9fee-2b060659b78f/transitions HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53144 - \"GET /api/v1/projects/dd06e8ca-6f4e-4c4f-8ae8-9ea54f9a2b34/plan/tasks/8d66d581-f946-4c1e-bdc6-d45197fc0989 HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53144 - \"GET /api/v1/projects/dd06e8ca-6f4e-4c4f-8ae8-9ea54f9a2b34/snapshot HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53144 - \"GET /api/v1/projects/dd06e8ca-6f4e-4c4f-8ae8-9ea54f9a2b34/work-state HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53144 - \"GET /api/v1/projects/dd06e8ca-6f4e-4c4f-8ae8-9ea54f9a2b34/events?after=J3NPsCrZhPHSSpT0TcpX3cpIdt-ty9HKAA2DzsoHzpVbMSwiZGQwNmU4Y2EtNmY0ZS00YzRmLThhZTgtOWVhNTRmOWEyYjM0IiwiOGEwZDUyNzgtMjhiMC00OGJiLTkzZmMtY2VhYTEwYzM3YzY3IiwidGVhbWxlYWQiLDAsMjcsMTVd HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53145 - \"GET /api/v1/projects/dd06e8ca-6f4e-4c4f-8ae8-9ea54f9a2b34/threads HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53145 - \"POST /api/v1/projects/dd06e8ca-6f4e-4c4f-8ae8-9ea54f9a2b34/threads/f1f20142-b1cf-5e5e-86d8-42924bcd29ef/messages HTTP/1.1\" 201 Created\nINFO:     127.0.0.1:53145 - \"POST /api/v1/projects/dd06e8ca-6f4e-4c4f-8ae8-9ea54f9a2b34/threads/12b0d151-4411-516f-81bd-efd6b67fa9f0/messages HTTP/1.1\" 201 Created\nINFO:     127.0.0.1:53144 - \"GET /api/v1/projects/dd06e8ca-6f4e-4c4f-8ae8-9ea54f9a2b34/threads/f1f20142-b1cf-5e5e-86d8-42924bcd29ef/messages HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53145 - \"GET /api/v1/projects/dd06e8ca-6f4e-4c4f-8ae8-9ea54f9a2b34/jobs HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53144 - \"GET /api/v1/projects/dd06e8ca-6f4e-4c4f-8ae8-9ea54f9a2b34/threads/12b0d151-4411-516f-81bd-efd6b67fa9f0/messages HTTP/1.1\" 404 Not Found\nINFO:     127.0.0.1:53146 - \"GET /api/v1/projects/dd06e8ca-6f4e-4c4f-8ae8-9ea54f9a2b34/threads HTTP/1.1\" 403 Forbidden\nINFO:     127.0.0.1:53144 - \"GET /api/v1/projects/dd06e8ca-6f4e-4c4f-8ae8-9ea54f9a2b34/threads/12b0d151-4411-516f-81bd-efd6b67fa9f0/messages HTTP/1.1\" 404 Not Found\nINFO:     127.0.0.1:53146 - \"GET /api/v1/projects/dd06e8ca-6f4e-4c4f-8ae8-9ea54f9a2b34/threads HTTP/1.1\" 403 Forbidden\nINFO:     127.0.0.1:53145 - \"GET /api/v1/projects/dd06e8ca-6f4e-4c4f-8ae8-9ea54f9a2b34/memory HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53146 - \"GET /api/v1/projects/dd06e8ca-6f4e-4c4f-8ae8-9ea54f9a2b34/memory HTTP/1.1\" 403 Forbidden\nINFO:     127.0.0.1:53146 - \"GET /api/v1/projects/dd06e8ca-6f4e-4c4f-8ae8-9ea54f9a2b34/memory HTTP/1.1\" 403 Forbidden\nINFO:     127.0.0.1:53144 - \"POST /api/v1/auth/logout HTTP/1.1\" 204 No Content\nINFO:     127.0.0.1:53144 - \"GET /api/v1/auth/me HTTP/1.1\" 401 Unauthorized\nINFO:     127.0.0.1:53144 - \"GET /api/v1/auth/me HTTP/1.1\" 401 Unauthorized\nINFO:     Shutting down\nINFO:     Waiting for application shutdown.\nINFO:     Application shutdown complete.\nINFO:     Finished server process [57475]\n"
+  "server_log_tail": "e-a8e7-4d6c-b1da-5c03a91a55ef/artifacts/idea HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53475 - \"GET /api/v1/projects/86f280be-a8e7-4d6c-b1da-5c03a91a55ef/skills/me HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53474 - \"GET /api/v1/projects/86f280be-a8e7-4d6c-b1da-5c03a91a55ef/skills HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53476 - \"GET /api/v1/projects/86f280be-a8e7-4d6c-b1da-5c03a91a55ef/skills HTTP/1.1\" 403 Forbidden\nINFO:     127.0.0.1:53476 - \"GET /api/v1/projects/86f280be-a8e7-4d6c-b1da-5c03a91a55ef/skills HTTP/1.1\" 403 Forbidden\nINFO:     127.0.0.1:53474 - \"GET /api/v1/projects/86f280be-a8e7-4d6c-b1da-5c03a91a55ef/snapshot HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53474 - \"POST /api/v1/projects/86f280be-a8e7-4d6c-b1da-5c03a91a55ef/technical-workspace/resources HTTP/1.1\" 201 Created\nINFO:     127.0.0.1:53474 - \"POST /api/v1/projects/86f280be-a8e7-4d6c-b1da-5c03a91a55ef/technical-workspace/resources/453f5acd-f31e-4f3e-a654-00eed9820573/approve HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53474 - \"POST /api/v1/projects/86f280be-a8e7-4d6c-b1da-5c03a91a55ef/technical-workspace/resources HTTP/1.1\" 201 Created\nINFO:     127.0.0.1:53474 - \"POST /api/v1/projects/86f280be-a8e7-4d6c-b1da-5c03a91a55ef/technical-workspace/resources/d421917e-c61f-40e4-ab89-778321106759/approve HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53474 - \"POST /api/v1/projects/86f280be-a8e7-4d6c-b1da-5c03a91a55ef/technical-workspace/resources HTTP/1.1\" 201 Created\nINFO:     127.0.0.1:53474 - \"POST /api/v1/projects/86f280be-a8e7-4d6c-b1da-5c03a91a55ef/technical-workspace/resources/28776d47-2d4e-5ed7-9eb1-d9b8d21a7d60/approve HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53474 - \"POST /api/v1/projects/86f280be-a8e7-4d6c-b1da-5c03a91a55ef/technical-workspace/resources HTTP/1.1\" 201 Created\nINFO:     127.0.0.1:53474 - \"POST /api/v1/projects/86f280be-a8e7-4d6c-b1da-5c03a91a55ef/technical-workspace/resources/9391d19e-4930-4537-8c0b-2567cb74e74a/approve HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53474 - \"POST /api/v1/projects/86f280be-a8e7-4d6c-b1da-5c03a91a55ef/technical-workspace/resources HTTP/1.1\" 201 Created\nINFO:     127.0.0.1:53474 - \"POST /api/v1/projects/86f280be-a8e7-4d6c-b1da-5c03a91a55ef/technical-workspace/resources/d0c7fd43-230d-4435-b34d-5c672a222d35/approve HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53474 - \"GET /api/v1/projects/86f280be-a8e7-4d6c-b1da-5c03a91a55ef/technical-workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53474 - \"GET /api/v1/projects/86f280be-a8e7-4d6c-b1da-5c03a91a55ef/technical-workspace/resources/9391d19e-4930-4537-8c0b-2567cb74e74a HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53474 - \"POST /api/v1/projects/86f280be-a8e7-4d6c-b1da-5c03a91a55ef/technical-workspace/resources/9391d19e-4930-4537-8c0b-2567cb74e74a/revisions HTTP/1.1\" 201 Created\nINFO:     127.0.0.1:53474 - \"POST /api/v1/projects/86f280be-a8e7-4d6c-b1da-5c03a91a55ef/technical-workspace/resources/9391d19e-4930-4537-8c0b-2567cb74e74a/approve HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53474 - \"GET /api/v1/projects/86f280be-a8e7-4d6c-b1da-5c03a91a55ef/technical-workspace/revisions/faa6379f-18a0-48a4-923a-c0d02b7623c6/impact HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53474 - \"GET /api/v1/projects/86f280be-a8e7-4d6c-b1da-5c03a91a55ef/technical-workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53475 - \"GET /api/v1/projects/86f280be-a8e7-4d6c-b1da-5c03a91a55ef/technical-workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53474 - \"GET /api/v1/projects/86f280be-a8e7-4d6c-b1da-5c03a91a55ef/events?after=geSKYa44zqYjoOaXv-160uLIejIkMPkv9TVKCb4NgtVbMSwiODZmMjgwYmUtYThlNy00ZDZjLWIxZGEtNWMwM2E5MWE1NWVmIiwiOWFlNTI5MzEtYmVkMS00ZGJhLWI3MTctZDgzNzZiOTZlNDU4IiwidGVhbWxlYWQiLDAsMzYsMTld HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53474 - \"POST /api/v1/auth/logout HTTP/1.1\" 204 No Content\nINFO:     127.0.0.1:53474 - \"GET /api/v1/auth/me HTTP/1.1\" 401 Unauthorized\nINFO:     127.0.0.1:53474 - \"GET /api/v1/auth/me HTTP/1.1\" 401 Unauthorized\nINFO:     Shutting down\nINFO:     Waiting for application shutdown.\nINFO:     Application shutdown complete.\nINFO:     Finished server process [60745]\n"
 }

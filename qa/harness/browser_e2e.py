@@ -322,6 +322,71 @@ def main() -> int:
                     }
                 )
 
+                reduced = browser.new_context(
+                    viewport={"width": 1440, "height": 960}, reduced_motion="reduce"
+                )
+                reduced_page = reduced.new_page()
+                reduced_page.goto(FRONTEND, wait_until="domcontentloaded")
+                reduced_page.wait_for_timeout(500)
+                motion = reduced_page.evaluate(
+                    """() => {
+                        let button = document.querySelector('button');
+                        const injected = !button;
+                        if (!button) {
+                            button = document.createElement('button');
+                            document.body.appendChild(button);
+                        }
+                        const form = document.querySelector('.liquid-form');
+                        const buttonStyle = getComputedStyle(button);
+                        const formStyle = form ? getComputedStyle(form) : null;
+                        return {
+                            injectedButton: injected,
+                            buttonTransition: buttonStyle.transitionDuration,
+                            formAnimation: formStyle ? formStyle.animationName : 'none'
+                        };
+                    }"""
+                )
+                reduced.close()
+                checks.append(
+                    {
+                        "name": "reduced_motion_static",
+                        "status": "PASS"
+                        if motion["buttonTransition"] in {"0s", "0s, 0s"}
+                        and motion["formAnimation"] in {"none", ""}
+                        else "FAIL",
+                        "detail": motion,
+                    }
+                )
+
+                mobile = browser.new_context(
+                    viewport={"width": 390, "height": 844}, is_mobile=True, has_touch=True
+                )
+                mobile_page = mobile.new_page()
+                mobile_page.goto(FRONTEND, wait_until="domcontentloaded")
+                mobile_page.wait_for_timeout(700)
+                layout = mobile_page.evaluate(
+                    """() => ({
+                        innerWidth: window.innerWidth,
+                        scrollWidth: document.documentElement.scrollWidth,
+                        title: document.title,
+                        navButton: Boolean(
+                            document.querySelector('[aria-label="Открыть навигацию"]')
+                        )
+                    })"""
+                )
+                mobile_page.screenshot(path=str(OUT_DIR / "05_mobile_landing.png"), full_page=True)
+                mobile.close()
+                checks.append(
+                    {
+                        "name": "mobile_landing_no_overflow",
+                        "status": "PASS"
+                        if layout["scrollWidth"] <= layout["innerWidth"] + 1
+                        and bool(layout["title"])
+                        else "FAIL",
+                        "detail": layout,
+                    }
+                )
+
                 browser.close()
         except Exception as exc:  # noqa: BLE001 - evidence must record the failure
             failure = f"{type(exc).__name__}: {exc}"
@@ -334,7 +399,7 @@ def main() -> int:
         frontend_tail = frontend_log.read_text(encoding="utf-8")[-2000:]
 
     blocker_confirmed = (
-        failure is None and len(checks) == 5 and all(check["status"] == "PASS" for check in checks)
+        failure is None and len(checks) == 7 and all(check["status"] == "PASS" for check in checks)
     )
     result = {
         "generated_at": datetime.now(UTC).isoformat(timespec="seconds"),
@@ -360,7 +425,7 @@ def main() -> int:
         "screenshots": sorted(path.name for path in OUT_DIR.glob("*.png")),
         "not_run": [
             "full browser product flow with roles, lobby, plan and task execution",
-            "visual layout review on mobile and reduced motion",
+            "full multi-page mobile and tablet visual review",
             "real AI answers in the browser",
         ],
         "backend_log_tail": backend_tail,

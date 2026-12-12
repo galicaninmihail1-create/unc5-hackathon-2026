@@ -1,7 +1,8 @@
 COMMAND: .venv/bin/python -m pytest qa/harness -q
-DATE: 2026-12-12 09:07:59 +05
-TYPE: fixture (structure only; not a product acceptance run)
+DATE: 2026-12-12 09:20:29 +0500
+TYPE: offline contract-shape tests on synthetic fixtures
 EXIT: 0
 RESULT: 243 passed
 LOG: qa/TEST_RESULTS/03_contract_fixtures.log
-NOTE: re-run after LF normalization of CSV evidence; validates operations.json shape, fixture inputs/responses, safe errors, no quota/usage keys and no secret patterns
+EVIDENCE: qa/evidence/FIXTURE_COVERAGE.csv
+NOTE: no product code or real provider calls

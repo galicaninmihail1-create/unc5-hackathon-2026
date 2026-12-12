@@ -40,18 +40,19 @@ backend/frontend не изменялись.
 
 ## Не сделано / PARTIAL / BLOCKED / NOT RUN
 
-- `REQUIREMENTS_TRACE.csv`: 9 `PARTIAL`, 29 `NOT RUN`, 0 `PASS`.
+- `REQUIREMENTS_TRACE.csv`: 11 `PARTIAL`, 1 `BLOCKED`, 26 `NOT RUN`, 0 `PASS`.
   Причина: трассировка фиксирует требования, а не дублирует smoke; PASS
   относится к конкретным acceptance-кейсам.
-- `PRODUCT_ACCEPTANCE.csv`: 3 `PASS` (Q01–Q03), 2 `PARTIAL`
-  (Q04 AI unavailable, Q26 соло-проект), 25 `NOT RUN`.
+- `PRODUCT_ACCEPTANCE.csv`: 3 `PASS` (Q01–Q03), 4 `PARTIAL`
+  (Q04 AI unavailable, Q25 snapshot/motion, Q26 соло-проект, Q28
+  контракт/resync), 1 `BLOCKED` (Q30 браузерный путь), 22 `NOT RUN`.
 - `REQUIREMENTS_TRACE_P1.csv`: DR-019 — `NOT RUN`.
 - Q04 (качество Hako): `NOT RUN`; реальные вызовы запрещены
   (AUD-001 / F-05 / R-06).
 - Q05 UX: подтверждены только отдельные состояния оболочки; полный UI
   Hako отсутствует (`BLOCKED`/`PARTIAL`).
-- Q06: браузерный E2E — `BLOCKED` из-за D-002; Q29 (backup/restore) и
-  Q30 (полный путь после merge) — `NOT RUN`.
+- Q06: браузерный E2E — `BLOCKED` из-за D-002; Q29 (backup/restore) —
+  `NOT RUN`; Q30 (полный путь после merge) — `BLOCKED` тем же D-002.
 - Не проверялись: границы команд 2/6/20/50/51, конкурентные операции,
   backup/restore, реальная модель, мобильная вёрстка, axe/доступность,
   visual regression.
@@ -80,8 +81,8 @@ backend/frontend не изменялись.
 | 01 | `.venv/bin/python -m pytest -q` | 11.12 23:35 | 0 | 444 passed, 1 warning, 152.80s | offline | `qa/TEST_RESULTS/01_pytest_baseline.log` |
 | 02 | `cd frontend && npm ci && npm run typecheck && npm run build` | 11.12 23:35 | 0 | typecheck OK; 1586 modules, 884 ms | offline | `qa/TEST_RESULTS/02_frontend_build.log` |
 | 03 | `.venv/bin/python -m pytest qa/harness -q` | 12.12 09:08 | 0 | 243 passed | fixture | `qa/TEST_RESULTS/03_contract_fixtures.log` |
-| 04 | `.venv/bin/python qa/harness/smoke_live.py` | 12.12 09:08 | 0 | 20 checks PASS | live HTTP | `qa/TEST_RESULTS/04_smoke_live.log` |
-| 05 | `.venv/bin/python qa/harness/browser_e2e.py` | 12.12 09:08 | 0 | 5 observations PASS; status `BLOCKED` | browser | `qa/TEST_RESULTS/05_browser_e2e.log` |
+| 04 | `.venv/bin/python qa/harness/smoke_live.py` | 12.12 09:20 | 0 | 23 checks PASS | live HTTP | `qa/TEST_RESULTS/04_smoke_live.log` |
+| 05 | `.venv/bin/python qa/harness/browser_e2e.py` | 12.12 09:20 | 0 | 7 observations PASS; status `BLOCKED` | browser | `qa/TEST_RESULTS/05_browser_e2e.log` |
 | — | реальный GigaChat | — | — | `NOT RUN` (запрещён) | provider | — |
 
 Рядом с каждым логом лежит `.meta.txt` с командой, датой, exit code и типом.
@@ -152,8 +153,9 @@ python3.12 -m venv .venv
 ## Публичные утверждения
 
 - Подтверждено: offline-регрессия 444 passed; frontend собирается; живой
-  HTTP-путь соло-тимлида 20/20; ACL/CSRF/401/403/404; соло-проект без
-  выдуманного дедлайна; AI unavailable → ручной режим.
+  HTTP-путь соло-тимлида 23/23; ACL/CSRF/401/403/404; версии артефактов и
+  technical workspace; соло-проект без выдуманного дедлайна; AI unavailable
+  → ручной режим; reduced motion отключает анимации.
 - Не подтверждено и не заявляется: качество реальной модели, полный
   браузерный E2E, мир/Kanban, голосование/группы/пакеты/экспорт,
   backup/restore, нагрузочные границы.

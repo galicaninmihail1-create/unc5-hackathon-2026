@@ -3,4 +3,6 @@ PASS  unauthenticated_state
 PASS  session_cookie_shared_with_ui
 PASS  ui_create_without_csrf
 PASS  same_write_with_csrf
+PASS  reduced_motion_static
+PASS  mobile_landing_no_overflow
 status=BLOCKED, evidence=qa/evidence/browser/E2E_RESULT.json

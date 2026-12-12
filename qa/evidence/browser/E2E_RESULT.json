@@ -1,7 +1,7 @@
 {
-  "generated_at": "2026-12-12T04:07:48+00:00",
+  "generated_at": "2026-12-12T04:20:21+00:00",
   "product_base": "0f2a2d7cd854813fc4fbee1268580b13c4d5d797",
-  "harness_commit": "65ac2386ca358bcd4952c057a729968744683eb2",
+  "harness_commit": "70ef9f72770321c9ae4cea1249019d90d4de395e",
   "status": "BLOCKED",
   "blocker": "Frontend has no login screen and does not send X-Hakai-CSRF; UI writes are rejected with 403 while the same write with the header succeeds.",
   "checks": [
@@ -48,6 +48,25 @@
       "detail": {
         "status": 201
       }
+    },
+    {
+      "name": "reduced_motion_static",
+      "status": "PASS",
+      "detail": {
+        "injectedButton": true,
+        "buttonTransition": "0s",
+        "formAnimation": "none"
+      }
+    },
+    {
+      "name": "mobile_landing_no_overflow",
+      "status": "PASS",
+      "detail": {
+        "innerWidth": 390,
+        "scrollWidth": 390,
+        "title": "SprintMind",
+        "navButton": false
+      }
     }
   ],
   "failure": null,
@@ -92,13 +111,14 @@
     "01_landing.png",
     "02_projects_unauth.png",
     "03_projects_authenticated.png",
-    "04_create_csrf_error.png"
+    "04_create_csrf_error.png",
+    "05_mobile_landing.png"
   ],
   "not_run": [
     "full browser product flow with roles, lobby, plan and task execution",
-    "visual layout review on mobile and reduced motion",
+    "full multi-page mobile and tablet visual review",
     "real AI answers in the browser"
   ],
-  "backend_log_tail": "INFO:     Started server process [57505]\nINFO:     Waiting for application startup.\nINFO:     Application startup complete.\nINFO:     Uvicorn running on http://127.0.0.1:8000 (Press CTRL+C to quit)\nINFO:     127.0.0.1:53153 - \"GET /api/v1/health HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53164 - \"GET /api/v1/projects?limit=100&offset=0 HTTP/1.1\" 401 Unauthorized\nINFO:     127.0.0.1:53165 - \"POST /api/v1/auth/register HTTP/1.1\" 201 Created\nINFO:     127.0.0.1:53167 - \"GET /api/v1/projects?limit=100&offset=0 HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53170 - \"GET /health HTTP/1.1\" 404 Not Found\nINFO:     127.0.0.1:53171 - \"POST /api/v1/projects HTTP/1.1\" 403 Forbidden\nINFO:     127.0.0.1:53172 - \"POST /api/v1/projects HTTP/1.1\" 201 Created\nINFO:     Shutting down\nINFO:     Waiting for application shutdown.\nINFO:     Application shutdown complete.\nINFO:     Finished server process [57505]\n",
-  "frontend_log_tail": "\n> sprintmind-frontend@0.1.0 dev\n> vite --host 127.0.0.1 --port 5173 --strictPort\n\n(node:57533) [DEP0205] DeprecationWarning: `module.register()` is deprecated. Use `module.registerHooks()` instead.\n(Use `node --trace-deprecation ...` to show where the warning was created)\n\n  VITE v6.4.6  ready in 201 ms\n\n  ➜  Local:   http://127.0.0.1:5173/\n"
+  "backend_log_tail": "INFO:     Started server process [61626]\nINFO:     Waiting for application startup.\nINFO:     Application startup complete.\nINFO:     Uvicorn running on http://127.0.0.1:8000 (Press CTRL+C to quit)\nINFO:     127.0.0.1:53631 - \"GET /api/v1/health HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53641 - \"GET /api/v1/projects?limit=100&offset=0 HTTP/1.1\" 401 Unauthorized\nINFO:     127.0.0.1:53642 - \"POST /api/v1/auth/register HTTP/1.1\" 201 Created\nINFO:     127.0.0.1:53645 - \"GET /api/v1/projects?limit=100&offset=0 HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:53648 - \"GET /health HTTP/1.1\" 404 Not Found\nINFO:     127.0.0.1:53649 - \"POST /api/v1/projects HTTP/1.1\" 403 Forbidden\nINFO:     127.0.0.1:53650 - \"POST /api/v1/projects HTTP/1.1\" 201 Created\nINFO:     Shutting down\nINFO:     Waiting for application shutdown.\nINFO:     Application shutdown complete.\nINFO:     Finished server process [61626]\n",
+  "frontend_log_tail": "\n> sprintmind-frontend@0.1.0 dev\n> vite --host 127.0.0.1 --port 5173 --strictPort\n\n(node:61654) [DEP0205] DeprecationWarning: `module.register()` is deprecated. Use `module.registerHooks()` instead.\n(Use `node --trace-deprecation ...` to show where the warning was created)\n\n  VITE v6.4.6  ready in 97 ms\n\n  ➜  Local:   http://127.0.0.1:5173/\n"
 }
