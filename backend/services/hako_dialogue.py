@@ -193,9 +193,16 @@ def project_context(
     if private:
         if profile:
             context["declared_profile"] = profile
-        if guide and (target := guide.get("task_id") or source["task_id"]):
+        if target := chosen_task or source["task_id"]:
             context["competence"] = hako_adaptation.competence(
-                conn, project, str(access.member.membership_id), access.role, target
+                conn,
+                project,
+                str(access.member.membership_id),
+                access.role,
+                target,
+                epoch=access.epoch,
+                mode=guide.get("mode") if guide else None,
+                at=datetime.fromisoformat(source["created_at"]),
             )
         if tools:
             context["tool_availability"] = [

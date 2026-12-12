@@ -28,7 +28,7 @@ def _data(conn, project, actor):
             "scope": "personal_profile",
             "profile_version": version or 0,
             "profile": skills.model_dump(mode="json"),
-            "tools": hako_tool_profile.declarations(conn, member, epoch),
+            "tools": hako_tool_profile.declarations(conn, member, epoch, include_custom=True),
         },
     )
 

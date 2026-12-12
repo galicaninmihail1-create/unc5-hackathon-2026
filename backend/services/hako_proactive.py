@@ -8,7 +8,7 @@ from backend.config import Settings
 from backend.database.defense import project_completed
 from backend.database.governance import own_project
 from backend.database.store import Database, encode
-from backend.services import defense, sync_publish, work_review, work_support
+from backend.services import defense, practice, sync_publish, work_review, work_support
 from backend.services.launch import event_data
 
 CRITICAL_WINDOW_SECONDS = 15 * 60
@@ -47,6 +47,7 @@ def scan(database: Database, settings: Settings, *, now: int | None = None) -> N
             _refresh_defense_notice(conn, project, tick, lead, people, completed)
             _refresh_blocker_notices(conn, project, tick, people, completed)
             work_support.refresh(conn, project, tick)
+            practice.refresh(conn, project, tick)
             work_review.scan(conn, project, tick, settings)
 
 

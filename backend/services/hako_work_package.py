@@ -88,7 +88,7 @@ def _project_package(
         None,
     )
     if declared is not None:
-        if declared["availability"] == "unavailable":
+        if declared["availability"] in {"unavailable", "exhausted"}:
             raise DomainError(
                 "package_tool_unavailable", "Выберите ручной режим или доступный инструмент."
             )

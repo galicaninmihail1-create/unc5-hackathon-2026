@@ -56,6 +56,7 @@ from backend.api.models import (
 )
 from backend.api.personal_data import router as personal_data_router
 from backend.api.planning import router as planning_router
+from backend.api.practice import router as practice_router
 from backend.api.results import router as results_router
 from backend.api.sync import router as sync_router
 from backend.api.technical import router as technical_router
@@ -359,6 +360,7 @@ router.include_router(disputes_router)
 router.include_router(memory_router)
 router.include_router(packages_router)
 router.include_router(skills_router)
+router.include_router(practice_router)
 router.include_router(mentor_questions_router)
 router.include_router(work_support_router)
 router.include_router(defense_router)

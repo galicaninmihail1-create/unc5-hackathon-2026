@@ -26,8 +26,8 @@ SCENARIOS = {
         "воспроизводимое наблюдение и нужную помощь."
     ),
     "optional_practice": (
-        "Выберите один критерий задачи. Опишите короткую проверку на учебном примере "
-        "и укажите, по какому наблюдению вы поймёте, что условие выполнено."
+        "Какое направление вы хотели бы попробовать? Сначала сверим основную работу. "
+        "Для обращения к специалисту и согласования упражнения нужен отдельный выбор."
     ),
 }
 OPEN = ("pending", "snoozed")
@@ -149,21 +149,20 @@ def open_for_task(
     _, scope = conversations._spaces(conn, project, actor)
     source = conversations._task(conn, scope, task_id)
     if scenario == "optional_practice":
-        from backend.services.planning import _working_tasks
+        from backend.services.work_support import Work
 
+        work = Work(conn, project, int(now.timestamp()))
         member = str(scope.member.membership_id)
         owned = [
             task
-            for task in _working_tasks(conn, project)
+            for task in work.tasks.values()
             if task["assignee_membership_id"] == member
             or member in task["additional_assignee_membership_ids"]
         ]
         candidate = next((task for task in owned if task["id"] == str(task_id)), None)
         if candidate is None:
             raise not_found("Задача")
-        if candidate["priority"] == "critical" or any(
-            task["status"] in {"in_progress", "review"} for task in owned
-        ):
+        if any(task["status"] in {"in_progress", "review"} for task in owned):
             raise DomainError("practice_deferred_for_work", "Сначала продолжите рабочую задачу.")
     if source.version != expected_source_version:
         raise DomainError("version_conflict", "Контекст задачи изменился.")
@@ -328,6 +327,10 @@ def act(
         from backend.services import work_support
 
         work_support.refresh(conn, project, int(now.timestamp()))
+    if action != "read" and question["scenario"] == "optional_practice":
+        from backend.services import practice
+
+        practice.refresh(conn, project, int(now.timestamp()))
     return get(conn, project, actor, question_id)
 
 

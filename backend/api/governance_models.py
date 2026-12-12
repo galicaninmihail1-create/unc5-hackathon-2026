@@ -135,7 +135,7 @@ class GovernanceProposalView(LobbyModel):
     proposal_id: UUID
     version: int
     status: Literal["pending", "accepted", "rejected", "stale", "blocked"]
-    decision_kind: Kind
+    decision_kind: Kind | Literal["practice_window"]
     payload: dict[str, JsonValue]
     eligible_count: int
     quorum: int

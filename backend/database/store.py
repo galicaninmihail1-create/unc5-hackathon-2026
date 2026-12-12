@@ -52,6 +52,7 @@ from backend.database.launch import (
     migrate_hako,
     migrate_planning_jobs,
 )
+from backend.database.learning import LEARNING_SCHEMA
 from backend.database.lobby import LOBBY_SCHEMA
 from backend.database.membership import MEMBERSHIP_SCHEMA, active_role
 from backend.database.mentor import MENTOR_QUESTIONS_SCHEMA
@@ -69,7 +70,7 @@ project_write_scope: ContextVar[tuple[str, str | None] | None] = ContextVar(
 )
 
 TABLES = frozenset({"projects", "tasks", "sprints", "ceremonies", "coach_replies"})
-SCHEMA_VERSION = 37
+SCHEMA_VERSION = 38
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS projects (
@@ -523,6 +524,9 @@ class Database:
                     connection.execute(statement)
             if version < 37 <= SCHEMA_VERSION:
                 for statement in COORDINATION_SCHEMA:
+                    connection.execute(statement)
+            if version < 38 <= SCHEMA_VERSION:
+                for statement in LEARNING_SCHEMA:
                     connection.execute(statement)
             if version != SCHEMA_VERSION:
                 connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")

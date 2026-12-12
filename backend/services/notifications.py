@@ -8,6 +8,9 @@ from backend.services.sync_feed import decode_cursor, encode_cursor
 from backend.services.sync_publish import NOTIFICATION_KINDS, SCOPED_ALERTS, marker, stamp
 
 MESSAGES = {
+    "work_capacity_request": "Проверьте наличие подходящей работы и ответьте на обращение.",
+    "practice_changed": "Обновились условия личной практики. Проверьте следующий шаг.",
+    "practice_return": "Изменились рабочие условия. Вернитесь к основным задачам.",
     "work_help_request": "Нужна помощь по рабочему препятствию. Решите, сможете ли помочь.",
     "work_help_changed": "Ответ на просьбу о помощи изменился. Откройте свои рабочие обращения.",
     "work_escalation": "Подтверждена нерешённая блокировка. Выберите дальнейшее действие.",

@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Response
-from pydantic import Field, StrictBool, StringConstraints, model_validator
+from pydantic import Field, StrictBool, StringConstraints, field_validator, model_validator
 
 from backend.api.auth import Auth, CookieToken, CurrentUser, require_csrf
 from backend.api.conversations import ChatWrite, DialogueJob
@@ -168,6 +168,13 @@ class MiniStart(LobbyModel):
 
 class MiniPractice(MiniStart):
     explicit_consent: Literal[True]
+
+    @field_validator("explicit_consent", mode="before")
+    @classmethod
+    def explicit(cls, value):
+        if value is not True:
+            raise ValueError("Подтвердите желание попробовать упражнение.")
+        return value
 
 
 class MiniAction(LobbyModel):

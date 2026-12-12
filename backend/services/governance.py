@@ -290,6 +290,10 @@ def _counts(conn, proposal):
 
 
 def _case_visible(conn, row, member, actor):
+    if row["kind"] == "practice_window":
+        return json.loads(row["basis"])["eligible"].get(member, -1) == policy.participants(
+            conn, row["project_id"]
+        ).get(member)
     if row["kind"] != "appoint_reviewer" or row["author_id"] == actor:
         return True
     original = json.loads(row["basis"])["eligible"].get(member)
@@ -329,6 +333,8 @@ def _view(conn, row, member, actor, now):
             ):
                 actions.append("finalize")
     payload = json.loads(row["payload"])
+    if row["kind"] == "practice_window" and status != "pending":
+        payload = {}
     if row["kind"] == "appoint_reviewer" and row["author_id"] != actor:
         payload = {"recipient_id": payload["recipient_id"]}
     return {
@@ -486,6 +492,12 @@ class GovernanceService:
                 return []
             rows = conn.execute(
                 """SELECT id FROM governance_proposals p WHERE p.project_id=?
+                   AND (p.kind<>'practice_window' OR EXISTS (
+                        SELECT 1 FROM json_each(p.basis,'$.eligible') j
+                        WHERE j.key=? AND j.value=coalesce((
+                           SELECT version FROM sync_membership_epochs WHERE membership_id=j.key
+                        ),0)
+                   ))
                    AND (? OR json_extract(p.basis,'$.version')=?) AND (
                     p.author_id=? OR EXISTS (SELECT 1 FROM governance_ballots b
                                              WHERE b.proposal_id=p.id AND b.member_id=?)
@@ -495,6 +507,7 @@ class GovernanceService:
                    ORDER BY p.rowid DESC LIMIT ? OFFSET ?""",
                 (
                     project,
+                    member,
                     role != "mentor",
                     state.version,
                     actor,
@@ -771,6 +784,10 @@ class GovernanceService:
         key = f"governance:{row['id']}"
         payload = json.loads(row["payload"])
         state = policy.read(conn, project, now)
+        if kind == "practice_window":
+            from backend.services import practice
+
+            return practice.apply_vote(conn, project, row["id"], now)
         if kind == "mode":
             return self._change_mode(conn, project, actor, state, payload, now)
         if kind == "ownership":

@@ -59,6 +59,9 @@ PROJECT_ALERTS = {
 }
 SCOPED_ALERTS = frozenset(
     {
+        "work_capacity_request",
+        "practice_changed",
+        "practice_return",
         "work_help_request",
         "work_help_changed",
         "work_escalation",
@@ -666,6 +669,7 @@ def flush(conn: Connection) -> None:
             )
             for kind, *_ in changes
         ):
-            from backend.services import work_support
+            from backend.services import practice, work_support
 
             work_support.refresh(conn, project)
+            practice.refresh(conn, project)
