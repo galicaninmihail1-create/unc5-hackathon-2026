@@ -878,7 +878,7 @@ class GovernanceService:
         if kind == "merge_problem":
             from backend.services import problem_merges
 
-            return problem_merges.apply(conn, project, payload, row["id"])
+            return problem_merges.apply(conn, project, payload, row["id"], now)
         if kind == "archive_project":
             from backend.services import epilogue
 

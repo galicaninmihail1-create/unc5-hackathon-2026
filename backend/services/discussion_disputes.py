@@ -238,6 +238,22 @@ def appoint_collectively(conn, project, dispute, candidate, expected, actor, now
         conn.row_factory = old_factory
 
 
+def _refresh_restrictions(conn, item, now):
+    """Expire affected ballots, without forwarding a case or its author to another room."""
+    project = item["project_id"]
+    for room in discussions._problem_rooms(conn, item["discussion_id"]):
+        state = conn.execute("SELECT state FROM discussions WHERE id=?", (room,)).fetchone()[0]
+        if state == "archived" and room != item["discussion_id"]:
+            continue
+        if state == "restricted" and not discussions._held(conn, room):
+            discussions._archive(conn, room)
+        discussions._advance_roster(conn, room)
+        periods = discussions._periods(conn, project, room)
+        discussions._event(
+            conn, project, {m for m, p in periods.items() if p["ceiling"] is None}, now
+        )
+
+
 def act(
     conn: Connection,
     project: str,
@@ -273,11 +289,7 @@ def act(
         next_version = expected_version + 1
         if action == "settle":
             conn.execute("INSERT INTO discussion_dispute_settlements VALUES (?,?)", (dispute, now))
-            group = item["discussion_id"]
-            state = conn.execute("SELECT state FROM discussions WHERE id=?", (group,)).fetchone()[0]
-            if state == "restricted" and not discussions._held(conn, group):
-                discussions._archive(conn, group)
-            discussions._advance_roster(conn, group)
+            _refresh_restrictions(conn, item, now)
         else:
             kind = {
                 "submit_statement": "statement",
@@ -291,7 +303,7 @@ def act(
                 (dispute, next_version, side, kind, body),
             )
             if action == "object" and not item["active_hold"]:
-                discussions._advance_roster(conn, item["discussion_id"])
+                _refresh_restrictions(conn, item, now)
         conn.execute(
             "UPDATE discussion_dispute_reviews SET version=? WHERE dispute_id=?",
             (next_version, dispute),
@@ -318,13 +330,7 @@ def act(
                    WHERE dispute_id=?""",
                 (verdict, discussions._text(reason, 1000), dispute),
             )
-            if verdict == "justified":
-                discussions._advance_roster(conn, item["discussion_id"])
-                state = conn.execute(
-                    "SELECT state FROM discussions WHERE id=?", (item["discussion_id"],)
-                ).fetchone()[0]
-                if state == "restricted" and not discussions._held(conn, item["discussion_id"]):
-                    discussions._archive(conn, item["discussion_id"])
+            _refresh_restrictions(conn, item, now)
         else:
             raise DomainError("moderation_verdict_required", "Укажите решение и основание.", 422)
     conn.execute(

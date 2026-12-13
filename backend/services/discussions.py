@@ -117,9 +117,11 @@ def _issue(conn: Connection, project: str, issue: str) -> None:
 
 def _blocked_by_related_discussion(conn: Connection, project: str, issue: str) -> bool:
     """Defer ambiguous reports in the same working scope while a dispute is open."""
+    from backend.services.problem_merges import related
+
     identity = identity_table(conn, project)
     candidates = conn.execute(
-        f"""SELECT g.id,g.state,current.canonical_id=prior.canonical_id
+        f"""SELECT g.id,g.state,current.canonical_id=prior.canonical_id,old.id
            FROM task_blockers b JOIN task_blockers old
            ON old.project_id=b.project_id AND old.id<>b.id
            JOIN discussions g ON g.project_id=old.project_id AND g.issue_id=old.id
@@ -127,13 +129,22 @@ def _blocked_by_related_discussion(conn: Connection, project: str, issue: str) -
            JOIN {identity} prior ON prior.id=old.id
            WHERE b.id=? AND b.project_id=? AND (
                current.canonical_id=prior.canonical_id
-               OR (old.task_id=b.task_id AND old.kind=b.kind
-                   AND old.related_task_id IS b.related_task_id))""",
+               OR old.kind=b.kind)""",
         (issue, project),
     ).fetchall()
+    # Reopening an existing room still needs the restorative ballot and the
+    # excluded person's own approval in _can_reopen. A fresh chat cannot stand in.
+    reopening = conn.execute(
+        "SELECT 1 FROM discussions WHERE project_id=? AND issue_id=?", (project, issue)
+    ).fetchone()
     return any(
-        (same_problem and state in {"active", "restricted"}) or _held(conn, group)
-        for group, state, same_problem in candidates
+        (same_problem and state in {"active", "restricted"})
+        or (
+            not (same_problem and reopening)
+            and (same_problem or related(conn, project, issue, previous))
+            and _held(conn, group)
+        )
+        for group, state, same_problem, previous in candidates
     )
 
 
@@ -460,15 +471,17 @@ def _admit(
            (id,discussion_id,project_id,member_id,membership_epoch,floor) VALUES (?,?,?,?,?,?)""",
         [(str(uuid4()), group, project, member, epoch, floor) for member, epoch in members.items()],
     )
+    rooms = encode(_problem_rooms(conn, group))
     conn.executemany(
         """INSERT OR IGNORE INTO discussion_dispute_settlements (dispute_id,settled_at)
            SELECT d.id,? FROM discussion_moderation d
            JOIN discussion_dispute_reviews r ON r.dispute_id=d.id
            JOIN project_memberships excluded ON excluded.id=d.target_id
            JOIN project_memberships admitted ON admitted.user_id=excluded.user_id
-           WHERE d.discussion_id=? AND admitted.project_id=d.project_id AND admitted.id=?
+           WHERE d.discussion_id IN (SELECT value FROM json_each(?))
+             AND admitted.project_id=d.project_id AND admitted.id=?
              AND r.verdict='unjustified'""",
-        [(now, group, member) for member in members],
+        [(now, rooms, member) for member in members],
     )
 
 
@@ -793,13 +806,31 @@ def moderation_hold(conn: Connection) -> str:
     return f"(r.verdict IS NOT 'justified' AND s.dispute_id IS NULL AND {applies})"
 
 
+def _problem_rooms(conn: Connection, group: str) -> list[str]:
+    """Only for enforcing shared prohibitions. Never an audience for content."""
+    if conn.execute("PRAGMA user_version").fetchone()[0] < 35:
+        return [group]
+    return [
+        row[0]
+        for row in conn.execute(
+            """SELECT related.id FROM discussions target
+               JOIN problem_identity a ON a.id=target.issue_id
+               JOIN problem_identity b ON b.project_id=a.project_id
+                   AND b.canonical_id=a.canonical_id
+               JOIN discussions related ON related.issue_id=b.id
+               WHERE target.id=? AND target.project_id=related.project_id""",
+            (group,),
+        )
+    ]
+
+
 def _unsettled_removals(conn: Connection, group: str) -> list:
     return conn.execute(
         f"""SELECT d.target_id,r.verdict FROM discussion_moderation d
            LEFT JOIN discussion_dispute_reviews r ON r.dispute_id=d.id
            LEFT JOIN discussion_dispute_settlements s ON s.dispute_id=d.id
-           WHERE d.discussion_id=? AND {moderation_hold(conn)}""",
-        (group,),
+           WHERE d.discussion_id IN (SELECT value FROM json_each(?)) AND {moderation_hold(conn)}""",
+        (encode(_problem_rooms(conn, group)),),
     ).fetchall()
 
 
