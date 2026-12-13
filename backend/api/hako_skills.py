@@ -12,7 +12,7 @@ from backend.api.auth import Auth, CookieToken, CurrentUser, require_csrf
 from backend.api.hako_memory import prevent_caching
 from backend.api.lobby_models import LobbyModel, Version
 from backend.api.planning import ERRORS, Planning, require_project_member
-from backend.services import hako_adaptation, hako_tool_profile, sync_feed
+from backend.services import hako_adaptation, hako_tool_profile, package_delivery, sync_feed
 
 router = APIRouter(
     prefix="/projects/{project_id}/skills/me",
@@ -76,6 +76,7 @@ def change_tool(
         sync_feed.authenticate(conn, user.id, token)
         member, _, epoch = sync_feed.scope_for(conn, str(project_id), user.id)
         item = hako_tool_profile.change(conn, member, epoch, tool_id, body, int(time()))
+        package_delivery.refresh(conn, str(project_id))
         return item | {"listed": item["id"] in ALIASES}
 
 

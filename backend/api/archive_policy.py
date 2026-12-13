@@ -12,6 +12,7 @@ PROJECT_PREFIX = "/api/v1/projects/{project_id}"
 _AUTHORIZED_WITHDRAWALS = {
     ("DELETE", ""),
     ("DELETE", "/data/exports/{export_id}"),
+    ("DELETE", "/work-packages/{package_id}"),
     ("DELETE", "/invitations/{invitation_id}"),
     ("DELETE", "/members/{member_id}"),
     ("POST", "/leave"),

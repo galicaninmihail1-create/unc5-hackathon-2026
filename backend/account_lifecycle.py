@@ -57,6 +57,11 @@ def cleanup_transient_data(db: Database, now: int) -> dict[str, int]:
             "DELETE FROM personal_data_exports WHERE expires_at<=? OR revoked_at IS NOT NULL",
             (now,),
         ).rowcount
+        if conn.execute("PRAGMA user_version").fetchone()[0] >= 39:
+            exports += conn.execute(
+                "DELETE FROM package_receipts WHERE expires_at<=? OR revoked_at IS NOT NULL",
+                (now,),
+            ).rowcount
         context = conn.execute(
             """UPDATE ai_jobs
                SET input=json_remove(input,'$.help_request','$.projection_digest','$.source_time')

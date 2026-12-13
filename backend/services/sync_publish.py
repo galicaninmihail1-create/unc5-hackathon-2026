@@ -59,6 +59,9 @@ PROJECT_ALERTS = {
 }
 SCOPED_ALERTS = frozenset(
     {
+        "starter_offer",
+        "handoff_offer",
+        "package_outdated",
         "work_capacity_request",
         "practice_changed",
         "practice_return",
@@ -656,11 +659,13 @@ def flush(conn: Connection) -> None:
         for change in changes:
             _emit(conn, project, change, people, links, dependents)
         if any(
-            kind.startswith(
+            kind in OBSERVE
+            or kind.startswith(
                 (
                     "membership_",
                     "technical_",
                     "governance_",
+                    "plan_approved",
                     "plan_task_",
                     "assignment_",
                     "ownership_",
@@ -669,7 +674,8 @@ def flush(conn: Connection) -> None:
             )
             for kind, *_ in changes
         ):
-            from backend.services import practice, work_support
+            from backend.services import package_delivery, practice, work_support
 
             work_support.refresh(conn, project)
             practice.refresh(conn, project)
+            package_delivery.refresh(conn, project)

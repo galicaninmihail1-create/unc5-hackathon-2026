@@ -3,11 +3,13 @@
 import hashlib
 import json
 from sqlite3 import Connection
+from time import time
 
 from backend.ai.hako_context import check_material, select_fields
 from backend.ai.hako_tools import resolve_tool
+from backend.database.defense import project_completed
 from backend.database.store import encode
-from backend.services import hako_tool_profile, sync_feed
+from backend.services import governance_policy, hako_tool_profile, package_handoffs, sync_feed
 from backend.services.errors import DomainError, not_found
 from backend.services.planning import _require_working_task, _working_tasks
 from backend.services.task_execution import can_execute
@@ -37,10 +39,22 @@ def _project_package(
     task_id: str,
     tool: str | None,
     kind: str,
+    handoff: dict | None = None,
+    legacy: bool = False,
 ) -> tuple[str, dict]:
     member, role, epoch = sync_feed.scope_for(conn, project, actor)
     task = _require_working_task(conn, project, task_id)
-    if not can_execute(task, member, role):
+    if project_completed(conn, project):
+        raise DomainError("package_context_changed", "Рабочий проект завершён.")
+    route = None
+    if handoff:
+        if kind != "integration" or handoff["to_member_id"] != member:
+            raise not_found("Рабочий пакет")
+        route = package_handoffs.Offers(conn, project).handoff(member, task_id, handoff)
+    elif not can_execute(task, member, role) or (
+        member not in package_handoffs.assigned(task)
+        and governance_policy.read(conn, project, int(time())).mode not in {"teamlead", "solo"}
+    ):
         raise not_found("Рабочий пакет")
     if task["impact"]["status"] != "unaffected":
         raise DomainError("package_context_changed", "Обновите основание рабочего плана.")
@@ -106,7 +120,7 @@ def _project_package(
                 for item in _working_tasks(conn, project)
                 if member == item["assignee_membership_id"]
                 or member in item["additional_assignee_membership_ids"]
-            ][:50],
+            ],
             "setup_requests": [
                 "Уточните у команды доступ к рабочим материалам.",
                 "Сверьте среду, версии контрактов и критерии до начала.",
@@ -114,9 +128,13 @@ def _project_package(
         }
     elif kind == "continuation":
         manifest["continuation"] = _continuation(conn, project, task, member)
-    elif kind == "integration":
+    elif kind == "integration" and legacy:
         approved = {item["id"]: item for item in current_resources(conn, project)}
-        linked = [approved[id_] for id_ in manifest["sources"]["contract_revision_ids"]]
+        linked = [
+            approved[id_] for id_ in manifest["sources"]["contract_revision_ids"] if id_ in approved
+        ]
+        if len(linked) != len(manifest["sources"]["contract_revision_ids"]):
+            raise DomainError("package_context_changed", "Проверьте редакцию контракта.")
         if not linked or not all(version_links_current(item["data"], approved) for item in linked):
             raise DomainError(
                 "package_source_missing", "Нужны актуальные утверждённые контракты задачи."
@@ -143,6 +161,42 @@ def _project_package(
             )
             for item in linked
         ]
+    if not legacy:
+        manifest["schema_version"] = 2
+        manifest["recipient_id"] = member
+        manifest["sender_id"] = route["from_member_id"] if route else member
+        if route:
+            manifest["handoff"] = route
+            manifest["sources"].update(
+                from_task_id=route["source_task"]["id"],
+                from_task_version=route["source_task"]["version"],
+                from_result_id=route["proof"]["result_id"],
+                from_result_version=route["proof"]["version"],
+            )
+        manifest["task"].update(
+            select_fields(
+                task,
+                (
+                    "direction",
+                    "priority",
+                    "assignee_membership_id",
+                    "additional_assignee_membership_ids",
+                ),
+            )
+        )
+        if task["depends_on"]:
+            manifest["dependency_status"] = [
+                {"id": tid, "result_reference": res} for tid, res in task["result_parent_versions"]
+            ]
+        package_handoffs.technical_context(
+            conn,
+            project,
+            task,
+            manifest,
+            {item["id"]: item for item in current_resources(conn, project)},
+            handoff=route,
+        )
+        package_handoffs.project_context(conn, project, task, manifest)
     check_material(manifest)
     scope = sync_feed.encode_cursor(conn, "task-package-scope", [project, member, role, epoch])
     fingerprint = hashlib.sha256(encode([scope, manifest]).encode()).hexdigest()
@@ -184,8 +238,9 @@ def issue(
     *,
     tool: str | None = None,
     kind: str = "task",
+    handoff: dict | None = None,
 ) -> dict:
-    fingerprint, manifest = _project_package(conn, project, actor, task_id, tool, kind)
+    fingerprint, manifest = _project_package(conn, project, actor, task_id, tool, kind, handoff)
     return {
         "manifest": manifest,
         "basis_token": sync_feed.encode_cursor(conn, "task-package", [fingerprint]),
@@ -201,8 +256,15 @@ def reopen(
     *,
     tool: str | None = None,
     kind: str = "task",
+    handoff: dict | None = None,
 ) -> dict:
-    fingerprint, manifest = _project_package(conn, project, actor, task_id, tool, kind)
-    if sync_feed.decode_cursor(conn, "task-package", basis_token) != [fingerprint]:
+    fingerprint, manifest = _project_package(conn, project, actor, task_id, tool, kind, handoff)
+    expected = sync_feed.decode_cursor(conn, "task-package", basis_token)
+    if expected != [fingerprint] and not handoff:
+        # Temporary receipts issued by the preceding server may only reopen the old projection.
+        fingerprint, manifest = _project_package(
+            conn, project, actor, task_id, tool, kind, legacy=True
+        )
+    if expected != [fingerprint]:
         raise DomainError("package_context_changed", "Основание рабочего пакета изменилось.")
     return manifest

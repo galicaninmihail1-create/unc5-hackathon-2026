@@ -5,9 +5,9 @@ from time import time
 from typing import Annotated, Literal
 from uuid import UUID
 
-from fastapi import APIRouter, Depends, Query
+from fastapi import APIRouter, Depends, Header, Query, Response
 from fastapi.responses import JSONResponse
-from pydantic import Field
+from pydantic import Field, StrictBool
 
 from backend.api.auth import Auth, CookieToken, CurrentUser, require_csrf
 from backend.api.hako import Key
@@ -16,7 +16,7 @@ from backend.api.lobby_models import LobbyModel
 from backend.api.planning import ERRORS, Planning, require_project_member
 from backend.api.result_models import ResultWrite
 from backend.api.results import MutationReceipt, receipt_link
-from backend.services import hako_work_package, sync_feed
+from backend.services import hako_work_package, package_delivery, package_handoffs, sync_feed
 from backend.services.errors import DomainError, not_found
 
 router = APIRouter(
@@ -30,7 +30,33 @@ router = APIRouter(
 PackageKind = Literal["task", "starter", "continuation", "integration"]
 
 
+class Handoff(LobbyModel):
+    transition: Literal[
+        "backend_frontend",
+        "design_frontend",
+        "analysis_development",
+        "development_qa",
+        "ai_backend",
+        "team_presentation",
+    ]
+    task_id: UUID
+    from_task_id: UUID
+    from_member_id: UUID
+    to_member_id: UUID
+    basis: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+
+
+class PackageOffer(LobbyModel):
+    kind: PackageKind
+    task_id: UUID
+    reason: str
+    handoff: Handoff | None = None
+
+
 class PackageWrite(LobbyModel):
+    handoff: Handoff | None = None
+    previous_package_id: Annotated[str, Field(min_length=1, max_length=1500)] | None = None
+    previous_context_confirmed: StrictBool = False
     task_id: UUID
     kind: PackageKind = "task"
     tool: Annotated[str, Field(min_length=1, max_length=80)] | None = None
@@ -44,6 +70,8 @@ class PackageView(LobbyModel):
     version: int
     expires_at: int
     manifest: dict
+    source_refs: dict
+    allowed_actions: list[str]
 
 
 def _result(identifier: str, task: str, expires: int, manifest: dict) -> dict:
@@ -54,6 +82,8 @@ def _result(identifier: str, task: str, expires: int, manifest: dict) -> dict:
         "expires_at": expires,
         "version": manifest["sources"]["task_version"],
         "manifest": manifest,
+        "source_refs": manifest["sources"],
+        "allowed_actions": ["download", "revoke"] if identifier.startswith("p2.") else ["download"],
     }
 
 
@@ -65,6 +95,19 @@ def _scope(conn, project: str, actor: str) -> str:
     return hashlib.sha256(encoded.encode()).hexdigest()
 
 
+@router.get("/offers", response_model=list[PackageOffer], response_model_exclude_none=True)
+def offers(project_id: UUID, user: CurrentUser, token: CookieToken, auth: Auth):
+    with auth.database.transaction() as repo:
+        conn = repo.connection
+        sync_feed.authenticate(conn, user.id, token)
+        member, _, _ = sync_feed.scope_for(conn, str(project_id), user.id)
+        return package_handoffs.Offers(conn, str(project_id)).for_member(member)
+
+
+def _delivered(data):
+    return _result(data["package_id"], data["task_id"], data["expires_at"], data["manifest"])
+
+
 @router.post("", response_model=PackageView, status_code=200)
 def request_package(
     project_id: UUID,
@@ -72,32 +115,23 @@ def request_package(
     user: CurrentUser,
     token: CookieToken,
     auth: Auth,
+    key: Annotated[
+        str | None, Header(alias="Idempotency-Key", pattern=r"^[A-Za-z0-9._:-]{1,100}$")
+    ] = None,
 ):
-    """Build a stateless private projection; replay has no write or job side effects."""
-    with auth.database.transaction() as repo:
+    """Build only on request. Store the short-lived source and section fingerprints."""
+    with auth.database.transaction(write=True) as repo:
         conn = repo.connection
         sync_feed.authenticate(conn, user.id, token)
-        task = str(body.task_id)
-        package = hako_work_package.issue(
-            conn, str(project_id), user.id, task, tool=body.tool, kind=body.kind
+        return _delivered(
+            package_delivery.issue(conn, str(project_id), user.id, body, key, int(time()))
         )
-        # Bucket expiry to make immediate identical retries deterministic.
-        expires = (int(time()) // 3600 + 24) * 3600
-        target = package["manifest"]["target"]
-        payload = [
-            str(project_id),
-            task,
-            None if target == "manual" else target,
-            expires,
-            package["basis_token"],
-            _scope(conn, str(project_id), user.id),
-            body.kind,
-        ]
-        identifier = sync_feed.encode_cursor(conn, "private-task-package", payload)
-        return _result(identifier, task, expires, package["manifest"])
 
 
 def _envelope(conn, project, package_id, actor):
+    if package_id.startswith("p2."):
+        record = package_delivery.receipt(conn, project, package_id, actor)
+        return [project, record["task_id"], record]
     data = sync_feed.decode_cursor(conn, "private-task-package", package_id)
     if len(data) not in {5, 6, 7} or data[0] != project:
         raise not_found("Рабочий пакет")
@@ -107,6 +141,8 @@ def _envelope(conn, project, package_id, actor):
 
 
 def _read(conn, actor, package_id, data, now):
+    if package_id.startswith("p2."):
+        return _delivered(package_delivery.read(conn, data[2], actor, now))
     project, task, tool, expires, source_token = data[:5]
     kind = data[6] if len(data) == 7 else "task"
     try:
@@ -196,3 +232,14 @@ def report_package(
         verify_source=verify,
     )
     return receipt_link(receipt, "result")
+
+
+@router.delete("/{package_id}", status_code=204)
+def revoke_package(
+    project_id: UUID, package_id: PackageId, user: CurrentUser, token: CookieToken, auth: Auth
+):
+    with auth.database.transaction(write=True) as repo:
+        conn = repo.connection
+        sync_feed.authenticate(conn, user.id, token)
+        package_delivery.revoke(conn, str(project_id), package_id, user.id, int(time()))
+    return Response(status_code=204)

@@ -5,6 +5,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Response
+from pydantic import StrictBool
 
 from backend.api.auth import Auth, CookieToken, CurrentUser, require_csrf
 from backend.api.defense_models import (
@@ -18,8 +19,9 @@ from backend.api.defense_models import (
 )
 from backend.api.hako import Key
 from backend.api.hako_memory import prevent_caching
+from backend.api.lobby_models import LobbyModel, Version
 from backend.api.planning import ERRORS, require_project_member
-from backend.services import defense, epilogue, sync_feed
+from backend.services import defense, epilogue, package_handoffs, sync_feed
 from backend.services.errors import DomainError
 
 router = APIRouter(
@@ -154,4 +156,40 @@ def restore_project(
         sync_feed.authenticate(repo.connection, user.id, token)
         return epilogue.restore(
             repo.connection, str(project_id), user.id, body.expected_archive_version
+        )
+
+
+class PresentationChoice(LobbyModel):
+    willing: bool | None
+    version: Version
+
+
+class PresentationChange(LobbyModel):
+    willing: StrictBool
+    expected_version: Version
+
+
+@router.get(
+    "/participation", response_model=PresentationChoice, dependencies=[Depends(prevent_caching)]
+)
+def participation(project_id: UUID, user: CurrentUser, token: CookieToken, auth: Auth):
+    with auth.database.transaction() as repo:
+        conn = repo.connection
+        sync_feed.authenticate(conn, user.id, token)
+        member, _, epoch = sync_feed.scope_for(conn, str(project_id), user.id)
+        return package_handoffs.presentation_choice(conn, member, epoch)
+
+
+@router.put(
+    "/participation", response_model=PresentationChoice, dependencies=[Depends(prevent_caching)]
+)
+def update_participation(
+    project_id: UUID, body: PresentationChange, user: CurrentUser, token: CookieToken, auth: Auth
+):
+    with auth.database.transaction(write=True) as repo:
+        conn = repo.connection
+        sync_feed.authenticate(conn, user.id, token)
+        member, _, epoch = sync_feed.scope_for(conn, str(project_id), user.id)
+        return package_handoffs.change_choice(
+            conn, str(project_id), member, epoch, body, int(time())
         )

@@ -126,6 +126,9 @@ def _clear_private(conn: Connection, project: str, member: str, at: int) -> None
             params,
         )
         conn.execute("DELETE FROM addressed_access WHERE project_id=? AND member_id=?", params)
+    if conn.execute("PRAGMA user_version").fetchone()[0] >= 39:
+        conn.execute("DELETE FROM presentation_choice WHERE member_id=?", (member,))
+        conn.execute("DELETE FROM package_receipts WHERE project_id=? AND member_id=?", params)
     if conn.execute("PRAGMA user_version").fetchone()[0] >= 38:
         conn.execute("DELETE FROM direction_profiles WHERE member_id=?", (member,))
         conn.execute("DELETE FROM practice_actions WHERE project_id=? AND member_id=?", params)
