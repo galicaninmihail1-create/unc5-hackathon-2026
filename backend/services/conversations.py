@@ -148,7 +148,7 @@ def _visible_after(conn: Connection, access: ChatAccess, alias: str) -> str:
 
 def response_lineage(conn, thread, identifier):
     """Only proven generated messages or separately recorded local mini questions."""
-    from backend.services.external_processing import dependencies
+    from backend.services.external_processing import dependencies, verified_history_origin
 
     version = conn.execute("PRAGMA user_version").fetchone()[0]
     if version < 16:
@@ -179,21 +179,11 @@ def response_lineage(conn, thread, identifier):
     payload = json.loads(raw)
     if not isinstance(payload, dict):
         return None
-    # The prompt revision controls new requests, not access to a completed
-    # reply. A rewrite of the prompt metadata must leave every source intact.
-    if hashlib.sha256(raw.encode()).hexdigest() != fingerprint:
-        from dataclasses import asdict
-
-        from backend.ai.hako_core import prompt_versions
-
-        source_basis = payload | {"prompt_versions": asdict(prompt_versions("conversation"))}
-        if hashlib.sha256(encode(source_basis).encode()).hexdigest() != fingerprint:
-            return None
     if (
         payload.get("thread_id") != thread
         or payload.get("source_id") != source
         or payload.get("member_id") != member
-        or not payload.get("projection_digest")
+        or not verified_history_origin(conn, job, raw, fingerprint)
     ):
         return None
     return dependencies(conn, job, payload)

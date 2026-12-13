@@ -10,7 +10,7 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
-from backend.database.account_lifecycle import ACCOUNT_LIFECYCLE_SCHEMA
+from backend.database.account_lifecycle import ACCOUNT_LIFECYCLE_SCHEMA, RETENTION_SCHEMA
 from backend.database.cases import CASE_SCHEMA
 from backend.database.conversations import CHAT_SCHEMA
 from backend.database.coordination import COORDINATION_SCHEMA
@@ -77,7 +77,7 @@ project_write_scope: ContextVar[tuple[str, str | None, bool] | None] = ContextVa
 )
 
 TABLES = frozenset({"projects", "tasks", "sprints", "ceremonies", "coach_replies"})
-SCHEMA_VERSION = 42
+SCHEMA_VERSION = 43
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS projects (
@@ -546,6 +546,9 @@ class Database:
                     connection.execute(statement)
             if version < 42 <= SCHEMA_VERSION:
                 migrate_projection_consents(connection)
+            if version < 43 <= SCHEMA_VERSION:
+                for statement in RETENTION_SCHEMA:
+                    connection.execute(statement)
             if version != SCHEMA_VERSION:
                 connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 

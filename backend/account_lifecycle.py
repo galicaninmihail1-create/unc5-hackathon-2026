@@ -8,6 +8,7 @@ from uuid import UUID
 
 from backend.database.store import Database
 from backend.services.account_lifecycle import erase
+from backend.services.external_processing import compact_dialogue_context
 
 FORMAT = "hakai-account-tombstones-1"
 
@@ -62,22 +63,26 @@ def cleanup_transient_data(db: Database, now: int) -> dict[str, int]:
                 "DELETE FROM package_receipts WHERE expires_at<=? OR revoked_at IS NOT NULL",
                 (now,),
             ).rowcount
-        context = conn.execute(
-            """UPDATE ai_jobs
-               SET input=json_remove(input,'$.help_request','$.projection_digest','$.source_time')
-               WHERE operation='conversation' AND state NOT IN ('queued','running')
-                 AND finished_at<=? AND
-                 (json_type(input,'$.help_request') IS NOT NULL
-                  OR json_type(input,'$.projection_digest') IS NOT NULL
-                  OR json_type(input,'$.source_time') IS NOT NULL)""",
-            (now - day,),
-        ).rowcount
+        context = compact_dialogue_context(conn, now - day)
         usage = conn.execute(
-            "DELETE FROM ai_usage WHERE completed_at<=? AND reserved_at<=?",
-            (now - 30 * day, now - 30 * day),
+            """DELETE FROM ai_usage WHERE reserved_at<=? AND
+            (completed_at<=? OR (completed_at IS NULL AND NOT EXISTS (
+                 SELECT 1 FROM ai_jobs j WHERE j.id=ai_usage.job_id AND j.state='running'
+                 AND j.attempt_token=ai_usage.attempt_token AND j.lease_until>?
+            )))""",
+            (now - 30 * day, now - 30 * day, now),
+        ).rowcount
+        audit = conn.execute(
+            "DELETE FROM security_audit WHERE occurred_at<=?", (now - 90 * day,)
         ).rowcount
         attempts = conn.execute("DELETE FROM auth_attempts WHERE expires_at<=?", (now,)).rowcount
-    return {"exports": exports, "ai_context": context, "ai_usage": usage, "auth_attempts": attempts}
+    return {
+        "exports": exports,
+        "ai_context": context,
+        "ai_usage": usage,
+        "auth_attempts": attempts,
+        "security_audit": audit,
+    }
 
 
 def main() -> None:

@@ -8,7 +8,7 @@ import math
 import re
 from dataclasses import asdict, dataclass, replace
 from html import unescape
-from sqlite3 import Row
+from sqlite3 import Connection, Row
 from time import time
 from unicodedata import category, normalize
 from urllib.parse import unquote
@@ -703,11 +703,12 @@ def invalidate(conn, project, scope, subject, now):
         (now, project, scope, subject),
     )
     conn.execute(
-        """UPDATE ai_jobs SET state='stale',error_code='context_changed'
+        """UPDATE ai_jobs SET state='stale',error_code='context_changed',
+                  finished_at=coalesce(finished_at,?)
            WHERE project_id=? AND state IN ('queued','succeeded')
            AND id IN (SELECT job_id FROM external_processing_receipts
                        WHERE project_id=? AND invalidated_at IS NOT NULL)""",
-        (project, project),
+        (now, project, project),
     )
 
 
@@ -799,6 +800,75 @@ def _receipt_seal(conn, job, proof):
     )
 
 
+def _retained_proof(conn: Connection, job: str):
+    if conn.execute("PRAGMA user_version").fetchone()[0] < 43:
+        return None
+    row = conn.execute(
+        """SELECT p.origin_hash,p.receipt_hash,j.input,j.fingerprint,j.external_seal
+           FROM retained_history_proofs p JOIN ai_jobs j ON j.id=p.job_id
+           WHERE j.id=? AND j.operation='conversation' AND j.state='succeeded'""",
+        (job,),
+    ).fetchone()
+    if row and row[0] == _digest(encode([job, *row[2:]])):
+        return row[:2]
+    return None
+
+
+def verified_history_origin(conn: Connection, job: str, raw: str, fingerprint: str) -> bool:
+    """A missing projection digest is never evidence by itself, even in old databases."""
+    payload = json.loads(raw)
+    if not isinstance(payload, dict):
+        return False
+    if not payload.get("projection_digest"):
+        return _retained_proof(conn, job) is not None
+    if _digest(raw) == fingerprint:
+        return True
+    # Prompt changes do not withdraw existing answers. All source links must
+    # still match the original fingerprint, including transitive dependencies.
+    from backend.ai.hako_core import prompt_versions
+
+    basis = payload | {"prompt_versions": asdict(prompt_versions("conversation"))}
+    return _digest(encode(basis)) == fingerprint
+
+
+def compact_dialogue_context(conn: Connection, cutoff: int) -> int:
+    """Remove transient fields without granting any new authorization to read a reply."""
+    rows = conn.execute(
+        """SELECT id,input,fingerprint,state FROM ai_jobs
+           WHERE operation='conversation' AND state NOT IN ('queued','running')
+             AND coalesce(finished_at,started_at,created_at)<=? AND
+             (json_type(input,'$.help_request') IS NOT NULL
+              OR json_type(input,'$.projection_digest') IS NOT NULL
+              OR json_type(input,'$.source_time') IS NOT NULL)""",
+        (cutoff,),
+    ).fetchall()
+    for job, raw, fingerprint, state in rows:
+        data = json.loads(raw)
+        digest = data.pop("projection_digest", None)
+        data.pop("help_request", None)
+        data.pop("source_time", None)
+        compact = encode(data)
+        receipt = binding(conn, job)
+        retain = (
+            state == "succeeded"
+            and bool(digest)
+            and verified_history_origin(conn, job, raw, fingerprint)
+            and current_receipt(conn, job, receipt)
+        )
+        conn.execute("UPDATE ai_jobs SET input=? WHERE id=?", (compact, job))
+        if retain:
+            # Descendant jobs pin the original seal. Never rewrite it. The
+            # second hash still includes the live audience, authority and ACL.
+            seal = receipt[6] if receipt else None
+            expected = _receipt_seal(conn, job, binding(conn, job)) if receipt else None
+            conn.execute(
+                """INSERT INTO retained_history_proofs(job_id,origin_hash,receipt_hash)
+                   VALUES (?,?,?) ON CONFLICT(job_id) DO NOTHING""",
+                (job, _digest(encode([job, compact, fingerprint, seal])), expected),
+            )
+    return len(rows)
+
+
 def current_receipt(conn, job, proof=None):
     if proof is None:
         proof = binding(conn, job)
@@ -809,8 +879,11 @@ def current_receipt(conn, job, proof=None):
     if proof[2] is not None and proof[2] <= int(time()):
         return False
     try:
-        if _receipt_seal(conn, job, proof) != proof[6]:
-            return False
+        actual = _receipt_seal(conn, job, proof)
+        if actual != proof[6]:
+            retained = _retained_proof(conn, job)
+            if not retained or actual != retained[1]:
+                return False
         refs = json.loads(proof[4])
         for scope, subject, version in refs:
             consent = _consent(conn, proof[7], scope, subject)
