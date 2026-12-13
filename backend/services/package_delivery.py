@@ -1,6 +1,7 @@
 """Receipt metadata and private deltas over the same work-package projection."""
 
 import json
+from secrets import token_hex
 from sqlite3 import Row
 from time import time
 
@@ -123,13 +124,24 @@ def issue(conn, project, actor, body, key, now):
     def identify(parts):
         return "p2." + digest(sync_feed.encode_cursor(conn, "package-receipt", signer + parts))
 
-    if key:
-        identifier = identify(["key", key])
-        if _row(conn, identifier):
-            old = receipt(conn, project, identifier, actor)
-            if old["request_digest"] != request_hash:
+    def prior(lookup):
+        # Pre-existing receipts used the keyed lookup itself as their public ID.
+        # New receipts keep it only inside the expiring idempotency record.
+        match = conn.execute(
+            """SELECT id FROM package_receipts
+               WHERE project_id=? AND (id=? OR request_digest GLOB ?)""",
+            (project, lookup, lookup + ":*"),
+        ).fetchone()
+        if match:
+            old = receipt(conn, project, match[0], actor)
+            if key and old["request_digest"].rsplit(":", 1)[-1] != request_hash:
                 raise DomainError("idempotency_conflict", "Ключ связан с другим запросом.")
             return read(conn, old, actor, now)
+
+    if key:
+        lookup = identify(["key", key])
+        if saved := prior(lookup):
+            return saved
     handoff = body.handoff.model_dump(mode="json") if body.handoff else None
     package = hako_work_package.issue(
         conn, project, actor, task, kind=body.kind, tool=body.tool, handoff=handoff
@@ -152,13 +164,17 @@ def issue(conn, project, actor, body, key, now):
         previous_id = parent["id"]
         expires = min(expires, parent["expires_at"])
     if not key:
-        identifier = identify(["content", task, package["basis_token"], expires, previous_id])
+        lookup = identify(["content", task, package["basis_token"], expires, previous_id])
+        if saved := prior(lookup):
+            return saved
+    # Reissuing after cleanup must never reactivate a previously revoked link.
+    identifier = "p2." + token_hex(32)
     hashes = {k: digest(v) for k, v in manifest.items()}
     conn.execute(
         """INSERT INTO package_receipts
            (id,project_id,member_id,role,epoch,task_id,kind,tool,handoff,request_digest,
             expires_at,basis,section_hashes,previous_id)
-           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(id) DO NOTHING""",
+           VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)""",
         (
             identifier,
             *signer,
@@ -166,7 +182,7 @@ def issue(conn, project, actor, body, key, now):
             body.kind,
             None if manifest["target"] == "manual" else manifest["target"],
             encode(handoff) if handoff else None,
-            request_hash,
+            lookup + ":" + request_hash,
             expires,
             package["basis_token"],
             encode(hashes),
