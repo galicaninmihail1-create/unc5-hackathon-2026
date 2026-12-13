@@ -41,7 +41,11 @@ def _authorized_result(
     identifier: str,
 ) -> Row:
     root = None
+    visited = set()
     while identifier is not None:
+        if identifier in visited:
+            raise not_found("Сводка")
+        visited.add(identifier)
         row = conn.execute(
             """SELECT d.* FROM discussion_results d JOIN discussion_result_audience a
                ON a.result_id=d.id WHERE d.id=? AND d.project_id=? AND d.discussion_id=?
@@ -110,8 +114,16 @@ def publish(
         return earlier
 
     periods = discussions._periods(conn, project, group)
+    archived = discussion["state"] == "archived"
+    version = discussions.archive_version(conn, group) if archived else discussion["roster_version"]
+    if archived and any(
+        discussions.archive_version(conn, group, periods[m]) != version
+        for m in recipients
+        if m in periods
+    ):
+        raise not_found("Получатель")
     if (
-        discussion["roster_version"] != expected_roster_version
+        version != expected_roster_version
         or not recipients <= periods.keys()
         or member not in recipients
     ):
@@ -165,3 +177,40 @@ def read(conn: Connection, project: str, actor: str, group: str, identifier: str
     _, period = discussions._access(conn, project, group, member)
     item = _authorized_result(conn, project, group, period, identifier)
     return {key: item[key] for key in ("id", "body", "author_id", "supersedes", "created_at")}
+
+
+def available(conn, project, actor, group, limit, offset, *, excerpts=False):
+    """Page after the lineage check. A hidden predecessor cannot create a gap."""
+    member, _, _ = discussions._actor(conn, project, actor)
+    _, period = discussions._access(conn, project, group, member)
+    query = (
+        """SELECT g.id FROM discussion_excerpt_grants g JOIN discussion_excerpt_recipients r
+           ON r.grant_id=g.id WHERE g.discussion_id=? AND g.project_id=? AND r.period_id=?
+           AND g.revoked_at IS NULL ORDER BY g.rowid DESC"""
+        if excerpts
+        else """SELECT g.id FROM discussion_results g JOIN discussion_result_audience r
+           ON r.result_id=g.id WHERE g.discussion_id=? AND g.project_id=? AND r.period_id=?
+           ORDER BY g.rowid DESC"""
+    )
+    visible = []
+    for (identifier,) in conn.execute(query, (group, project, period["id"])):
+        try:
+            if excerpts:
+                entry = discussion_excerpts.allowed_excerpt(
+                    conn, project, group, identifier, period["id"]
+                )
+            else:
+                item = _authorized_result(conn, project, group, period, identifier)
+                entry = {
+                    key: item[key]
+                    for key in ("id", "body", "author_id", "supersedes", "created_at")
+                }
+        except DomainError:
+            continue
+        if offset:
+            offset -= 1
+        else:
+            visible.append(entry)
+            if len(visible) >= limit:
+                break
+    return visible

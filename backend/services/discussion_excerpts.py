@@ -65,6 +65,11 @@ def share(
         ],
     )
     if earlier:
+        prior = conn.execute(
+            "SELECT 1 FROM discussion_excerpt_grants WHERE id=? AND revoked_at IS NULL", (earlier,)
+        ).fetchone()
+        if not prior:
+            raise not_found("Фрагмент")
         return earlier
     if discussion["state"] != "active" or period["ceiling"] is not None:
         raise DomainError("discussion_read_only", "Обсуждение доступно только для чтения.")
@@ -111,10 +116,24 @@ def allowed_excerpt(conn: Connection, project: str, group: str, grant: str, peri
         """SELECT g.*,m.body FROM discussion_excerpt_grants g
            JOIN discussion_excerpt_recipients r ON r.grant_id=g.id
            JOIN chat_messages m ON m.thread_id=g.source_thread_id AND m.id=g.source_id
-           JOIN discussion_periods a ON a.id=g.author_period_id
+           JOIN chat_threads t ON t.id=m.thread_id AND t.project_id=g.project_id
+                AND t.owner_id=g.author_id AND t.kind='private'
+           JOIN chat_admissions c ON c.membership_id=g.author_id AND m.sequence>c.private_floor
+           JOIN discussion_periods a ON a.id=g.author_period_id AND a.member_id=g.author_id
+                AND a.discussion_id=g.discussion_id AND a.membership_epoch=g.author_epoch
            WHERE g.id=? AND g.discussion_id=? AND g.project_id=? AND r.period_id=?
              AND g.revoked_at IS NULL AND m.author_kind='participant' AND m.author_id=g.author_id
-             AND a.ended_reason IS NULL""",
+             AND a.ended_reason IS NULL AND g.end_offset<=length(m.body)
+             AND NOT EXISTS (
+                 SELECT 1 FROM discussion_excerpt_recipients all_r
+                 LEFT JOIN discussion_periods recipient ON recipient.id=all_r.period_id
+                   AND recipient.discussion_id=g.discussion_id AND recipient.ended_reason IS NULL
+                 LEFT JOIN project_memberships pm ON pm.id=recipient.member_id
+                   AND pm.state='active' AND pm.role IN ('member','teamlead')
+                 LEFT JOIN sync_membership_epochs e ON e.membership_id=pm.id
+                 WHERE all_r.grant_id=g.id AND (
+                    pm.id IS NULL OR coalesce(e.version,0)<>recipient.membership_epoch)
+             )""",
         (grant, group, project, period_id),
     ).fetchone()
     if (
@@ -164,6 +183,16 @@ def revoke(
             "SELECT period_id FROM discussion_excerpt_recipients WHERE grant_id=?", (grant,)
         )
     )
+    if conn.execute("PRAGMA user_version").fetchone()[0] >= 36:
+        conn.execute(
+            """UPDATE ai_jobs SET state='stale',error_code='context_changed',
+                      attempt_token=NULL,lease_until=NULL,finished_at=coalesce(finished_at,?)
+               WHERE project_id=? AND id IN (
+                 SELECT job_id FROM discussion_answer_jobs WHERE thread_id=?)
+                 AND state IN ('queued','running','succeeded')
+                 AND EXISTS (SELECT 1 FROM json_each(input,'$.guide.excerpt_ids') WHERE value=?)""",
+            (now, project, item["discussion_id"], grant),
+        )
     periods = discussions._periods(conn, project, item["discussion_id"])
     discussions._remember(conn, project, member, "revoke_excerpt", key, digest, grant)
     discussions._event(conn, project, (m for m, p in periods.items() if p["id"] in recipients), now)

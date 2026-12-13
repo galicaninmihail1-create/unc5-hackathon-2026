@@ -18,6 +18,7 @@ from backend.api.planning import ERRORS, require_project_member
 from backend.api.sync_models import Cursor
 from backend.services import (
     conversations,
+    discussion_dialogue,
     discussion_excerpts,
     discussion_results,
     discussions,
@@ -828,4 +829,87 @@ def revise(
             invitees={str(item) for item in body.invitee_ids},
             join_self=body.intent == "propose_and_join",
             now=int(time()),
+        )
+
+
+class GroupIntroduction(LobbyModel):
+    task_title: str
+    task_status: str
+    expected_result: str | None
+    problem: str
+
+
+@router.get("/discussions/{group_id}/introduction", response_model=GroupIntroduction)
+def introduction(
+    project_id: UUID, group_id: UUID, user: CurrentUser, token: CookieToken, auth: Auth
+):
+    with _session(auth, user, token) as conn:
+        return discussion_dialogue.introduction(conn, str(project_id), user.id, str(group_id))
+
+
+class GroupSummaryAnswerWrite(GroupAnswerWrite):
+    excerpt_ids: Annotated[set[UUID], Field(min_length=1, max_length=32)]
+
+
+@router.post(
+    "/discussions/{group_id}/messages/{message_id}/summary-answer",
+    response_model=DialogueJob,
+    status_code=202,
+)
+def request_summary_answer(
+    project_id: UUID,
+    group_id: UUID,
+    message_id: UUID,
+    body: GroupSummaryAnswerWrite,
+    key: Key,
+    user: CurrentUser,
+    token: CookieToken,
+    auth: Auth,
+    jobs: Jobs,
+):
+    with _session(auth, user, token, write=True) as conn:
+        return jobs.request_dialogue(
+            conn,
+            str(project_id),
+            user.id,
+            str(group_id),
+            str(message_id),
+            key,
+            guide={
+                "purpose": "discussion_summary",
+                "excerpt_ids": sorted(map(str, body.excerpt_ids)),
+            },
+            group_period=str(body.expected_period),
+        )
+
+
+@router.get("/discussions/{group_id}/excerpts", response_model=list[ExcerptView])
+def shared_fragments(
+    project_id: UUID,
+    group_id: UUID,
+    user: CurrentUser,
+    token: CookieToken,
+    auth: Auth,
+    limit: Limit = 30,
+    offset: Offset = 0,
+):
+    with _session(auth, user, token) as conn:
+        return discussion_results.available(
+            conn, str(project_id), user.id, str(group_id), limit, offset, excerpts=True
+        )
+
+
+@router.get("/discussions/{group_id}/results", response_model=list[SummaryView])
+def available_summaries(
+    project_id: UUID,
+    group_id: UUID,
+    user: CurrentUser,
+    token: CookieToken,
+    auth: Auth,
+    limit: Limit = 30,
+    offset: Offset = 0,
+):
+    with _session(auth, user, token) as conn:
+        return discussion_results.available(
+            conn, str(project_id), user.id, str(group_id), limit, offset
         )

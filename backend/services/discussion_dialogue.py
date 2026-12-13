@@ -10,43 +10,180 @@ from backend.database.store import encode
 from backend.services.errors import DomainError, not_found
 
 
-def reply_visible(alias: str) -> str:
-    """An answer is valid for its original audience, including an unchanged archive."""
-    return f"""({alias}.is_hako=0 OR EXISTS (
-        SELECT 1 FROM discussion_answer_jobs l JOIN ai_jobs j ON j.id=l.job_id
-        JOIN discussions g ON g.id=l.thread_id AND g.project_id=l.project_id
-        WHERE l.response_id={alias}.id AND j.state='succeeded'
-          AND g.roster_version=json_extract(j.input,'$.group_basis.roster_version')
-              + CASE WHEN g.state='archived' THEN 1 ELSE 0 END
-          AND NOT EXISTS (
-              SELECT 1 FROM json_each(j.input,'$.group_basis.period_ids') ref
-              LEFT JOIN discussion_periods p ON p.id=ref.value AND p.discussion_id=g.id
-                 AND p.ended_reason IS NULL
-              LEFT JOIN project_memberships m ON m.id=p.member_id AND m.state='active'
-                 AND m.role IN ('teamlead','member')
-              LEFT JOIN sync_membership_epochs e ON e.membership_id=m.id
-              WHERE m.id IS NULL OR p.membership_epoch<>coalesce(e.version,0)
-          )
-          AND NOT EXISTS (
-              SELECT 1 FROM json_each(j.input,'$.group_basis.source_ids') ref
-              LEFT JOIN discussion_messages src ON src.id=ref.value AND src.discussion_id=g.id
-              WHERE src.id IS NULL
-          )
-    ))"""
-
-
 def installed(conn: Connection) -> bool:
     return conn.execute("PRAGMA user_version").fetchone()[0] >= 36
 
 
+def _digest(value):
+    return hashlib.sha256(encode(value).encode()).hexdigest()
+
+
+def _summary_sources(conn, project, group, audience, guide):
+    from backend.services import discussion_excerpts
+
+    if guide is None:
+        return []
+    if not isinstance(guide, dict):
+        raise not_found("Основание сводки")
+    grants = guide.get("excerpt_ids")
+    if (
+        guide.get("purpose") != "discussion_summary"
+        or not isinstance(grants, list)
+        or not 1 <= len(grants) <= 32
+        or not all(isinstance(item, str) for item in grants)
+        or len(grants) != len(set(grants))
+    ):
+        raise not_found("Основание сводки")
+    periods = {p["id"] for p in audience}
+    shared = []
+    for grant in grants:
+        approved = {
+            r[0]
+            for r in conn.execute(
+                "SELECT period_id FROM discussion_excerpt_recipients WHERE grant_id=?", (grant,)
+            )
+        }
+        if approved != periods:
+            raise not_found("Основание сводки")
+        quote = discussion_excerpts.allowed_excerpt(conn, project, group, grant, audience[0]["id"])
+        if quote["purpose"] != "summary":
+            raise not_found("Основание сводки")
+        receipt = conn.execute(
+            """SELECT author_period_id,source_id,source_digest,start_offset,end_offset,version
+               FROM discussion_excerpt_grants WHERE id=?""",
+            (grant,),
+        ).fetchone()
+        shared.append((quote["body"], list(receipt)))
+    return shared
+
+
+def _proof(audience, sources, task, problem, guide, quotes):
+    # Keep a version fingerprint and explicit source bindings. Never persist
+    # another copy of a private quotation or the temporary provider prompt.
+    return _digest(
+        [
+            sorted([p["id"], p["member_id"], p["membership_epoch"], p["floor"]] for p in audience),
+            [[m[k] for k in ("id", "sequence", "author_id", "body", "reply_to")] for m in sources],
+            task,
+            dict(problem),
+            guide,
+            quotes,
+        ]
+    )
+
+
+def answer_visible(conn, group, period, message):
+    """Revalidate the whole original audience and basis, also on archive reads."""
+    from backend.services import discussions
+    from backend.services.hako_dialogue import _team_task
+
+    item = conn.execute(
+        """SELECT j.input,l.project_id,l.source_id,g.issue_id,g.state,g.roster_version,l.member_id
+           FROM discussion_answer_jobs l JOIN ai_jobs j ON j.id=l.job_id
+           JOIN discussions g ON g.id=l.thread_id AND g.project_id=l.project_id
+           JOIN project_memberships actor ON actor.id=l.member_id AND actor.user_id=j.actor_id
+           WHERE l.thread_id=? AND l.response_id=? AND j.state='succeeded'
+             AND j.project_id=g.project_id AND j.operation='conversation'""",
+        (group, message),
+    ).fetchone()
+    if not item:
+        return False
+    data, project, question, issue, state, roster, author = item
+    payload = json.loads(data)
+    if not isinstance(payload, dict) or not isinstance(payload.get("group_basis"), dict):
+        return False
+    basis = payload["group_basis"]
+    periods = basis.get("period_ids")
+    refs = basis.get("source_ids")
+    if (
+        state not in {"active", "archived"}
+        or basis.get("roster_version") != roster - int(state == "archived")
+        or not isinstance(periods, list)
+        or period["id"] not in periods
+        or not isinstance(refs, list)
+        or not refs
+        or len(refs) > 7
+        or refs[0] != question
+        or payload.get("source_id") != question
+        or payload.get("thread_id") != group
+        or payload.get("member_id") != author
+        or not all(isinstance(ref, str) for ref in periods + refs)
+        or not basis.get("proof")
+        or basis.get("period_id") not in periods
+    ):
+        return False
+    active = discussions._periods(conn, project, group).values()
+    audience = [p for p in active if p["id"] in periods]
+    if not any(
+        p["id"] == basis["period_id"]
+        and p["member_id"] == author
+        and p["membership_epoch"] == payload.get("epoch")
+        for p in audience
+    ):
+        return False
+    if len(audience) != len(periods) or (
+        state == "active" and {p["id"] for p in active if p["ceiling"] is None} != set(periods)
+    ):
+        return False
+    floor = max(p["floor"] for p in audience)
+    sources = conn.execute(
+        """SELECT * FROM discussion_messages WHERE discussion_id=? AND project_id=?
+           AND is_hako=0 AND sequence>? AND id IN (SELECT value FROM json_each(?))
+           ORDER BY sequence DESC""",
+        (group, project, floor, encode(refs)),
+    ).fetchall()
+    if (
+        [m["id"] for m in sources] != refs
+        or sources[0]["author_id"] != author
+        or any(p["ceiling"] is not None and p["ceiling"] < sources[0]["sequence"] for p in audience)
+    ):
+        return False
+    problem = discussions._working_problem(conn, project, issue)
+    if problem is None:
+        return False
+    try:
+        task = _team_task(conn, project, problem["task_id"])
+        guide = payload.get("guide")
+        quotes = _summary_sources(conn, project, group, audience, guide)
+    except DomainError:
+        return False
+    return basis["proof"] == _proof(audience, sources, task, problem, guide, quotes)
+
+
 def accessible_message(conn: Connection, group: str, period: Row, message: str) -> Row | None:
-    visible = reply_visible("m") if installed(conn) else "1"
-    return conn.execute(
-        f"""SELECT m.* FROM discussion_messages m
+    row = conn.execute(
+        """SELECT m.* FROM discussion_messages m
             WHERE m.discussion_id=? AND m.id=? AND m.sequence>?
-              AND m.sequence<=coalesce(?,m.sequence) AND {visible}""",
+              AND m.sequence<=coalesce(?,m.sequence)""",
         (group, message, period["floor"], period["ceiling"]),
     ).fetchone()
+    if (
+        row
+        and "is_hako" in row.keys()
+        and row["is_hako"]
+        and not answer_visible(conn, group, period, message)
+    ):
+        return None
+    return row
+
+
+def introduction(conn, project, actor, group):
+    """A newly admitted person starts with public work facts, never chat history."""
+    from backend.services import discussions
+    from backend.services.hako_dialogue import _team_task
+
+    member, _, _ = discussions._actor(conn, project, actor)
+    room, period = discussions._access(conn, project, group, member)
+    problem = discussions._working_problem(conn, project, room["issue_id"])
+    if not problem or room["state"] != "active" or period["ceiling"] is not None:
+        raise not_found("Вводная")
+    task = _team_task(conn, project, problem["task_id"])
+    return {
+        "task_title": task["title"],
+        "task_status": task["status"],
+        "expected_result": task["expected_result"],
+        "problem": problem["description"],
+    }
 
 
 def project_context(
@@ -57,6 +194,7 @@ def project_context(
     source_id: str,
     period_id: str,
     requested_at: float | None = None,
+    guide: dict | None = None,
 ) -> tuple[dict, str]:
     from backend.services import discussions
     from backend.services.hako_dialogue import _help_controls, _team_task
@@ -81,7 +219,7 @@ def project_context(
     if source is None:
         raise not_found("Сообщение")
     rows = conn.execute(
-        """SELECT id,body FROM discussion_messages WHERE discussion_id=? AND is_hako=0
+        """SELECT * FROM discussion_messages WHERE discussion_id=? AND is_hako=0
            AND sequence>? AND sequence<? ORDER BY sequence DESC LIMIT 7""",
         (group, floor, source["sequence"]),
     ).fetchall()
@@ -108,6 +246,12 @@ def project_context(
         group,
         source_id,
     )
+    quotes = _summary_sources(conn, project, group, audience, guide)
+    if quotes:
+        projected["summary"] = {
+            "purpose": "discussion_summary",
+            "authorized_excerpts": [body for body, _ in quotes],
+        }
     if controls:
         projected["help_policy"] = controls
     text = encode(projected)
@@ -123,7 +267,9 @@ def project_context(
             "period_ids": sorted(entry["id"] for entry in audience),
             "roster_version": discussion["roster_version"],
             "source_ids": [source_id, *(entry["id"] for entry in history)],
+            "proof": _proof(audience, [source, *history], task, problem, guide, quotes),
         },
+        **({"guide": guide} if guide else {}),
         **({"help_request": signal} if signal else {}),
         "projection_digest": hashlib.sha256(text.encode()).hexdigest(),
     }, text

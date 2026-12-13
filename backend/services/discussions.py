@@ -690,30 +690,33 @@ def _history_rows(
 
     ceiling = period["ceiling"] if period["ceiling"] is not None else last_sequence
     hako = discussion_dialogue.installed(conn)
-    visible = discussion_dialogue.reply_visible("m") if hako else "1"
-    parent_visible = discussion_dialogue.reply_visible("p") if hako else "1"
     author = "CASE WHEN m.is_hako=0 THEN m.author_id END" if hako else "m.author_id"
     kind = "CASE WHEN m.is_hako=1 THEN 'hako' ELSE 'participant' END" if hako else "'participant'"
-    return [
-        dict(row)
-        for row in conn.execute(
-            f"""SELECT m.id,m.body,{author} AS author_id,m.created_at,{kind} AS author_kind,
-                      CASE WHEN p.sequence>? AND {parent_visible} THEN p.id END AS reply_to
-               FROM discussion_messages m LEFT JOIN discussion_messages p
-               ON p.discussion_id=m.discussion_id AND p.id=m.reply_to
+    # Apply the page boundary after filtering, so hidden replies do not create
+    # gaps, cursors or an indication of the number of unavailable messages.
+    rows = conn.execute(
+        f"""SELECT m.id,m.body,{author} AS author_id,m.created_at,{kind} AS author_kind,
+                   m.reply_to
+               FROM discussion_messages m
                WHERE m.discussion_id=? AND m.sequence>? AND m.sequence<=? AND m.sequence<?
-                 AND {visible}
-               ORDER BY m.sequence DESC LIMIT ?""",
-            (
-                period["floor"],
-                group,
-                period["floor"],
-                ceiling,
-                ceiling + 1 if before is None else before,
-                limit,
-            ),
-        )
-    ]
+               ORDER BY m.sequence DESC""",
+        (group, period["floor"], ceiling, ceiling + 1 if before is None else before),
+    )
+    page = []
+    for row in rows:
+        item = dict(row)
+        if item["author_kind"] == "hako" and not discussion_dialogue.answer_visible(
+            conn, group, period, item["id"]
+        ):
+            continue
+        if item["reply_to"] and not discussion_dialogue.accessible_message(
+            conn, group, period, item["reply_to"]
+        ):
+            item["reply_to"] = None
+        page.append(item)
+        if len(page) == limit:
+            break
+    return page
 
 
 def history_page(
@@ -1303,6 +1306,23 @@ def cancel_proposal(
     _event(conn, project, recipients, now)
 
 
+def archive_version(conn, group, period=None):
+    """Expose only the frozen close round that this continuous reader approved."""
+    if period is None:
+        return conn.execute(
+            """SELECT max(roster_version)+1 FROM discussion_proposals
+               WHERE discussion_id=? AND kind='close' AND state='accepted'""",
+            (group,),
+        ).fetchone()[0]
+    return conn.execute(
+        """SELECT max(p.roster_version)+1 FROM discussion_proposals p
+           JOIN discussion_ballots b ON b.proposal_id=p.id
+           WHERE p.discussion_id=? AND p.kind='close' AND p.state='accepted'
+             AND b.member_id=? AND b.decision='accept' AND b.invalidated=0""",
+        (group, period["member_id"]),
+    ).fetchone()[0]
+
+
 def _group_preview(conn: Connection, discussion: Row, period: Row, role: str) -> dict:
     ongoing = discussion["state"] == "active" and period["ceiling"] is None
     status = discussion["state"] if ongoing else "archived"
@@ -1328,7 +1348,9 @@ def _group_preview(conn: Connection, discussion: Row, period: Row, role: str) ->
         "group_id": discussion["id"],
         "problem_id": discussion["issue_id"],
         "admission_id": period["id"],
-        "version": discussion["roster_version"] if ongoing else None,
+        "version": discussion["roster_version"]
+        if ongoing
+        else archive_version(conn, discussion["id"], period),
         "status": status,
         "hold": hold,
         "allowed_actions": actions,

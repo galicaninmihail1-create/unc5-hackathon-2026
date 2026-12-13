@@ -43,7 +43,7 @@ def _work(path):
         path in {"/defense/practice", "/defense/participation"}
         or path.endswith("/guided-answer")
         or path.startswith("/discussions/")
-        and path.endswith("/answer")
+        and path.endswith(("/answer", "/summary-answer"))
     )
 
 

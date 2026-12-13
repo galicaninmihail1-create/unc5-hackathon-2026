@@ -109,14 +109,14 @@ def _dialogue_projection(
 ):
     if group_period is not None:
         return discussion_dialogue.project_context(
-            conn, project, actor, thread, source, group_period, requested_at
+            conn, project, actor, thread, source, group_period, requested_at, guide
         )
     return hako_dialogue.project_context(conn, project, actor, thread, source, guide, requested_at)
 
 
 def _group_period(payload):
     basis = payload.get("group_basis")
-    return basis["period_id"] if basis else None
+    return basis.get("period_id") if isinstance(basis, dict) else None
 
 
 def fresh(conn: Connection, job: Row, settings: Settings, *, task: dict | None = None) -> bool:
