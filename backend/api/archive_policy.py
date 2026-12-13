@@ -59,6 +59,7 @@ _AUTHORIZED_WITHDRAWALS = {
     ("POST", "/external-processing/project/revocation"),
     ("POST", "/external-processing/dialogue/project/revocation"),
     ("POST", "/discussion-disputes/{dispute_id}/actions"),
+    ("POST", "/discussion-disputes/{dispute_id}/recusals"),
     ("POST", "/defense/epilogue/restore"),
 }
 

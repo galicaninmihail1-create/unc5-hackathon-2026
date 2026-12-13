@@ -22,7 +22,11 @@ from backend.database.defense import (
     project_completed,
 )
 from backend.database.delivery import DELIVERY_SCHEMA
-from backend.database.discussions import DISCUSSION_ANSWER_SCHEMA, DISCUSSION_SCHEMA
+from backend.database.discussions import (
+    DISCUSSION_ANSWER_SCHEMA,
+    DISCUSSION_SAFETY_SCHEMA,
+    DISCUSSION_SCHEMA,
+)
 from backend.database.disputes import DISPUTE_CONTINUATION_SCHEMA, DISPUTE_SCHEMA
 from backend.database.execution import (
     EXECUTION_SCHEMA,
@@ -72,7 +76,7 @@ project_write_scope: ContextVar[tuple[str, str | None, bool] | None] = ContextVa
 )
 
 TABLES = frozenset({"projects", "tasks", "sprints", "ceremonies", "coach_replies"})
-SCHEMA_VERSION = 40
+SCHEMA_VERSION = 41
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS projects (
@@ -535,6 +539,9 @@ class Database:
                     connection.execute(statement)
             if version < 40 <= SCHEMA_VERSION:
                 for statement in MENTOR_FEEDBACK_SCHEMA:
+                    connection.execute(statement)
+            if version < 41 <= SCHEMA_VERSION:
+                for statement in DISCUSSION_SAFETY_SCHEMA:
                     connection.execute(statement)
             if version != SCHEMA_VERSION:
                 connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")

@@ -67,6 +67,9 @@ def scan(database: Database, settings: Settings, *, now: int | None = None) -> N
             work_support.refresh(conn, project, tick)
             practice.refresh(conn, project, tick)
             work_review.scan(conn, project, tick, settings)
+            from backend.services.discussion_disputes import refresh_reminders
+
+            refresh_reminders(conn, project, tick)
 
 
 def review_critical_change(conn, project, now, lead, critical_window=CRITICAL_WINDOW_SECONDS):

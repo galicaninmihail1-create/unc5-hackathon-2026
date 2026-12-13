@@ -182,3 +182,22 @@ DISCUSSION_SCHEMA = (
         PRIMARY KEY(result_id,period_id)
     )""",
 )
+
+
+# v41. Existing votes stay in place, but old incomplete invitations have no
+# recorded working version against which the second acceptance can be checked.
+DISCUSSION_SAFETY_SCHEMA = (
+    """CREATE TABLE discussion_admission_bases (
+        proposal_id TEXT PRIMARY KEY NOT NULL REFERENCES discussion_proposals(id) ON DELETE CASCADE,
+        digest TEXT NOT NULL CHECK(length(digest)=64)
+    )""",
+    """CREATE TABLE discussion_review_actions (
+        dispute_id TEXT NOT NULL REFERENCES discussion_moderation(id) ON DELETE CASCADE,
+        version INTEGER NOT NULL CHECK(version>0),
+        action TEXT NOT NULL,
+        occurred_at INTEGER NOT NULL,
+        PRIMARY KEY(dispute_id,version)
+    )""",
+    """UPDATE discussion_proposals SET state='stale', version=version+1
+        WHERE state='pending' AND kind IN ('create','reopen')""",
+)

@@ -60,6 +60,8 @@ PROJECT_ALERTS = {
 SCOPED_ALERTS = frozenset(
     {
         "mentor_feedback",
+        "moderation_critical",
+        "moderation_reminder",
         "defense_review_due",
         "defense_critical_risk",
         "starter_offer",
@@ -82,7 +84,7 @@ SCHEDULED_ALERTS = SCOPED_ALERTS | {"critical_blocker_reminder"}
 
 NOTIFICATION_KINDS = frozenset(
     kind for kind, _ in (*TASK_ALERTS.values(), *PROJECT_ALERTS.values())
-) | (SCHEDULED_ALERTS - {"defense_critical_risk", "work_critical"})
+) | (SCHEDULED_ALERTS - {"defense_critical_risk", "work_critical", "moderation_critical"})
 GROUPABLE = {"task_completed", "task_started", "milestone_confirmed", "blocker_resolved"}
 REVIEW_EVENTS = {
     "assignment_changed",

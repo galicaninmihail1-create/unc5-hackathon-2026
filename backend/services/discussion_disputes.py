@@ -4,12 +4,26 @@ import hashlib
 import json
 from sqlite3 import Connection, Row
 
+from backend.database.defense import project_completed
+from backend.database.governance import own_project
 from backend.database.store import encode
-from backend.services import discussions
+from backend.services import discussion_basis, discussions, sync_publish
+from backend.services.addressed import Addressed
 from backend.services.errors import DomainError, not_found
 
 
-def _independent(member: str, group: str) -> str:
+def _independent(conn, member: str, group: str) -> str:
+    coauthor = ""
+    if discussion_basis.installed(conn):
+        coauthor = f"""AND NOT EXISTS (
+            SELECT 1 FROM discussion_moderation d0
+            JOIN governance_proposals gp
+              ON gp.id=json_extract(d0.context,'$.responsibility_decision_id')
+            JOIN project_memberships pm ON pm.id={member}
+            WHERE d0.discussion_id={group} AND (gp.author_id=pm.user_id OR EXISTS (
+                SELECT 1 FROM governance_ballots gb WHERE gb.proposal_id=gp.id
+                AND gb.member_id=pm.id AND gb.vote='yes'
+            )))"""
     return f"""NOT EXISTS (
         SELECT 1 FROM discussion_periods p
         WHERE p.discussion_id={group} AND p.member_id={member}
@@ -17,15 +31,21 @@ def _independent(member: str, group: str) -> str:
         SELECT 1 FROM discussion_moderation earlier
         WHERE earlier.discussion_id={group}
           AND {member} IN (earlier.author_id,earlier.target_id)
-    )"""
+    ) {coauthor}"""
 
 
 def _case(conn: Connection, project: str, user: str, dispute: str) -> Row:
     conn.row_factory = Row
+    activity = (
+        "coalesce((SELECT max(v.version) FROM discussion_review_actions v "
+        "WHERE v.dispute_id=d.id),0)"
+        if discussion_basis.installed(conn)
+        else "0"
+    )
     item = conn.execute(
         f"""SELECT d.*,author.user_id AS initiator,target.user_id AS subject,
                   r.candidate_id,r.proposed_by,r.version AS review_version,
-                  max(coalesce(r.version,0),coalesce((
+                  max({activity},coalesce(r.version,0),coalesce((
                       SELECT max(m.version) FROM discussion_dispute_materials m
                       WHERE m.dispute_id=d.id),0)) AS version,
                   r.party_approved,r.candidate_accepted,
@@ -34,7 +54,7 @@ def _case(conn: Connection, project: str, user: str, dispute: str) -> Row:
                   {discussions.moderation_hold(conn)} AS active_hold,
                   EXISTS (SELECT 1 FROM discussion_dispute_materials m
                       WHERE m.dispute_id=d.id AND m.kind='decline') AS declined,
-                  ({_independent("c.id", "d.discussion_id")}) AS independent
+                  ({_independent(conn, "c.id", "d.discussion_id")}) AS independent
            FROM discussion_moderation d
            JOIN project_memberships author ON author.id=d.author_id
            JOIN project_memberships target ON target.id=d.target_id
@@ -58,6 +78,7 @@ def _assigned(item: Row, user: str) -> bool:
         and item["state"] == "active"
         and item["candidate_epoch"] == item["epoch"]
         and item["role"] in {"mentor", "member", "teamlead"}
+        and user not in (item["subject"], item["initiator"])
         and item["independent"]
     )
 
@@ -76,8 +97,10 @@ def _view(item: Row, user: str) -> dict:
     if item["verdict"] is None:
         if party and assigned and not item["party_approved"] and item["proposed_by"] != user:
             actions.append("approve")
-        if _assigned(item, user) and item["party_approved"]:
-            actions.append("resolve" if item["candidate_accepted"] else "accept")
+        if _assigned(item, user):
+            actions.append("recuse")
+            if item["party_approved"]:
+                actions.append("resolve" if item["candidate_accepted"] else "accept")
     if party and item["verdict"] not in {"justified", "unjustified"}:
         actions.append("submit_statement")
         if user == item["subject"]:
@@ -93,6 +116,7 @@ def _view(item: Row, user: str) -> dict:
         "status": status,
         "hold": bool(item["active_hold"]),
         "allowed_actions": actions,
+        "candidate_id": item["candidate_id"] if assigned else None,
         "reason": item["reason"] if _assigned(item, user) and item["candidate_accepted"] else None,
     }
 
@@ -109,7 +133,7 @@ def list_for_user(conn: Connection, project: str, user: str, limit: int, offset:
            WHERE d.project_id=? AND (a.user_id=? OR t.user_id=? OR (
                  c.user_id=? AND c.state='active' AND c.role IN ('mentor','member','teamlead')
                  AND r.candidate_epoch=coalesce(e.version,0)
-                 AND {_independent("c.id", "d.discussion_id")}))
+                 AND {_independent(conn, "c.id", "d.discussion_id")}))
            ORDER BY d.rowid DESC LIMIT ? OFFSET ?""",
         (project, user, user, user, limit, offset),
     ).fetchall()
@@ -135,6 +159,10 @@ def read(conn: Connection, project: str, user: str, dispute: str) -> dict:
     if _assigned(item, user) and item["candidate_accepted"]:
         audit = item["context"] if "context" in item.keys() else None
         view["moderation_snapshot"] = json.loads(audit) if audit else None
+        if discussion_basis.installed(conn):
+            view["evidence"] = _evidence(conn, item)
+    if "nominate" in view["allowed_actions"] and discussion_basis.installed(conn):
+        view["suggested_reviewer_id"] = _suggest(conn, item)
     return view
 
 
@@ -144,7 +172,7 @@ def _candidate(conn: Connection, project: str, case: Row, member: str) -> int:
            FROM project_memberships m LEFT JOIN sync_membership_epochs e ON e.membership_id=m.id
            WHERE m.project_id=:project AND m.id=:member AND m.state='active'
              AND m.role IN ('mentor','member','teamlead')
-             AND {_independent("m.id", ":discussion")}""",
+             AND {_independent(conn, "m.id", ":discussion")}""",
         {"project": project, "member": member, "discussion": case["discussion_id"]},
     ).fetchone()
     if candidate is None or candidate[0] in (case["initiator"], case["subject"]):
@@ -214,7 +242,7 @@ def independent_electorate(conn, project, dispute, candidate):
                 f"""SELECT m.id FROM project_memberships m
                     WHERE m.project_id=:project AND m.state='active'
                       AND m.role IN ('member','teamlead') AND m.id<>:candidate
-                      AND {_independent("m.id", ":discussion")}""",
+                      AND {_independent(conn, "m.id", ":discussion")}""",
                 {"project": project, "candidate": candidate, "discussion": item["discussion_id"]},
             )
         }
@@ -230,7 +258,8 @@ def appoint_collectively(conn, project, dispute, candidate, expected, actor, now
             raise DomainError("version_conflict", "Разбор изменился.")
         epoch = _candidate(conn, project, item, candidate)
         _nominate(conn, item, actor, candidate, epoch, expected, collective=True)
-        team = discussions._team(conn, project)
+        _event_record(conn, item, "elect", now)
+        team = sync_publish.roster(conn, project)
         discussions._event(
             conn, project, set(team) & {item["author_id"], item["target_id"], candidate}, now
         )
@@ -245,7 +274,11 @@ def _refresh_restrictions(conn, item, now):
         state = conn.execute("SELECT state FROM discussions WHERE id=?", (room,)).fetchone()[0]
         if state == "archived" and room != item["discussion_id"]:
             continue
-        if state == "restricted" and not discussions._held(conn, room):
+        if (
+            state == "restricted"
+            and not discussions._held(conn, room)
+            and not discussions._unresolved_exclusion(conn, room)
+        ):
             discussions._archive(conn, room)
         discussions._advance_roster(conn, room)
         periods = discussions._periods(conn, project, room)
@@ -308,6 +341,15 @@ def act(
             "UPDATE discussion_dispute_reviews SET version=? WHERE dispute_id=?",
             (next_version, dispute),
         )
+    elif action == "recuse":
+        previous = conn.execute(
+            "SELECT * FROM discussion_dispute_reviews WHERE dispute_id=?", (dispute,)
+        ).fetchone()
+        conn.execute(
+            "INSERT INTO discussion_dispute_rounds VALUES (?,?,?)",
+            (dispute, item["review_version"], encode(dict(previous))),
+        )
+        conn.execute("DELETE FROM discussion_dispute_reviews WHERE dispute_id=?", (dispute,))
     elif action == "nominate":
         if candidate is None:
             raise DomainError("moderation_candidate_required", "Укажите кандидата.", 422)
@@ -336,11 +378,135 @@ def act(
     conn.execute(
         "INSERT INTO discussion_dispute_requests VALUES (?,?,?,?)", (dispute, user, key, digest)
     )
-    active = discussions._team(conn, project)
+    _event_record(conn, item, action, now)
+    active = sync_publish.roster(conn, project)
     discussions._event(
         conn,
         project,
         set(active) & {item["author_id"], item["target_id"], candidate, item["candidate_id"]},
         now,
     )
+    if action == "recuse":
+        return {}
     return read(conn, project, user, dispute)
+
+
+def _event_record(conn, item, action, now):
+    if not discussion_basis.installed(conn):
+        return
+    conn.execute(
+        "INSERT INTO discussion_review_actions VALUES (?,?,?,?)",
+        (item["id"], (item["version"] or 0) + 1, action, now),
+    )
+    refresh_reminders(conn, item["project_id"], now)
+
+
+def refresh_reminders(conn, project: str, now: int) -> None:
+    """One private reminder per pending step. Time never releases a restriction."""
+    if not discussion_basis.installed(conn):
+        return
+    people = sync_publish.roster(conn, project)
+    notices = Addressed(conn, project, "moderation", now, people)
+    if project_completed(conn, project):
+        notices.finish()
+        return
+    delay = 86400 if own_project(conn, project) else 900
+    previous = conn.row_factory
+    try:
+        cases = conn.execute(
+            """SELECT d.id,g.state,coalesce(max(a.occurred_at),d.occurred_at),
+                      (b.resolved_at IS NULL AND json_extract(t.data,'$.priority')='critical'
+                       AND json_extract(t.data,'$.status') IN ('todo','in_progress'))
+               FROM discussion_moderation d
+               JOIN discussions g ON g.id=d.discussion_id
+               LEFT JOIN task_blockers b ON b.id=g.issue_id
+               LEFT JOIN tasks t ON t.id=b.task_id
+               LEFT JOIN discussion_dispute_reviews r ON r.dispute_id=d.id
+               LEFT JOIN discussion_dispute_settlements s ON s.dispute_id=d.id
+               LEFT JOIN discussion_review_actions a ON a.dispute_id=d.id
+               WHERE d.project_id=? AND r.verdict IS NOT 'justified' AND s.dispute_id IS NULL
+               GROUP BY d.id""",
+            (project,),
+        ).fetchall()
+        for dispute, state, at, critical in cases:
+            if not critical and now < at + delay:
+                continue
+            item = _case_reference(conn, project, dispute)
+            if not item["active_hold"] and state != "restricted":
+                continue
+            if item["verdict"] == "unjustified":
+                targets = {item["author_id"] if item["declined"] else item["target_id"]}
+            elif item["verdict"] == "insufficient" or not _assigned(item, item["reviewer"]):
+                targets = {item["author_id"], item["target_id"]}
+            elif not item["party_approved"]:
+                targets = {
+                    item["author_id"]
+                    if item["subject"] == item["proposed_by"]
+                    else item["target_id"]
+                }
+            else:
+                targets = {item["candidate_id"]}
+            for member in targets:
+                notices.send(
+                    member,
+                    "moderation_critical" if critical else "moderation_reminder",
+                    "critical" if critical else "warning",
+                    [dispute, item["version"]],
+                )
+    finally:
+        conn.row_factory = previous
+    notices.finish()
+
+
+def _suggest(conn, item):
+    # A preference, never an appointment or a forced transfer of case material.
+    row = conn.execute(
+        f"""SELECT m.id FROM project_memberships m
+            WHERE m.project_id=:project AND m.state='active'
+             AND m.role IN ('mentor','member','teamlead')
+             AND {_independent(conn, "m.id", ":discussion")}
+             AND m.id IS NOT :previous AND NOT EXISTS (
+                 SELECT 1 FROM discussion_dispute_rounds old WHERE old.dispute_id=:case
+                 AND json_extract(old.record,'$.candidate_id')=m.id
+             )
+            ORDER BY m.role='mentor' DESC,m.rowid LIMIT 1""",
+        {
+            "project": item["project_id"],
+            "discussion": item["discussion_id"],
+            "previous": item["candidate_id"],
+            "case": item["id"],
+        },
+    ).fetchone()
+    return row[0] if row else None
+
+
+def _evidence(conn, item):
+    problem = conn.execute(
+        """SELECT b.resolved_at IS NULL,json_extract(t.data,'$.priority')='critical'
+           FROM discussions g JOIN task_blockers b ON b.id=g.issue_id
+           JOIN tasks t ON t.id=b.task_id WHERE g.id=?""",
+        (item["discussion_id"],),
+    ).fetchone()
+    return {
+        "problem_open": bool(problem[0]) if problem else None,
+        "critical_task": bool(problem[1]) if problem and problem[1] is not None else None,
+        "prior_verdicts": [
+            r[0]
+            for r in conn.execute(
+                """SELECT json_extract(record,'$.verdict') FROM discussion_dispute_rounds
+               WHERE dispute_id=? AND json_extract(record,'$.verdict')='insufficient'
+               ORDER BY version""",
+                (item["id"],),
+            )
+        ],
+        "moderation_bases": [
+            r[0]
+            for r in conn.execute(
+                """SELECT json_extract(context,'$.basis') FROM discussion_moderation
+               WHERE discussion_id=? AND target_id=? AND json_extract(context,'$.basis') IS NOT NULL
+               ORDER BY rowid""",
+                (item["discussion_id"], item["target_id"]),
+            )
+        ],
+        "current_rationale": item["rationale"],
+    }

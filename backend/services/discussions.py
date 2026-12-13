@@ -7,7 +7,7 @@ from uuid import uuid4
 
 from backend.database.execution import identity_table
 from backend.database.store import encode
-from backend.services import governance_policy, sync_feed, sync_publish
+from backend.services import discussion_basis, governance_policy, sync_feed, sync_publish
 from backend.services.errors import DomainError, not_found
 
 DEFAULT_TTL_SECONDS = 24 * 60 * 60
@@ -253,6 +253,7 @@ def _proposal(conn: Connection, project: str, proposal_id: str, member: str, epo
         result["state"] = "stale"
     server = _server_proposal(conn, row)
     current = not server or audience == _problem_recipients(conn, project, row["issue_id"])
+    current = current and discussion_basis.current(conn, row)
     if not current and result["state"] == "pending":
         result["state"] = "stale"
     result["origin"] = "hako" if server else "participant"
@@ -260,7 +261,10 @@ def _proposal(conn: Connection, project: str, proposal_id: str, member: str, epo
     periods = _periods(conn, project, group) if group else {}
     result["discussion_id"] = group if member in periods else None
     if (row["kind"] == "join" and result["state"] == "pending") or (
-        row["kind"] in {"create", "reopen"} and result["state"] == "accepted"
+        row["kind"] in {"create", "reopen"}
+        and result["state"] == "accepted"
+        and member in periods
+        and periods[member]["ceiling"] is None
     ):
         audience.update(m for m, period in periods.items() if period["ceiling"] is None)
     problem = _working_problem(conn, project, row["issue_id"])
@@ -288,6 +292,27 @@ def _proposal(conn: Connection, project: str, proposal_id: str, member: str, epo
         else []
     )
     return row, result
+
+
+def _invitees(conn, project, issue, members):
+    """Filter the automatic lead invitation under the same canonical restrictions."""
+    identity = identity_table(conn, project)
+    prior = conn.execute(
+        f"""SELECT g.id FROM discussions g JOIN {identity} source ON source.id=g.issue_id
+            JOIN {identity} current ON current.canonical_id=source.canonical_id
+            WHERE g.project_id=? AND current.id=? LIMIT 1""",
+        (project, issue),
+    ).fetchone()
+    lead = conn.execute(
+        """SELECT id FROM project_memberships WHERE project_id=? AND state='active'
+           AND role='teamlead'""",
+        (project,),
+    ).fetchone()
+    if prior and any(not _admission_allowed(conn, project, prior[0], target) for target in members):
+        return set()
+    if lead and (not prior or _admission_allowed(conn, project, prior[0], lead[0])):
+        return members | {lead[0]}
+    return members
 
 
 def propose(
@@ -338,6 +363,7 @@ def propose(
                    OR b.membership_epoch<>coalesce(e.version,0)))""",
         (project, issue),
     )
+    discussion_basis.retire_changed(conn, project, issue)
     receipt = str(uuid4())
     _remember(
         conn, project, member, "server_propose" if server else "propose", key, digest, receipt
@@ -351,12 +377,11 @@ def propose(
         not reopen and _contains_prior_group(conn, project, issue)
     ):
         return receipt
-    if existing is not None:
-        if not _can_reopen(conn, existing["id"], invitees | {member}) or any(
-            not _admission_allowed(conn, project, existing["id"], target)
-            for target in invitees | {member}
-        ):
-            return receipt
+    recipients = _invitees(conn, project, issue, invitees | {member})
+    if not recipients or (
+        existing is not None and not _can_reopen(conn, existing["id"], recipients)
+    ):
+        return receipt
     if _blocked_by_related_discussion(conn, project, issue):
         return receipt
     identity = identity_table(conn, project)
@@ -396,17 +421,9 @@ def propose(
             now + ttl,
         ),
     )
+    discussion_basis.remember(conn, project, issue, receipt)
     if server:
         conn.execute("UPDATE discussion_proposals SET is_hako=1 WHERE id=?", (receipt,))
-    recipients = set(invitees) | {member}
-    recipients.update(
-        row[0]
-        for row in conn.execute(
-            "SELECT id FROM project_memberships "
-            "WHERE project_id=? AND state='active' AND role='teamlead'",
-            (project,),
-        )
-    )
     conn.executemany(
         "INSERT INTO discussion_ballots "
         "(proposal_id,project_id,member_id,membership_epoch,decision,version) VALUES (?,?,?,?,?,?)",
@@ -448,9 +465,11 @@ def _admission_allowed(conn: Connection, project: str, group: str, member: str) 
            WHERE d.project_id=? AND candidate.id=?
              AND current.canonical_id=prior.canonical_id
              AND candidate.project_id=d.project_id
-             AND (r.verdict IS NOT 'unjustified' OR EXISTS (
+             AND (r.verdict IS NOT 'unjustified' OR (NOT EXISTS (
+                 SELECT 1 FROM discussion_dispute_settlements s WHERE s.dispute_id=d.id
+                 ) AND EXISTS (
                  SELECT 1 FROM discussion_dispute_materials m
-                 WHERE m.dispute_id=d.id AND m.kind='decline'))""",
+                 WHERE m.dispute_id=d.id AND m.kind='decline')))""",
             (group, project, member),
         ).fetchone()
         is None
@@ -529,7 +548,7 @@ def decide(
             raise DomainError("proposal_not_open", "Предложение больше не принимает решения.")
     if late_accept and view["decision"] == "accept":
         raise DomainError("proposal_not_open", "Используйте выход из обсуждения.")
-    if _server_proposal(conn, proposal) and not view["allowed_decisions"]:
+    if not view["allowed_decisions"]:
         raise DomainError("proposal_not_open", "Предложение больше не принимает решения.")
     conn.execute(
         """UPDATE discussion_ballots SET decision=?,version=version+1
@@ -635,6 +654,10 @@ def decide(
                     "UPDATE discussion_proposals SET state='accepted' WHERE id=?", (proposal_id,)
                 )
             _event(conn, project, roster | {member}, now)
+    if group and decision == "accept":
+        from backend.services.discussion_disputes import refresh_reminders
+
+        refresh_reminders(conn, project, now)
     _remember(conn, project, member, "decide", key, digest, proposal_id)
     return _proposal(conn, project, proposal_id, member, epoch, now)[1]
 
@@ -803,6 +826,12 @@ def moderation_hold(conn: Connection) -> str:
            OR r.verdict IN ('unjustified','insufficient') OR EXISTS (
                SELECT 1 FROM discussion_dispute_materials objection
                WHERE objection.dispute_id=d.id AND objection.kind='objection'))"""
+    # A new reviewer must not erase a previous 'insufficient' verdict.
+    if _moderation_audit_installed(conn):
+        applies = f"""({applies} OR EXISTS (
+            SELECT 1 FROM discussion_dispute_rounds old WHERE old.dispute_id=d.id
+            AND json_extract(old.record,'$.verdict')='insufficient'
+        ))"""
     return f"(r.verdict IS NOT 'justified' AND s.dispute_id IS NULL AND {applies})"
 
 
@@ -838,15 +867,25 @@ def _held(conn: Connection, group: str) -> bool:
     return bool(_unsettled_removals(conn, group))
 
 
-def _can_reopen(conn: Connection, group: str, accepting) -> bool:
-    if conn.execute(
-        """SELECT 1 FROM discussions g JOIN discussion_moderation d ON d.discussion_id=g.id
+def _unresolved_exclusion(conn, group):
+    # A force-empty archive has stricter restoration rules than a close round.
+    # This never adds a new reason for an automatic voting hold.
+    return (
+        conn.execute(
+            """SELECT 1 FROM discussion_moderation d
            LEFT JOIN discussion_dispute_reviews r ON r.dispute_id=d.id
            LEFT JOIN discussion_dispute_settlements s ON s.dispute_id=d.id
-           WHERE g.id=? AND g.state='restricted' AND s.dispute_id IS NULL
+           WHERE d.discussion_id=? AND s.dispute_id IS NULL
              AND (r.verdict IS NULL OR r.verdict='insufficient') LIMIT 1""",
-        (group,),
-    ).fetchone():
+            (group,),
+        ).fetchone()
+        is not None
+    )
+
+
+def _can_reopen(conn: Connection, group: str, accepting) -> bool:
+    restricted = conn.execute("SELECT state FROM discussions WHERE id=?", (group,)).fetchone()
+    if restricted and restricted[0] == "restricted" and _unresolved_exclusion(conn, group):
         return False
     return all(
         verdict == "unjustified" and target in accepting
@@ -1041,11 +1080,11 @@ def _moderation_context(conn: Connection, group: str, target: str, now: int, bas
         conn.execute(
             f"""SELECT 1 FROM discussion_ballots b
            JOIN discussion_proposals p ON p.id=b.proposal_id
-           JOIN discussion_periods period ON period.discussion_id=p.discussion_id
-              AND period.member_id=b.member_id AND period.membership_epoch=b.membership_epoch
-           WHERE p.discussion_id=? AND p.kind='close' AND b.member_id=?
-             AND period.ended_reason IS NULL AND {previously_refused}
-             AND b.invalidated=0 LIMIT 1""",
+           JOIN project_memberships original ON original.id=b.member_id
+           JOIN project_memberships subject ON subject.user_id=original.user_id
+               AND subject.project_id=p.project_id
+           WHERE p.discussion_id=? AND p.kind='close' AND subject.id=?
+             AND {previously_refused} LIMIT 1""",
             (group, target),
         ).fetchone()
         is not None
@@ -1105,12 +1144,16 @@ def _end_period(
     periods = _periods(conn, project, group)
     state = conn.execute("SELECT state FROM discussions WHERE id=?", (group,)).fetchone()[0]
     if state == "active" and not any(period["ceiling"] is None for period in periods.values()):
-        if reason is not None or _held(conn, group):
+        if reason is not None or _held(conn, group) or _unresolved_exclusion(conn, group):
             conn.execute("UPDATE discussions SET state='restricted' WHERE id=?", (group,))
         else:
             _archive(conn, group)
     # The outgoing participant also needs to discard cached history and cursors.
     _event(conn, project, {*periods, target}, now)
+    if reason is not None:
+        from backend.services.discussion_disputes import refresh_reminders
+
+        refresh_reminders(conn, project, now)
 
 
 def leave_or_remove(
@@ -1151,8 +1194,12 @@ def leave_or_remove(
     if earlier:
         return
     if not delegated:
-        _access(conn, project, group, member)
-    _, period = _access(conn, project, group, target_id)
+        _, moderator_period = _access(conn, project, group, member)
+        if target is not None and moderator_period["ceiling"] is not None:
+            raise not_found("Обсуждение")
+    discussion, period = _access(conn, project, group, target_id)
+    if target is not None and (discussion["state"] != "active" or period["ceiling"] is not None):
+        raise not_found("Обсуждение")
     if expected_period != period["id"]:
         raise DomainError("version_conflict", "Допуск изменился.")
     if basis == "responsibility_change":
@@ -1265,8 +1312,18 @@ def _group_preview(conn: Connection, discussion: Row, period: Row, role: str) ->
         actions += ["message", "invite"]
         if not hold:
             actions.append("propose_close")
+        if (
+            sum(
+                p["ceiling"] is None
+                for p in _periods(conn, discussion["project_id"], discussion["id"]).values()
+            )
+            == 1
+        ):
+            actions.append("open_private_dialogue")
         if role == "teamlead":
-            actions.append("remove")
+            explicit = governance_policy.explicit(conn, discussion["project_id"])
+            if not explicit or explicit[1] in {"teamlead", "solo"}:
+                actions.append("remove")
     return {
         "group_id": discussion["id"],
         "problem_id": discussion["issue_id"],
@@ -1361,17 +1418,11 @@ def revise_proposal(
             (proposal_id,),
         )
     }
-    active_lead = {
-        row[0]
-        for row in conn.execute(
-            "SELECT id FROM project_memberships "
-            "WHERE project_id=? AND state='active' AND role='teamlead'",
-            (project,),
-        )
-    }
-    targets = set(invitees) | active_lead | {member}
-    if row["discussion_id"]:
-        _require_admission(conn, project, row["discussion_id"], targets)
+    targets = _invitees(conn, project, row["issue_id"], invitees | {member})
+    if not targets or (
+        row["discussion_id"] and not _can_reopen(conn, row["discussion_id"], targets)
+    ):
+        raise DomainError("proposal_not_open", "Предложение больше не принимает решения.")
     conn.execute(
         "UPDATE discussion_proposals SET version=version+1 WHERE id=? AND version=?",
         (proposal_id, expected_version),

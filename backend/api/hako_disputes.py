@@ -56,6 +56,14 @@ class ModerationSnapshot(LobbyModel):
     responsibility_decision_id: UUID | None = None
 
 
+class ReviewEvidence(LobbyModel):
+    problem_open: bool | None
+    critical_task: bool | None
+    prior_verdicts: list[Literal["insufficient"]]
+    moderation_bases: list[str]
+    current_rationale: str | None
+
+
 class DisputeView(LobbyModel):
     dispute_id: UUID
     version: int
@@ -67,6 +75,9 @@ class DisputeView(LobbyModel):
     reason: str | None
     materials: list[DisputeMaterial] = Field(default_factory=list)
     moderation_snapshot: ModerationSnapshot | None = None
+    candidate_id: UUID | None = None
+    suggested_reviewer_id: UUID | None = None
+    evidence: ReviewEvidence | None = None
 
 
 class DisputeWrite(LobbyModel):
@@ -152,5 +163,33 @@ def execute(
             candidate=str(body.candidate_id) if body.candidate_id else None,
             verdict=body.verdict,
             reason=body.reason,
+            now=int(time()),
+        )
+
+
+class Recusal(LobbyModel):
+    expected_version: Version
+
+
+@router.post("/{dispute_id}/recusals", status_code=204)
+def recuse(
+    project_id: UUID,
+    dispute_id: UUID,
+    body: Recusal,
+    key: Key,
+    user: CurrentUser,
+    token: CookieToken,
+    auth: Auth,
+):
+    with auth.database.transaction(write=True) as repo:
+        sync_feed.authenticate(repo.connection, user.id, token)
+        discussion_disputes.act(
+            repo.connection,
+            str(project_id),
+            user.id,
+            str(dispute_id),
+            key,
+            action="recuse",
+            expected_version=body.expected_version,
             now=int(time()),
         )

@@ -63,6 +63,8 @@ def drop_problem_merges(conn):
 
 def drop_group_dialogue(conn):
     for table in (
+        "discussion_review_actions",
+        "discussion_admission_bases",
         "mentor_feedback_marks",
         "mentor_feedback",
         "package_receipts",
