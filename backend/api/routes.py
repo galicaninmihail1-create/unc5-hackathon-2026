@@ -29,6 +29,7 @@ from backend.api.hako_skills import router as skills_router
 from backend.api.launch import router as launch_router
 from backend.api.lobby import router as lobby_router
 from backend.api.memberships import router as membership_router
+from backend.api.mentor_feedback import router as mentor_feedback_router
 from backend.api.mentor_questions import router as mentor_questions_router
 from backend.api.models import (
     Artifact,
@@ -362,6 +363,7 @@ router.include_router(packages_router)
 router.include_router(skills_router)
 router.include_router(practice_router)
 router.include_router(mentor_questions_router)
+router.include_router(mentor_feedback_router)
 router.include_router(work_support_router)
 router.include_router(defense_router)
 router.include_router(personal_data_router)

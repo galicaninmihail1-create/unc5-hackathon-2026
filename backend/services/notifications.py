@@ -8,6 +8,7 @@ from backend.services.sync_feed import decode_cursor, encode_cursor
 from backend.services.sync_publish import NOTIFICATION_KINDS, SCOPED_ALERTS, marker, stamp
 
 MESSAGES = {
+    "mentor_feedback": "Ментор оставил обратную связь. Ознакомьтесь и отметьте решение.",
     "starter_offer": "Доступен стартовый пакет по вашему назначению.",
     "handoff_offer": "Согласованные входы готовы. Можно получить пакет для совместной работы.",
     "package_outdated": "Основание выданного пакета изменилось. Запросите актуальные данные.",

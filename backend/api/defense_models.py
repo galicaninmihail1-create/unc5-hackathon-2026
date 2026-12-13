@@ -4,9 +4,9 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import Field, field_validator, model_validator
+from pydantic import Field, HttpUrl, field_validator, model_validator
 
-from backend.api.lobby_models import LobbyModel
+from backend.api.lobby_models import Instant, LobbyModel
 
 Text = Annotated[str, Field(min_length=1, max_length=1000)]
 
@@ -27,7 +27,55 @@ class DefenseResult(LobbyModel):
     basis: Literal["human_confirmed"] = "human_confirmed"
 
 
+class DeliveryMaterials(LobbyModel):
+    product_version: Text | None = None
+    result_url: HttpUrl | None = None
+    presentation_url: HttpUrl | None = None
+    demo_url: HttpUrl | None = None
+    artifact_revision_ids: Annotated[list[UUID], Field(max_length=50)] = Field(default_factory=list)
+    limitations: Annotated[list[Text], Field(max_length=25)] = Field(default_factory=list)
+
+    @field_validator("result_url", "presentation_url", "demo_url")
+    @classmethod
+    def plain_link(cls, value):
+        if value and (value.username or value.password or value.query or value.fragment):
+            raise ValueError("Используйте публичную ссылку без параметров, пароля и фрагмента.")
+        return value
+
+
+class ReadinessStatement(LobbyModel):
+    expected_basis: str
+    claimed_readiness: Literal["ready", "partial", "not_ready"]
+    notes: Text
+
+
+class DefenseAttestation(LobbyModel):
+    expected_basis: str
+    defense: Literal["confirmed_by_user"]
+    notes: Text
+
+
+class ActualResultWrite(LobbyModel):
+    expected_basis: str
+    actual_result: Text
+
+
+class ReadinessClaim(LobbyModel):
+    decision_id: UUID
+    claimed_readiness: Literal["ready", "partial", "not_ready"]
+    notes: str
+    current: bool
+
+
+class RecordedResult(LobbyModel):
+    source_id: UUID
+    source: Literal["human_statement"]
+    text: str
+
+
 class DefenseSubmission(LobbyModel):
+    submitted_at: Instant | None = None
+    materials: DeliveryMaterials | None = None
     expected_plan_id: UUID
     expected_requirements_revision_id: UUID
     expected_basis: str
@@ -36,6 +84,9 @@ class DefenseSubmission(LobbyModel):
 
 
 class DefenseDeliveryView(LobbyModel):
+    recorded_at: datetime | None = None
+    status: Literal["confirmed_by_user"] = "confirmed_by_user"
+    materials: DeliveryMaterials | None = None
     submission_id: UUID
     submitted_at: datetime
     claimed_readiness: Literal["ready", "partial", "not_ready"]
@@ -44,6 +95,10 @@ class DefenseDeliveryView(LobbyModel):
 
 
 class DefenseView(LobbyModel):
+    readiness_claim: ReadinessClaim | None = None
+    defense: Literal["not_recorded", "confirmed_by_user"] = "not_recorded"
+    actual_result: RecordedResult | None = None
+    allowed_actions: list[str] = Field(default_factory=list)
     plan_id: UUID | None
     requirements_revision_id: UUID | None
     defense_at: datetime | None
@@ -215,6 +270,9 @@ class DefensePracticeView(LobbyModel):
 
 
 class ProjectOutcomeWrite(LobbyModel):
+    actual_result: Text | None = None
+    received_feedback: Annotated[list[Text], Field(max_length=25)] = Field(default_factory=list)
+    recommendations: Annotated[list[Text], Field(max_length=25)] = Field(default_factory=list)
     expected_basis: str
     defense: Literal["not_recorded", "confirmed_by_user"]
     notes: Text
@@ -238,11 +296,81 @@ class EpilogueRouteChange(LobbyModel):
     task_version: int
     at: datetime
     kind: Literal[
-        "calendar_replanned", "deferred", "canceled", "restored", "responsibility_changed"
+        "calendar_replanned",
+        "route_replanned",
+        "deferred",
+        "canceled",
+        "restored",
+        "responsibility_changed",
     ]
 
 
+class EpilogueContribution(LobbyModel):
+    membership_id: UUID | None
+    task_id: UUID
+    result_id: UUID
+    source_id: UUID
+    activity: Literal["submitted", "reviewed"]
+    result_confirmed: bool
+
+
+class EpilogueFeedback(LobbyModel):
+    source: Literal["shared_mentor_note", "team_statement", "criterion_review"]
+    source_id: UUID
+    text: str | None
+    kind: str
+    target: str | None = None
+    subject: str | None = None
+    version: int | None = None
+    state: str | None = None
+
+
+class EpilogueRecommendation(LobbyModel):
+    source: Literal[
+        "human", "open_task", "unconfirmed_requirement", "blocker", "unresolved_feedback"
+    ]
+    source_id: UUID
+    text: str
+
+
+class EpilogueObstacle(LobbyModel):
+    task_id: UUID
+    blocker_id: UUID
+    kind: str
+    created_at: datetime
+    resolved_at: datetime | None
+
+
+class EpilogueDecision(LobbyModel):
+    source: Literal["approval", "governance", "verification"]
+    source_id: UUID
+    kind: str
+    target_ids: list[UUID] = Field(default_factory=list)
+
+
+class Retrospective(LobbyModel):
+    historical_snapshot_only: bool = False
+    original_concept: EpilogueConcept | None
+    original_concept_revision_id: UUID | None
+    confirmed_requirement_ids: list[UUID]
+    completed_task_ids: list[UUID]
+    unfinished_task_ids: list[UUID]
+    canceled_task_ids: list[UUID]
+    obstacles: list[EpilogueObstacle]
+    decisions: list[EpilogueDecision]
+    contributions: list[EpilogueContribution]
+    contributions_limit: str
+    mentor_recommendations: list[EpilogueFeedback]
+    received_feedback: list[EpilogueFeedback]
+    recommendations: list[EpilogueRecommendation]
+    unknown: list[str]
+
+
 class EpilogueView(LobbyModel):
+    retrospective: Retrospective | None = None
+    actual_result: RecordedResult | None = None
+    readiness_claim: ReadinessClaim | None = None
+    defense_source_id: UUID | None = None
     project_id: UUID
     state: Literal["working", "completed"]
     outcome_id: UUID | None

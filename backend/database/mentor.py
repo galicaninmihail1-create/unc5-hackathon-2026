@@ -23,3 +23,41 @@ MENTOR_QUESTIONS_SCHEMA = (
     )""",
     "CREATE INDEX mentor_questions_project ON mentor_questions(project_id,created_at)",
 )
+
+# Shared working feedback is intentionally distinct from the private routed question.
+MENTOR_FEEDBACK_SCHEMA = (
+    """CREATE TABLE mentor_feedback (
+        id TEXT PRIMARY KEY NOT NULL,
+        project_id TEXT NOT NULL REFERENCES projects(id) ON DELETE CASCADE,
+        member_id TEXT NOT NULL,
+        epoch INTEGER NOT NULL,
+        request_key TEXT NOT NULL,
+        digest TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK(kind IN ('comment','recommendation','change_request')),
+        subject TEXT NOT NULL
+            CHECK(subject IN ('task','milestone','requirement','stage','project')),
+        target TEXT NOT NULL,
+        source TEXT NOT NULL CHECK(json_valid(source)),
+        text TEXT NOT NULL,
+        created_at INTEGER NOT NULL,
+        UNIQUE(project_id,member_id,epoch,request_key),
+        UNIQUE(id,project_id),
+        FOREIGN KEY(member_id,project_id) REFERENCES project_memberships(id,project_id)
+    )""",
+    "CREATE INDEX mentor_feedback_project ON mentor_feedback(project_id,subject,target)",
+    """CREATE TABLE mentor_feedback_marks (
+        feedback_id TEXT NOT NULL,
+        project_id TEXT NOT NULL,
+        member_id TEXT NOT NULL,
+        epoch INTEGER NOT NULL,
+        request_key TEXT NOT NULL,
+        state TEXT NOT NULL CHECK(state IN ('considered','needs_decision')),
+        version INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        PRIMARY KEY(feedback_id,version),
+        UNIQUE(project_id,member_id,epoch,request_key),
+        FOREIGN KEY(feedback_id,project_id) REFERENCES mentor_feedback(id,project_id)
+            ON DELETE CASCADE,
+        FOREIGN KEY(member_id,project_id) REFERENCES project_memberships(id,project_id)
+    )""",
+)

@@ -10,7 +10,13 @@ from backend.ai.hako_context import check_material, select_fields
 from backend.database.defense import project_completed
 from backend.database.planning import basis, plan_version
 from backend.database.store import encode
-from backend.services import defense_audit, defense_material, governance_policy, task_results
+from backend.services import (
+    defense_audit,
+    defense_material,
+    governance_policy,
+    outcome_events,
+    task_results,
+)
 from backend.services.errors import DomainError, not_found
 from backend.services.launch import event_data
 from backend.services.verification import latest_decisions, requirement_states, verification_context
@@ -84,12 +90,77 @@ def _projection(conn, project, work=None):
     ).fetchall()
     if changed_calendar:
         snapshot["changed_calendar"] = [list(row) for row in changed_calendar]
-    return snapshot | {"basis": _digest(snapshot)}
+    # Separate evidence from human reports so a statement can never certify itself.
+    evidence = _digest([snapshot, sorted((t["id"], t["version"]) for t in tasks.values())])
+    claim = outcome_events.claim(conn, project, evidence)
+    delivery = conn.execute(
+        """SELECT id FROM defense_records WHERE project_id=? AND kind='submission'
+           ORDER BY rowid DESC LIMIT 1""",
+        (project,),
+    ).fetchone()
+    return snapshot | {
+        "basis": _digest([evidence, claim, delivery[0] if delivery else None]),
+        "readiness_claim": claim,
+        "evidence_basis": evidence,
+    }
 
 
 def read(conn, project, actor, now):
-    _actor(conn, project, actor, now)
-    return _current(conn, project)
+    member, role, _ = _actor(conn, project, actor, now)
+    data = _current(conn, project)
+    if project_completed(conn, project):
+        from backend.services import epilogue
+
+        closed = epilogue.current(conn, project)
+        data.update(
+            select_fields(
+                closed,
+                (
+                    "actual_result",
+                    "defense",
+                    "confirmed_readiness",
+                    "plan_id",
+                    "results",
+                    "requirements",
+                    "submission",
+                    "readiness_claim",
+                ),
+            )
+        )
+    actions = []
+    if role != "mentor" and data["plan_id"]:
+        from backend.database.defense import project_archived
+
+        state = governance_policy.read(conn, project, now)
+        if not project_completed(conn, project):
+            actions.extend(["practice", "package"])
+        if not project_archived(conn, project) and (
+            state.leader == member or governance_policy.requires_collective(state, "submit_project")
+        ):
+            if not project_completed(conn, project):
+                actions.extend(["declare_readiness", "submit_project", "finalize_project"])
+            if data["defense"] == "not_recorded":
+                actions.append("record_defense")
+            if not data["actual_result"]:
+                actions.append("record_result")
+    data["allowed_actions"] = actions
+    return select_fields(
+        data,
+        (
+            "readiness_claim",
+            "defense",
+            "actual_result",
+            "allowed_actions",
+            "plan_id",
+            "requirements_revision_id",
+            "defense_at",
+            "basis",
+            "confirmed_readiness",
+            "requirements",
+            "results",
+            "submission",
+        ),
+    )
 
 
 def _current(conn, project):
@@ -102,10 +173,13 @@ def _current(conn, project):
     delivery = None
     if row:
         saved = json.loads(row[2])
-        delivery = {"submission_id": row[0], "submitted_at": row[1]} | select_fields(
-            saved, ("confirmed_readiness", "claimed_readiness", "notes")
-        )
-    return snapshot | {"submission": delivery}
+        delivery = {
+            "submission_id": row[0],
+            "submitted_at": saved.get("submitted_at") or row[1],
+            "recorded_at": row[1],
+            "status": "confirmed_by_user",
+        } | select_fields(saved, ("confirmed_readiness", "claimed_readiness", "notes", "materials"))
+    return snapshot | {"submission": delivery} | outcome_events.recorded(conn, project)
 
 
 def audit(conn, project, actor, now):
@@ -246,7 +320,17 @@ def submit(conn, project, actor, key, body):
         raise DomainError("version_conflict", "Основания сдачи проекта изменились.")
     check_material(body.notes)
     record = str(uuid4())
-    snapshot.update(claimed_readiness=body.claimed_readiness, notes=body.notes)
+    if body.submitted_at is not None and body.submitted_at.timestamp() > now:
+        raise DomainError("invalid_submission_time", "Сдача ещё не состоялась.", 422)
+    if project_completed(conn, project):
+        raise DomainError("project_completed", "Подготовка завершена.")
+    outcome_events.validate_materials(conn, project, body.model_dump(mode="json"))
+    snapshot.update(
+        select_fields(
+            body.model_dump(mode="json"),
+            ("submitted_at", "materials", "claimed_readiness", "notes"),
+        )
+    )
     conn.execute(
         "INSERT INTO defense_records VALUES (?,?,?,?,'submission','team',?,?,?,?)",
         (

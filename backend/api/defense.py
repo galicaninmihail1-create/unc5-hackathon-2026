@@ -54,7 +54,7 @@ def format_view(project_id: UUID, user: CurrentUser, token: CookieToken, auth: A
         return defense_format.view(repo.connection, str(project_id), user.id, int(time()))
 
 
-@router.get("/audit", response_model=DefenseAuditView)
+@router.get("/audit", response_model=DefenseAuditView, dependencies=[Depends(prevent_caching)])
 def audit(project_id: UUID, user: CurrentUser, token: CookieToken, auth: Auth):
     with auth.database.transaction() as repo:
         sync_feed.authenticate(repo.connection, user.id, token)
@@ -139,7 +139,7 @@ def read_practice(
         )
 
 
-@router.get("/epilogue", response_model=EpilogueView)
+@router.get("/epilogue", response_model=EpilogueView, dependencies=[Depends(prevent_caching)])
 def read_epilogue(project_id: UUID, user: CurrentUser, token: CookieToken, auth: Auth):
     with auth.database.transaction() as repo:
         sync_feed.authenticate(repo.connection, user.id, token)

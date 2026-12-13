@@ -59,6 +59,7 @@ PROJECT_ALERTS = {
 }
 SCOPED_ALERTS = frozenset(
     {
+        "mentor_feedback",
         "defense_review_due",
         "defense_critical_risk",
         "starter_offer",
@@ -674,8 +675,9 @@ def flush(conn: Connection) -> None:
             )
             for kind, *_ in changes
         ):
-            from backend.services import package_delivery, practice, work_support
+            from backend.services import mentor_feedback, package_delivery, practice, work_support
 
             work_support.refresh(conn, project)
             practice.refresh(conn, project)
             package_delivery.refresh(conn, project)
+            mentor_feedback.refresh(conn, project)

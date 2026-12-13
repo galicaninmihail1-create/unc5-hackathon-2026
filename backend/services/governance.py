@@ -11,10 +11,13 @@ from pydantic import ValidationError
 
 from backend.api.case_models import ApproveRequirements
 from backend.api.defense_models import (
+    ActualResultWrite,
+    DefenseAttestation,
     DefenseFormatWrite,
     DefenseSubmission,
     ProjectArchiveWrite,
     ProjectOutcomeWrite,
+    ReadinessStatement,
 )
 from backend.api.external_processing_models import ExternalProjectChoice
 from backend.api.governance_models import (
@@ -40,6 +43,7 @@ from backend.database.membership import record_event
 from backend.database.planning import basis, plan_version
 from backend.database.store import Repository, encode
 from backend.services import governance_policy as policy
+from backend.services import outcome_events
 from backend.services.errors import DomainError, not_found
 
 PAYLOADS = {
@@ -51,6 +55,9 @@ PAYLOADS = {
     "replan": GovernanceReplan,
     "external_transfer": ExternalProjectChoice,
     "external_dialogue_transfer": ExternalProjectChoice,
+    "declare_readiness": ReadinessStatement,
+    "record_defense": DefenseAttestation,
+    "record_result": ActualResultWrite,
     "defense_format": DefenseFormatWrite,
     "submit_project": DefenseSubmission,
     "finalize_project": ProjectOutcomeWrite,
@@ -152,6 +159,8 @@ def _electorate(conn, project, kind, payload):
 
 
 def _decision_source(conn, project, kind, payload):
+    if kind in outcome_events.EVENTS | {"submit_project"}:
+        return outcome_events.source(conn, project, kind, payload)
     if kind == "defense_format":
         from backend.services import defense_format
 
@@ -574,8 +583,12 @@ class GovernanceService:
             state = policy.read(conn, project, now)
             kind = body.decision_kind
             payload = _normalized(kind, body.payload)
-            if role == "mentor" and (member != state.coordinator or kind == "defense_format"):
+            if role == "mentor" and (
+                member != state.coordinator or kind in outcome_events.COMMANDS | {"defense_format"}
+            ):
                 raise DomainError("governance_forbidden", "Недоступно предложение.", 403)
+            if kind in outcome_events.COMMANDS:
+                outcome_events.validate_materials(conn, project, payload)
             digest, earlier = _key(
                 conn, project, actor, key, ["propose", body.model_dump(mode="json")]
             )
@@ -776,6 +789,20 @@ class GovernanceService:
                WHERE id=? AND status='pending'""",
             (status, result, error, row["id"]),
         )
+        if row["kind"] in outcome_events.COMMANDS and status == "accepted":
+            from backend.services import sync_publish
+
+            sync_publish.publish(
+                conn,
+                row["project_id"],
+                "team",
+                "project_changed",
+                None,
+                None,
+                None,
+                str(uuid4()),
+                sync_publish.stamp(),
+            )
         if row["kind"] == "defense_format" and status == "accepted":
             from backend.services import defense_format
 
@@ -861,6 +888,8 @@ class GovernanceService:
             return epilogue.finish(
                 conn, project, actor, now, ProjectOutcomeWrite.model_validate(payload)
             )
+        if kind in outcome_events.EVENTS:
+            return row["id"]
         if kind == "defense_format":
             # The accepted proposal is the versioned record. _still_current rechecks consent.
             return row["id"]

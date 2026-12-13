@@ -10,7 +10,7 @@ from backend.database.hako import stale_jobs
 from backend.database.launch import stages
 from backend.database.membership import record_event
 from backend.database.store import encode
-from backend.services import defense, sync_publish
+from backend.services import defense, outcome_events, retrospective, sync_publish
 from backend.services.errors import DomainError
 from backend.services.verification import verification_context
 
@@ -27,13 +27,16 @@ def current(conn, project):
         (project,),
     ).fetchone()
     if row:
-        return json.loads(row[2]) | {
+        saved = json.loads(row[2]) | {
             "outcome_id": row[0],
             "completed_at": row[1],
             "state": "completed",
             "archived_at": row[3],
             "archive_version": row[4],
         }
+        if not saved.get("retrospective"):
+            retrospective.historical(saved)
+        return outcome_events.supplement(conn, project, saved)
     _, _, selection, _, passport = stages(conn, project)
     concept = None
     if selection:
@@ -64,6 +67,7 @@ def current(conn, project):
                 if event["kind"]
                 in {
                     "calendar_replanned",
+                    "route_replanned",
                     "deferred",
                     "canceled",
                     "restored",
@@ -79,11 +83,24 @@ def current(conn, project):
             select_fields(item, ("id", "title", "status", "version")) for item in work.values()
         ],
     } | select_fields(
-        readiness, ("plan_id", "confirmed_readiness", "requirements", "results", "submission")
+        readiness,
+        (
+            "plan_id",
+            "confirmed_readiness",
+            "requirements",
+            "results",
+            "submission",
+            "readiness_claim",
+            "actual_result",
+            "defense",
+            "defense_source_id",
+        ),
     )
+    facts["retrospective"] = retrospective.collect(conn, project, facts)
+    retrospective.minimize(conn, project, facts)
+    retrospective.unknown(facts)
     return facts | {
         "basis": defense._digest(facts),
-        "defense": "not_recorded",
         "notes": None,
         "outcome_id": None,
         "completed_at": None,
@@ -101,9 +118,16 @@ def finish(conn, project, actor, now, body):
         raise DomainError("version_conflict", "Основания итогового отчёта изменились.")
     if snapshot["plan_id"] is None:
         raise DomainError("plan_required", "Утвердите рабочий план проекта.")
-    check_material(body.notes)
+    check_material(body.model_dump(mode="json"))
+    if snapshot["defense"] == "confirmed_by_user" and body.defense != "confirmed_by_user":
+        raise DomainError("version_conflict", "Уже записан факт защиты.")
+    if body.actual_result and snapshot.get("actual_result"):
+        raise DomainError("already_recorded", "Итог уже зафиксирован.")
     result = str(uuid4())
+    if not snapshot.get("defense_source_id") and body.defense == "confirmed_by_user":
+        snapshot["defense_source_id"] = result
     snapshot.update(defense=body.defense, notes=body.notes)
+    retrospective.declared(snapshot, result, body)
     snapshot["basis"] = defense._digest([result, snapshot])
     conn.execute(
         """INSERT INTO project_outcomes (project_id,id,actor_id,completed_at,snapshot)
@@ -177,8 +201,8 @@ def download(conn, project, actor, now, format_, expected_basis):
     snapshot = projection(conn, project, actor, now)
     if snapshot["basis"] != expected_basis:
         raise DomainError("version_conflict", "Основания итогового отчёта изменились.")
+    check_material(snapshot)
     output = EpilogueView.model_validate(snapshot).model_dump_json(indent=2)
     if format_ == "json":
         return output, "application/json", "json"
-    contents = "\n".join(f"    {line}" for line in output.splitlines())
-    return f"# Итог проекта HAKAI\n\n{contents}\n", "text/markdown", "md"
+    return retrospective.markdown(snapshot, output), "text/markdown", "md"
