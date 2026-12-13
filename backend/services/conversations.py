@@ -322,6 +322,10 @@ def _parent(conn: Connection, access: ChatAccess, reply_to: UUID | None) -> Mess
     )
 
 
+def private_request_id(thread_id: str, key: str) -> str:
+    return hashlib.sha256(encode([thread_id, key]).encode()).hexdigest()
+
+
 def append(
     conn: Connection, project: str, actor: str, thread_id: str, body: MessageInput, key: str
 ) -> dict:
@@ -341,6 +345,16 @@ def append(
             raise DomainError("idempotency_conflict", "Ключ связан с другим запросом.")
         return _public(conn, prior, access)
 
+    private = access.thread.kind is ThreadKind.PRIVATE
+    if (
+        private
+        and conn.execute("PRAGMA user_version").fetchone()[0] >= 43
+        and conn.execute(
+            "SELECT 1 FROM privacy_revocations WHERE kind='message' AND target=?",
+            (private_request_id(thread_id, key),),
+        ).fetchone()
+    ):
+        raise DomainError("idempotency_conflict", "Обновите историю и используйте новый ключ.")
     now = datetime.now(UTC)
     cutoff = (now - timedelta(seconds=RATE_WINDOW)).isoformat()
     recent = conn.execute(
@@ -354,7 +368,6 @@ def append(
             429,
             retry_after=RATE_WINDOW,
         )
-    private = access.thread.kind is ThreadKind.PRIVATE
     conn.execute(
         """INSERT INTO chat_threads (id,project_id,kind,owner_id) VALUES (?,?,?,?)
            ON CONFLICT(id) DO NOTHING""",

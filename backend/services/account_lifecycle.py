@@ -167,3 +167,75 @@ def _clear_private(conn: Connection, project: str, member: str, at: int) -> None
             params,
         )
     conn.execute("DELETE FROM chat_threads WHERE project_id=? AND owner_id=?", params)
+
+
+def clear_history(conn: Connection, thread: str, cutoff: int, now: int) -> None:
+    """Remove an owner's private prefix. Caller authorized the deletion or a restore."""
+    from sqlite3 import Row
+
+    from backend.services import conversations, discussion_excerpts
+
+    owner = conn.execute(
+        "SELECT project_id,owner_id FROM chat_threads WHERE id=? AND kind='private'", (thread,)
+    ).fetchone()
+    if not owner:
+        return
+    project, member = owner
+    messages = (thread, cutoff)
+    grants = conn.execute(
+        """SELECT g.id,g.discussion_id FROM discussion_excerpt_grants g
+           JOIN chat_messages m ON m.thread_id=g.source_thread_id AND m.id=g.source_id
+           WHERE g.revoked_at IS NULL AND m.thread_id=? AND m.sequence<=?""",
+        messages,
+    ).fetchall()
+    previous = conn.row_factory
+    try:
+        conn.row_factory = Row
+        for grant, group in grants:
+            discussion_excerpts.withdraw_grant(conn, project, group, grant, now)
+    finally:
+        conn.row_factory = previous
+    old = conn.execute(
+        """SELECT sequence,request_key FROM chat_messages
+           WHERE thread_id=? AND sequence<=? AND request_key IS NOT NULL""",
+        messages,
+    ).fetchall()
+    # A delayed client retry must not recreate erased text. No raw action keys or bodies.
+    conn.executemany(
+        """INSERT INTO privacy_revocations(kind,target,version,withdrawn_at)
+           VALUES ('message',?,?,?) ON CONFLICT DO NOTHING""",
+        [(conversations.private_request_id(thread, key), seq, now) for seq, key in old],
+    )
+    removed_jobs = """SELECT l.job_id FROM chat_answer_jobs l
+                 JOIN chat_messages m ON m.thread_id=l.thread_id AND m.id=l.source_id
+                 WHERE m.thread_id=? AND m.sequence<=?"""
+    conn.execute(
+        f"""DELETE FROM external_processing_consents WHERE project_id=? AND (
+            (scope='message_source' AND subject_id IN (
+               SELECT id FROM chat_messages WHERE thread_id=? AND sequence<=?))
+            OR (scope='projection_source' AND substr(subject_id,1,36) IN ({removed_jobs})))""",
+        (project, *messages, *messages),
+    )
+    conn.execute(
+        f"""DELETE FROM defense_records WHERE project_id=? AND member_id=? AND scope='private'
+           AND id IN (SELECT json_extract(input,'$.guide.practice_id') FROM ai_jobs
+                      WHERE id IN ({removed_jobs}))""",
+        (project, member, *messages),
+    )
+    # Usage survives deletion of jobs via ON DELETE SET NULL, including a paid/unknown send.
+    conn.execute(f"DELETE FROM ai_jobs WHERE id IN ({removed_jobs})", messages)
+    conn.execute("DELETE FROM chat_messages WHERE thread_id=? AND sequence<=?", messages)
+    conn.execute(
+        "UPDATE chat_threads SET last_sequence=max(last_sequence,?) WHERE id=?", (cutoff, thread)
+    )
+    conn.execute(
+        "UPDATE chat_admissions SET private_floor=max(private_floor,?) WHERE membership_id=?",
+        (cutoff, member),
+    )
+    conn.execute(
+        """UPDATE personal_data_exports SET revoked_at=?
+           WHERE project_id=? AND member_id=? AND revoked_at IS NULL AND EXISTS(
+             SELECT 1 FROM json_each(sections) WHERE value IN ('personal_memory','personal_history')
+           )""",
+        (now, project, member),
+    )

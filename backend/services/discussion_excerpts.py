@@ -173,8 +173,15 @@ def revoke(
         return
     if item["version"] != expected_version or item["revoked_at"] is not None:
         raise DomainError("version_conflict", "Разрешение изменилось.")
+    withdraw_grant(conn, project, item["discussion_id"], grant, now)
+    discussions._remember(conn, project, member, "revoke_excerpt", key, digest, grant)
+
+
+def withdraw_grant(conn: Connection, project: str, group: str, grant: str, now: int) -> None:
+    """Retire an authorized excerpt before its personal source disappears."""
     conn.execute(
-        "UPDATE discussion_excerpt_grants SET revoked_at=?,version=version+1 WHERE id=?",
+        "UPDATE discussion_excerpt_grants SET revoked_at=?,version=version+1 "
+        "WHERE id=? AND revoked_at IS NULL",
         (now, grant),
     )
     recipients = set(
@@ -191,10 +198,9 @@ def revoke(
                  SELECT job_id FROM discussion_answer_jobs WHERE thread_id=?)
                  AND state IN ('queued','running','succeeded')
                  AND EXISTS (SELECT 1 FROM json_each(input,'$.guide.excerpt_ids') WHERE value=?)""",
-            (now, project, item["discussion_id"], grant),
+            (now, project, group, grant),
         )
-    periods = discussions._periods(conn, project, item["discussion_id"])
-    discussions._remember(conn, project, member, "revoke_excerpt", key, digest, grant)
+    periods = discussions._periods(conn, project, group)
     discussions._event(conn, project, (m for m, p in periods.items() if p["id"] in recipients), now)
 
 

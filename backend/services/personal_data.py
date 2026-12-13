@@ -345,3 +345,93 @@ def transfer(repo, lobby, project, actor, key, body):
         (project, member, epoch, key, digest, version),
     )
     return result | {"version": version}
+
+
+def _history_revision(conn, access):
+    from backend.services import sync_feed
+
+    thread = access.thread_id
+    counter = conn.execute(
+        "SELECT last_sequence FROM chat_threads WHERE id=? AND kind='private'", (thread,)
+    ).fetchone()
+    last = counter[0] if counter else 0
+    # Another session may have just approved a memory or shared an excerpt.
+    # Require a fresh confirmation for that changed scope too.
+    revisions = [
+        list(row)
+        for row in conn.execute(
+            """SELECT id,version,state_version FROM hako_memory_revisions WHERE thread_id=?
+           UNION ALL SELECT id,version,0 FROM discussion_excerpt_grants
+           WHERE source_thread_id=? ORDER BY 1,2""",
+            (thread, thread),
+        )
+    ]
+    signed = sync_feed.encode_cursor(
+        conn,
+        "personal-history-deletion",
+        [
+            conversations._scope_tag(conn, access, None),
+            last,
+            revisions,
+        ],
+    )
+    return last, _digest(signed)
+
+
+def history_basis(conn, project: str, actor: str) -> dict:
+    _, access = conversations._spaces(conn, project, actor)
+    return {
+        "scope": "personal_history",
+        "object_id": access.thread_id,
+        "version": _history_revision(conn, access)[1],
+    }
+
+
+def delete_history(conn, project: str, actor: str, key: str, body, now: int) -> dict:
+    from uuid import uuid5
+
+    from backend.services import account_lifecycle, sync_publish
+
+    _, access = conversations._spaces(conn, project, actor)
+    thread = access.thread_id
+    if str(body.object_id) != thread:
+        raise not_found("Личная история")
+    action = _digest([thread, access.epoch, key])
+    request = action + ":" + body.expected_version
+    result = {"status": "deleted", "receipt_id": str(uuid5(body.object_id, request))}
+    prior = conn.execute(
+        """SELECT request_digest FROM privacy_revocations WHERE kind='history'
+           AND target=? AND substr(request_digest,1,64)=?""",
+        (thread, action),
+    ).fetchone()
+    if prior:
+        if prior[0] != request:
+            raise DomainError("idempotency_conflict", "Ключ связан с другим удалением.")
+        return result
+    cutoff, expected = _history_revision(conn, access)
+    if (
+        expected != body.expected_version
+        or not conn.execute(
+            "SELECT 1 FROM chat_messages WHERE thread_id=? LIMIT 1", (thread,)
+        ).fetchone()
+    ):
+        raise DomainError("version_conflict", "Обновите личную историю перед удалением.")
+    conn.execute(
+        """INSERT INTO privacy_revocations(kind,target,version,withdrawn_at,request_digest)
+           VALUES ('history',?,?,?,?)""",
+        (thread, cutoff, now, request),
+    )
+    account_lifecycle.clear_history(conn, thread, cutoff, now)
+    for event in ("chat_changed", "memory_changed"):
+        sync_publish.publish(
+            conn,
+            project,
+            sync_publish.personal(str(access.member.membership_id)),
+            event,
+            None,
+            None,
+            None,
+            str(uuid4()),
+            sync_publish.stamp(),
+        )
+    return result

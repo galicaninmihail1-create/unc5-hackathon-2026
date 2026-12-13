@@ -158,3 +158,52 @@ def transfer(
     with auth.database.transaction(write=True) as repo:
         sync_feed.authenticate(repo.connection, user.id, token)
         return personal_data.transfer(repo, lobby, str(project_id), user.id, key, body)
+
+
+HistoryVersion = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+
+
+class PersonalHistoryBasis(LobbyModel):
+    scope: Literal["personal_history"]
+    object_id: UUID
+    version: HistoryVersion
+
+
+class PersonalHistoryDeletion(LobbyModel):
+    scope: Literal["personal_history"]
+    object_id: UUID
+    expected_version: HistoryVersion
+    confirm_deletion: ExplicitConfirmation
+
+
+class PersonalHistoryReceipt(LobbyModel):
+    status: Literal["deleted"]
+    receipt_id: UUID
+
+
+@router.get("/personal-history", response_model=PersonalHistoryBasis)
+def history_basis(
+    project_id: UUID, user: CurrentUser, token: CookieToken, auth: Auth, response: Response
+):
+    response.headers["Cache-Control"] = "no-store"
+    with auth.database.transaction() as repo:
+        sync_feed.authenticate(repo.connection, user.id, token)
+        return personal_data.history_basis(repo.connection, str(project_id), user.id)
+
+
+@router.delete("/personal-history", response_model=PersonalHistoryReceipt)
+def delete_history(
+    project_id: UUID,
+    body: PersonalHistoryDeletion,
+    key: Key,
+    user: CurrentUser,
+    token: CookieToken,
+    auth: Auth,
+    response: Response,
+):
+    response.headers["Cache-Control"] = "no-store"
+    with auth.database.transaction(write=True) as repo:
+        sync_feed.authenticate(repo.connection, user.id, token)
+        return personal_data.delete_history(
+            repo.connection, str(project_id), user.id, key, body, int(time())
+        )

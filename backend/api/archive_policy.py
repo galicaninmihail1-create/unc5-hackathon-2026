@@ -51,6 +51,7 @@ _AUTHORIZED_WITHDRAWALS = {
     ("DELETE", ""),
     ("POST", "/data/exports"),  # read-only snapshot, authorized again at download
     ("DELETE", "/data/exports/{export_id}"),
+    ("DELETE", "/data/personal-history"),
     ("DELETE", "/work-packages/{package_id}"),
     ("DELETE", "/invitations/{invitation_id}"),
     ("DELETE", "/members/{member_id}"),
