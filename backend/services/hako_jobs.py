@@ -135,6 +135,11 @@ def fresh(conn: Connection, job: Row, settings: Settings, *, task: dict | None =
     ):
         return False
     payload = json.loads(job["input"])
+    if (
+        job["state"] != "running"
+        and external_processing.dependencies(conn, job["id"], payload) is None
+    ):
+        return False
     if job["operation"] == "conversation":
         if (payload.get("guide") or _group_period(payload)) and project_completed(
             conn, job["project_id"]
@@ -188,6 +193,8 @@ def job_view(conn: Connection, row: Row, settings: Settings, *, task: dict | Non
     proposal = conn.execute(
         "SELECT id, review_status FROM ai_proposals WHERE job_id=?", (row["id"],)
     ).fetchone()
+    if not external_processing.current_receipt(conn, row["id"]):
+        state, proposal = "stale", None
     if (
         state in (*ACTIVE, "succeeded")
         and (proposal is None or proposal[1] == "pending")
@@ -236,18 +243,21 @@ def lobby_analysis(conn: Connection, project: str, case_id: str | None, settings
         status = "not_requested" if settings.case_ai_available() else "unavailable"
     versions = context_versions(conn, project)
     payload = encode(_versioned_input(versions, "case_analysis", settings)) if versions else None
-    proposal = conn.execute(
-        """SELECT 1 FROM ai_proposals p JOIN ai_jobs j ON j.id=p.job_id
+    candidates = conn.execute(
+        """SELECT j.id FROM ai_proposals p JOIN ai_jobs j ON j.id=p.job_id
            JOIN project_memberships m ON m.project_id=j.project_id AND m.user_id=j.actor_id
            WHERE p.project_id=? AND j.input=? AND j.operation='case_analysis'
            AND p.validation_status='valid'
-           AND p.review_status='pending' AND m.state='active' AND m.role='teamlead' LIMIT 1""",
+           AND p.review_status='pending' AND m.state='active' AND m.role='teamlead'
+           AND j.state='succeeded'""",
         (project, payload),
-    ).fetchone()
+    )
     return {
         "case_analysis_status": status,
         "case_analysis_job_id": job["id"] if job else None,
-        "has_case_proposals": proposal is not None,
+        "has_case_proposals": any(
+            external_processing.current_receipt(conn, r[0]) for r in candidates
+        ),
     }
 
 
@@ -355,6 +365,9 @@ class JobService:
                ORDER BY rowid DESC LIMIT 1""",
             (project, fingerprint, operation, actor, force),
         ).fetchone()
+        if existing and not external_processing.current_receipt(conn, existing["id"]):
+            self._end(conn, existing["id"], "stale", "context_changed", now)
+            existing = None
         if existing:
             if key:
                 self._bind_key(conn, project, key, case_id, force, existing["id"])
@@ -490,6 +503,8 @@ class JobService:
     def _dialogue_view(self, conn: Connection, row: Row, link: Row) -> dict:
         state = row["state"]
         error = row["error_code"]
+        if not external_processing.current_receipt(conn, row["id"]):
+            state, error = "stale", "context_changed"
         if state in ACTIVE:
             if not fresh(conn, row, self.settings):
                 state, error = "stale", "context_changed"
@@ -1102,7 +1117,9 @@ class JobService:
                 return None
             if not self._budget_available(conn, row, now):
                 if repair and prepared is not None:
-                    if not self._matches_projection(conn, row, prepared):
+                    if not self._matches_projection(
+                        conn, row, prepared
+                    ) or not external_processing.current_receipt(conn, job):
                         self._end(conn, job, "stale", "context_changed", self.clock())
                         return None
                     now = self.clock()

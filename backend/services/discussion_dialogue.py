@@ -78,7 +78,8 @@ def answer_visible(conn, group, period, message):
     from backend.services.hako_dialogue import _team_task
 
     item = conn.execute(
-        """SELECT j.input,l.project_id,l.source_id,g.issue_id,g.state,g.roster_version,l.member_id
+        """SELECT j.input,l.project_id,l.source_id,g.issue_id,g.state,g.roster_version,
+                  l.member_id,j.id
            FROM discussion_answer_jobs l JOIN ai_jobs j ON j.id=l.job_id
            JOIN discussions g ON g.id=l.thread_id AND g.project_id=l.project_id
            JOIN project_memberships actor ON actor.id=l.member_id AND actor.user_id=j.actor_id
@@ -88,7 +89,11 @@ def answer_visible(conn, group, period, message):
     ).fetchone()
     if not item:
         return False
-    data, project, question, issue, state, roster, author = item
+    from backend.services.external_processing import current_receipt
+
+    data, project, question, issue, state, roster, author, job = item
+    if not current_receipt(conn, job):
+        return False
     payload = json.loads(data)
     if not isinstance(payload, dict) or not isinstance(payload.get("group_basis"), dict):
         return False

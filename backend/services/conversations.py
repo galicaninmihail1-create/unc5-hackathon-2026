@@ -1,8 +1,10 @@
 """Project conversations, scoped history and atomic append."""
 
 import hashlib
+import json
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
+from itertools import islice
 from sqlite3 import Connection, Row
 from uuid import UUID, uuid4, uuid5
 
@@ -144,14 +146,74 @@ def _visible_after(conn: Connection, access: ChatAccess, alias: str) -> str:
     return f"{alias}.sequence>? AND {_private_reply_allowed(conn, alias, access.floor)}"
 
 
-def message_is_visible(conn: Connection, access: ChatAccess, message_id: str) -> bool:
+def response_lineage(conn, thread, identifier):
+    """Only proven generated messages or separately recorded local mini questions."""
+    from backend.services.external_processing import dependencies
+
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if version < 16:
+        return None
+    row = conn.execute(
+        """SELECT j.id,j.input,j.fingerprint,l.source_id,l.member_id
+           FROM chat_answer_jobs l JOIN ai_jobs j ON j.id=l.job_id AND j.project_id=l.project_id
+           JOIN chat_messages m ON m.thread_id=l.thread_id AND m.id=l.response_id
+           JOIN chat_messages s ON s.thread_id=l.thread_id AND s.id=l.source_id
+           JOIN project_memberships a ON a.id=l.member_id AND a.user_id=j.actor_id
+           WHERE l.thread_id=? AND l.response_id=? AND j.operation='conversation'
+             AND j.state='succeeded' AND m.reply_to=l.source_id AND m.author_kind='hako'
+             AND s.author_kind='participant' AND s.author_id=l.member_id
+             AND a.project_id=l.project_id AND s.sequence<m.sequence""",
+        (thread, identifier),
+    ).fetchone()
+    if not row:
+        if (
+            version >= 19
+            and conn.execute(
+                "SELECT 1 FROM chat_mini_questions WHERE thread_id=? AND question_id=?",
+                (thread, identifier),
+            ).fetchone()
+        ):
+            return {}
+        return None
+    job, raw, fingerprint, source, member = row
+    payload = json.loads(raw)
+    if not isinstance(payload, dict):
+        return None
+    # The prompt revision controls new requests, not access to a completed
+    # reply. A rewrite of the prompt metadata must leave every source intact.
+    if hashlib.sha256(raw.encode()).hexdigest() != fingerprint:
+        from dataclasses import asdict
+
+        from backend.ai.hako_core import prompt_versions
+
+        source_basis = payload | {"prompt_versions": asdict(prompt_versions("conversation"))}
+        if hashlib.sha256(encode(source_basis).encode()).hexdigest() != fingerprint:
+            return None
+    if (
+        payload.get("thread_id") != thread
+        or payload.get("source_id") != source
+        or payload.get("member_id") != member
+        or not payload.get("projection_digest")
+    ):
+        return None
+    return dependencies(conn, job, payload)
+
+
+def _proven(conn, row):
     return (
-        conn.execute(
-            "SELECT 1 FROM chat_messages m WHERE m.thread_id=? AND m.id=? "
-            f"AND {_visible_after(conn, access, 'm')}",
-            (access.thread_id, message_id, access.floor),
-        ).fetchone()
-        is not None
+        row["author_kind"] != "hako"
+        or response_lineage(conn, row["thread_id"], row["id"]) is not None
+    )
+
+
+def message_is_visible(conn: Connection, access: ChatAccess, message_id: str) -> bool:
+    row = conn.execute(
+        "SELECT m.author_kind FROM chat_messages m WHERE m.thread_id=? AND m.id=? "
+        f"AND {_visible_after(conn, access, 'm')}",
+        (access.thread_id, message_id, access.floor),
+    ).fetchone()
+    return row is not None and (
+        row[0] != "hako" or response_lineage(conn, access.thread_id, message_id) is not None
     )
 
 
@@ -171,7 +233,10 @@ def _message_select(conn: Connection, access: ChatAccess) -> str:
         FROM chat_messages m"""
 
 
-def _public(row: Row, floor: int) -> dict:
+def _public(conn: Connection, row: Row, access: ChatAccess) -> dict:
+    parent_visible = (row["parent_sequence"] or 0) > access.floor and message_is_visible(
+        conn, access, row["reply_to"]
+    )
     return {
         "id": row["id"],
         "thread_id": row["thread_id"],
@@ -180,7 +245,7 @@ def _public(row: Row, floor: int) -> dict:
         "created_at": row["created_at"],
         "body": row["body"],
         "task_id": row["visible_task"],
-        "reply_to": row["reply_to"] if (row["parent_sequence"] or 0) > floor else None,
+        "reply_to": row["reply_to"] if parent_visible else None,
     }
 
 
@@ -205,12 +270,13 @@ def history(
         if len(data) != 2 or data[0] != scope or not isinstance(data[1], str):
             raise DomainError("cursor_invalid", "Откройте историю чата заново.", 409)
         boundary = conn.execute(
-            f"SELECT m.sequence FROM chat_messages m WHERE m.thread_id=? AND {visibility}"
+            "SELECT m.sequence,m.id,m.thread_id,m.author_kind "
+            f"FROM chat_messages m WHERE m.thread_id=? AND {visibility}"
             + task_filter
             + " AND m.history_key=?",
             (*params, data[1]),
         ).fetchone()
-        if boundary is None:
+        if boundary is None or not _proven(conn, boundary):
             raise DomainError("cursor_invalid", "Откройте историю чата заново.", 409)
         task_filter += " AND m.sequence<?"
         params = (*params, boundary[0])
@@ -218,12 +284,13 @@ def history(
         _message_select(conn, access)
         + f" WHERE m.thread_id=? AND {visibility}"
         + task_filter
-        + " ORDER BY m.sequence DESC LIMIT ?",
-        (*params, limit + 1),
-    ).fetchall()
+        + " ORDER BY m.sequence DESC",
+        params,
+    )
+    rows = list(islice((row for row in rows if _proven(conn, row)), limit + 1))
     page = rows[:limit]
     return {
-        "messages": [_public(row, access.floor) for row in page],
+        "messages": [_public(conn, row, access) for row in page],
         "next_cursor": sync_feed.encode_cursor(
             conn, "chat-history", [scope, page[-1]["history_key"]]
         )
@@ -241,7 +308,7 @@ def export_private_history(conn: Connection, scope: ChatAccess) -> list[dict]:
         + f" WHERE m.thread_id=? AND {_visible_after(conn, scope, 'm')} ORDER BY m.sequence",
         (scope.thread_id, scope.floor),
     )
-    return [_public(row, scope.floor) for row in rows]
+    return [_public(conn, row, scope) for row in rows if _proven(conn, row)]
 
 
 def _parent(conn: Connection, access: ChatAccess, reply_to: UUID | None) -> Message | None:
@@ -252,7 +319,7 @@ def _parent(conn: Connection, access: ChatAccess, reply_to: UUID | None) -> Mess
         f"AND {_visible_after(conn, access, 'm')}",
         (access.thread_id, str(reply_to), access.floor),
     ).fetchone()
-    if row is None:
+    if row is None or not _proven(conn, row):
         raise not_found("Сообщение")
     return Message(
         UUID(row["id"]),
@@ -282,7 +349,7 @@ def append(
     if prior:
         if prior["request_hash"] != digest or prior["sequence"] <= access.floor:
             raise DomainError("idempotency_conflict", "Ключ связан с другим запросом.")
-        return _public(prior, access.floor)
+        return _public(conn, prior, access)
 
     now = datetime.now(UTC)
     cutoff = (now - timedelta(seconds=RATE_WINDOW)).isoformat()
@@ -354,8 +421,9 @@ def append(
         message.created_at.isoformat(),
     )
     return _public(
+        conn,
         conn.execute(
             _message_select(conn, access) + " WHERE m.id=?", (str(message.id),)
         ).fetchone(),
-        access.floor,
+        access,
     )

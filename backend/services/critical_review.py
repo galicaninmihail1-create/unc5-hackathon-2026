@@ -146,6 +146,7 @@ def lookup_state(
     *,
     task: dict | None = None,
 ) -> dict:
+    from backend.services.external_processing import current_receipt
     from backend.services.hako_jobs import ACTIVE, fresh
 
     cursor = conn.execute(
@@ -157,6 +158,10 @@ def lookup_state(
     )
     row = cursor.fetchone()
     job = dict(zip([column[0] for column in cursor.description], row, strict=True)) if row else None
+    if job and not current_receipt(conn, job["id"]):
+        # A refused external assessment is no longer available. A fresh documented
+        # human check can still proceed without reauthorizing the provider.
+        return {"state": "unavailable", "error_code": "ai_unavailable"}
     base = (
         {}
         if not job
@@ -243,13 +248,25 @@ def signed_review(conn: Connection, project: str, revision: str) -> dict | None:
     row = cursor.fetchone()
     if row is None:
         return None
-    id_, actor, member, at, decision = row
+    id_, actor, member, at, raw = row
+    decision = json.loads(raw)
+    if decision.get("independent_ai_review"):
+        from backend.services.external_processing import current_receipt
+
+        job = conn.execute(
+            """SELECT j.id FROM ai_proposals p JOIN ai_jobs j ON j.id=p.job_id
+               WHERE p.project_id=? AND p.id=? AND j.project_id=p.project_id
+               AND j.operation='result_review' AND json_extract(j.input,'$.result_id')=?""",
+            (project, decision.get("proposal_id"), revision),
+        ).fetchone()
+        if not job or not current_receipt(conn, job[0]):
+            return None
     return {
         "id": id_,
         "actor_id": actor,
         "membership_id": member,
         "created_at": at,
-        "decision": json.loads(decision),
+        "decision": decision,
     }
 
 

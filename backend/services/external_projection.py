@@ -307,7 +307,13 @@ def build(conn, row, as_of):
     # The only time-dependent field is a server-generated scheduling bound.
     # It is checked against as_of at dispatch and is part of the final byte digest.
     static = {k: v for k, v in body.items() if k != "earliest_work_at"}
-    audience_hash = _digest([audience, {m: sources.people[m] for m in sorted(sources.owners)}])
+    audience_hash = _digest(
+        [
+            audience,
+            grants.audience_revision(conn, row["project_id"], versions),
+            {m: sources.people[m] for m in sorted(sources.owners)},
+        ]
+    )
     basis = [
         grants._purpose_proof(conn, row["project_id"], operation, now=int(time())),
         row["id"],

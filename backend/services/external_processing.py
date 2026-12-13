@@ -256,10 +256,30 @@ def set_project_permissions(conn, project, actor, body, now, *, dialogue=False):
     )
 
 
+def audience_revision(conn, project, versions):
+    """Keep admission epochs after departures so a previous roster cannot be replayed."""
+    if versions.get("thread_id") and not versions.get("team_basis"):
+        # Private chats have a single epoch. Group periods are unique and never reused.
+        return None
+    team_only = bool(versions.get("team_basis"))
+    revisions = conn.execute(
+        """SELECT m.id,coalesce(e.version,0) FROM project_memberships m
+           LEFT JOIN sync_membership_epochs e ON e.membership_id=m.id
+           LEFT JOIN chat_admissions a ON a.membership_id=m.id
+           WHERE m.project_id=? AND (a.membership_id IS NOT NULL OR
+              (?=0 AND (m.state='active' OR m.id IN (
+                SELECT json_extract(details,'$.member_id') FROM membership_events
+                WHERE project_id=? AND kind='membership_approved'))))
+           ORDER BY m.id""",
+        (project, team_only, project),
+    )
+    return _digest(encode([list(entry) for entry in revisions]))
+
+
 def _case_audience(conn, project):
     from backend.services.external_projection import roster
 
-    return _digest(encode(roster(conn, project)))
+    return _digest(encode([roster(conn, project), audience_revision(conn, project, {})]))
 
 
 def _own_scope(conn, project, actor, source_id, *, allow):
@@ -428,6 +448,8 @@ def _dialogue_projection(conn, project, actor, source_id, thread_id=None):
     _check_outbound(material["request"])
     category = "personal" if row[1] == "private" else "ordinary_project"
     audience = versions.get("team_basis", {}).get("audience_digest")
+    if audience:
+        audience = _digest(encode([audience, audience_revision(conn, project, versions)]))
     projection = [*DIALOGUE_PURPOSE, category, row[0], versions["epoch"], audience, _digest(text)]
     return projection
 
@@ -604,9 +626,7 @@ def _for_job(conn, prepared, now):
         )
     else:
         refs = (("personal", actor), ("project", project), ("case_source", proof.case_version_id))
-        proof = replace(
-            proof, audience_digest=_digest(encode(external_projection.roster(conn, project)))
-        )
+        proof = replace(proof, audience_digest=_case_audience(conn, project))
     return replace(
         proof,
         consent_refs=tuple((*ref, v) for ref, v in zip(refs, proof.consent_versions, strict=True)),
@@ -732,6 +752,7 @@ def _receipt_seal(conn, job, proof):
                 data,
                 list(proof[:6]),
                 people,
+                audience_revision(conn, project, versions),
                 _authority(conn, project, int(time())),
             ]
         )
@@ -758,3 +779,27 @@ def current_receipt(conn, job, proof=None):
         return bool(refs)
     except (ValueError, KeyError, TypeError, IndexError, DomainError):
         return False
+
+
+def dependencies(conn, job, versions):
+    """Return external roots without any excerpts, or None if lineage has gone stale."""
+    roots = versions.get("external_dependencies", [])
+    if not isinstance(roots, list):
+        return None
+    checked = {}
+    for entry in roots:
+        if not (
+            isinstance(entry, list) and len(entry) == 2 and all(isinstance(s, str) for s in entry)
+        ):
+            return None
+        ref, expected = entry
+        record = binding(conn, ref)
+        if not record or record[6] != expected or not current_receipt(conn, ref, record):
+            return None
+        checked[ref] = expected
+    receipt = binding(conn, job)
+    if receipt is not None:
+        if not current_receipt(conn, job, receipt):
+            return None
+        checked[job] = receipt[6]
+    return checked

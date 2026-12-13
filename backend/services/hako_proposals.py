@@ -12,6 +12,7 @@ from backend.api.plan_models import DraftWrite
 from backend.database.store import encode
 from backend.services.cases import CaseService, _latest, _version
 from backend.services.errors import DomainError, not_found
+from backend.services.external_processing import current_receipt
 from backend.services.hako_jobs import JobService, fresh, iso, visible_job
 from backend.services.hako_public import public_basis, public_notices
 from backend.services.launch import apply_launch
@@ -56,7 +57,7 @@ class ProposalService:
             "SELECT * FROM ai_proposals WHERE project_id=? AND id=?",
             (project, proposal),
         ).fetchone()
-        if row is None:
+        if row is None or not current_receipt(conn, row["job_id"]):
             raise not_found("Предложение")
         return row
 
@@ -71,7 +72,8 @@ class ProposalService:
                 (
                     row
                     for row in collection
-                    if visible_job(conn, self.jobs._get(conn, row["job_id"]))
+                    if current_receipt(conn, row["job_id"])
+                    and visible_job(conn, self.jobs._get(conn, row["job_id"]))
                 ),
                 offset,
                 offset + limit,

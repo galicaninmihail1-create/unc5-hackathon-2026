@@ -94,6 +94,7 @@ def project_context(
         (thread_id, floor, source["sequence"], 0 if training else HISTORY_LIMIT + 1),
     ).fetchall()
     history = []
+    external_roots = {}
     history_basis = set()
     for row in messages[:HISTORY_LIMIT]:
         if private:
@@ -106,6 +107,12 @@ def project_context(
             basis = hako_memory.history_basis(conn, access.member, row, access.floor)
             if basis is None or len(history_basis | basis) > HISTORY_MEMORY_REF_LIMIT:
                 continue
+        if row["author_kind"] == "hako":
+            roots = conversations.response_lineage(conn, thread_id, row["id"])
+            if roots is None:
+                continue
+            external_roots.update(roots)
+        if private:
             history_basis.update(basis)
         if team_basis is not None:
             team_basis["source_ids"].append(row["id"])
@@ -202,8 +209,23 @@ def project_context(
             {key: item[key] for key in ("category", "kind", "body")} for item in memory
         ]
         memory_refs = [[item["id"], item["version"]] for item in memory]
+    if training and context["defense_question"].get("previous_feedback"):
+        linked = conn.execute(
+            "SELECT json_extract(snapshot, '$.last_response') FROM defense_records "
+            "WHERE project_id=? AND id=? AND kind='practice'",
+            (project, guide["practice_id"]),
+        ).fetchone()
+        roots = linked and conversations.response_lineage(conn, thread_id, linked[0])
+        if roots is None:
+            raise DomainError("context_changed", "Основание тренировки изменилось.")
+        external_roots.update(roots)
     text = encode(context)
     return {
+        **(
+            {"external_dependencies": [[k, v] for k, v in sorted(external_roots.items())]}
+            if external_roots
+            else {}
+        ),
         **({"guide": guide} if guide else {}),
         **({"help_request": signal} if signal else {}),
         **({"team_basis": team_basis} if team_basis is not None else {}),
