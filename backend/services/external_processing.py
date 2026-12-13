@@ -1,9 +1,13 @@
 """Local consent records and a live, positive validation seam for a future transport."""
 
+import base64
+import binascii
 import hashlib
 import json
+import math
 import re
 from dataclasses import asdict, dataclass, replace
+from html import unescape
 from sqlite3 import Row
 from time import time
 from unicodedata import category, normalize
@@ -58,6 +62,13 @@ _SENSITIVE = re.compile(
     r"\s+(?:запрещ\w*|недопустим\w*|forbidden|prohibited)"
     r"|(?:запрещ\w*|нельзя|no|do not use)\s+(?:использовать\s+)?"
     r"(?:внешн\w* )?(?:ии\b|ai\b|gigachat)"
+    r"|(?:do not|never|must not|cannot) (?:share|send|upload|forward|disclose)"
+    r".{0,55}\b(?:external|provider|cloud|ai|gigachat|third.party)\b"
+    r"|(?:not for|no|prohibit(?:ed)?) "
+    r"(?:external (?:use|processing|transfer|sharing|ai)|third.party use)"
+    r"|(?:не (?:разрешено|допускается)|запрет на) "
+    r"(?:использование )?(?:внешн\w* )?(?:ии|ai|gigachat)"
+    r"|(?:password|пароль|passphrase|секретный ключ|токен|session[_ -]?id)\s*(?:[—–]|->)\s*\S+"
     r"|(?:set-cookie|cookies?|session[_ -]?(?:id|key)|private[_ -]?key|client[_ -]?secret"
     r"|access[_ -]?token|api[_ -]?key|credentials?|authorization|password|token|пароль|токен"
     r"|cvv2?|cvc2?|iban|номер (?:сч[её]та|карты|паспорта)|снилс|телефон|phone|паспорт)"
@@ -65,41 +76,70 @@ _SENSITIVE = re.compile(
     r"|(?:[a-z][a-z0-9+.-]{0,20}://)[^/\s]+@|[\w.+-]{1,64}@[\w-]{1,64}\.[\w.-]+"
     r"|eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}"
     r"|(?:gh[pousr]_|github_pat_|sk-[a-z_-]*|xox[baprs]-)[a-z0-9_-]{16,}"
-    r"|(?<![\w-])(?:\d[ -]?){12,18}\d(?![\w-])"
+    r"|(?<![\w-])(?:\d[ .-]?){12,18}\d(?![\w-])"
     r"|\+\d{1,3}[\s(-]*\d{2,4}[\s)-]*\d{3}[\s-]*\d{2}[\s-]*\d{2}\b"
     r"|(?:BEGIN|END)[ -]+(?:[A-Z]+[ -]+)*PRIVATE[ -]+KEY"
     r"|data:[\w.+/-]+;base64,|(?:[A-Za-z0-9+/]{120,}={0,2}))"
 )
 
 
-def _check_outbound(text: str) -> None:
-    def reject():
-        raise DomainError("ai_context_restricted", "Материалы требуют ручной проверки.", 422)
+_ESCAPE = re.compile(r"\\(?:u([0-9a-fA-F]{4})|x([0-9a-fA-F]{2}))")
+_ENCODED = re.compile(r"(?<![\w+/-])[a-zA-Z0-9+/_-]{12,119}={0,2}(?![\w+/-])")
 
-    check_material(text)
+
+def _restricted() -> DomainError:
+    return DomainError("ai_context_restricted", "Материалы требуют ручной проверки.", 422)
+
+
+def _check_outbound(text: str, *, encoded: bool = True) -> None:
+    """Inspect bounded textual representations. Never rewrite the approved bytes."""
+    if not isinstance(text, str):
+        raise _restricted()
     for _ in range(3):
         value = "".join(c for c in normalize("NFKC", text) if category(c) != "Cf")
         check_material(value)
-        if _SENSITIVE.search(value):
-            reject()
-        decoded = unquote(value)
+        if _SENSITIVE.search(value) or any(
+            category(c) in {"Cc", "Cs"} and c not in "\t\r\n" for c in value
+        ):
+            raise _restricted()
+        if encoded:
+            for match in _ENCODED.finditer(value):
+                fragment = match.group()
+                try:
+                    decoded = base64.b64decode(
+                        fragment + "=" * (-len(fragment) % 4), altchars=b"-_", validate=True
+                    ).decode("utf-8")
+                except (ValueError, binascii.Error):
+                    continue
+                _check_outbound(decoded, encoded=False)
+        decoded = _ESCAPE.sub(
+            lambda m: chr(int(m.group(1) or m.group(2), 16)), unescape(unquote(value))
+        )
         if decoded == value:
             return
         text = decoded
-    reject()
+    raise _restricted()
 
 
-def check_projection(value):
-    """Treat structured field names as data too, including JSON-like user fragments."""
+def check_projection(value: object) -> None:
+    """Inspect JSON keys too. Never silently accept a binary or unsupported type."""
     if isinstance(value, str):
         _check_outbound(value)
     elif isinstance(value, dict):
         for key, part in value.items():
+            if not isinstance(key, str):
+                raise _restricted()
             _check_outbound(key + ":")
             check_projection(part)
     elif isinstance(value, list):
         for part in value:
             check_projection(part)
+    elif isinstance(value, int | float) and not isinstance(value, bool):
+        if isinstance(value, float) and not math.isfinite(value):
+            raise _restricted()
+        _check_outbound(str(value))
+    elif value is not None and not isinstance(value, bool):
+        raise _restricted()
 
 
 @dataclass(frozen=True)

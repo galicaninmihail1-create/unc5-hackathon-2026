@@ -22,6 +22,7 @@ from backend.ai.launch_analysis import validate_launch
 from backend.ai.provider import GigaChatProvider
 from backend.config import Settings
 from backend.database.store import Database
+from backend.services import external_processing
 from backend.services.errors import DomainError
 from backend.services.external_processing import TransferEvidence
 from backend.services.hako_jobs import SAFE_ERRORS, JobService, PreparedContext
@@ -126,12 +127,24 @@ class Worker:
 
         def admit(conn: Connection, scope: PreparedContext) -> bool:
             nonlocal evidence
-            if self.external_admission is None or (
-                isinstance(self.provider, GigaChatProvider) and self.provider.client is None
-            ):
+            if self.external_admission is None:
                 return False
+            if isinstance(self.provider, GigaChatProvider):
+                # The adapter's fallback constructs the live client even for a
+                # false-valued injected object. Only offline doubles are allowed.
+                if (
+                    not self.provider.client
+                    or self.provider.settings.hako_model != self.jobs.settings.hako_model
+                ):
+                    return False
+                from backend.ai.client import GigaChatClient
+
+                if isinstance(self.provider.client, GigaChatClient):
+                    return False
             grant = self.external_admission(conn, scope)
             if isinstance(grant, TransferEvidence):
+                if external_processing.seal(grant) != scope.pinned_grant:
+                    return False
                 if evidence is not None and grant != evidence:
                     return False
                 evidence = grant
@@ -187,6 +200,9 @@ class Worker:
             except Exception:
                 await self._failure(job, token, reserved, "ai_unavailable", repair, prepared)
                 return
+            if not isinstance(reply, AnalysisReply):
+                await self._failure(job, token, reserved, "ai_unavailable", repair, prepared)
+                return
             try:
                 if prepared.operation == "conversation":
                     result, notes = validate_dialogue(reply, prepared.validation)
@@ -196,6 +212,11 @@ class Worker:
                     result, notes = validate_launch(reply, case)
                 if prepared.operation != "conversation":
                     enforce_advisory_output(result)
+                if not local:
+                    try:
+                        external_processing.check_projection(result)
+                    except DomainError:
+                        raise InvalidAnalysis("response_material_restricted") from None
             except InvalidAnalysis as error:
                 repair_code = str(error)
                 await asyncio.to_thread(self.jobs.usage, reserved, reply, repair_code)
