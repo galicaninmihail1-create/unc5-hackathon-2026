@@ -299,7 +299,7 @@ def test_v37_rollback_upgrade_and_restart_with_existing_blocker(settings, monkey
     hako_proactive.scan(database, settings)
     with database.transaction() as repo:
         c = repo.connection
-        assert c.execute("PRAGMA user_version").fetchone() == (41,)
+        assert c.execute("PRAGMA user_version").fetchone() == (42,)
         assert c.execute("SELECT blocker_id FROM work_support").fetchall() == [(identifier,)]
         assert c.execute("PRAGMA quick_check").fetchone() == ("ok",)
         assert c.execute("PRAGMA foreign_key_check").fetchall() == []

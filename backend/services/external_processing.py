@@ -3,8 +3,11 @@
 import hashlib
 import json
 import re
-from dataclasses import dataclass
+from dataclasses import asdict, dataclass, replace
+from sqlite3 import Row
 from time import time
+from unicodedata import category, normalize
+from urllib.parse import unquote
 
 from backend.ai.case_analysis import make_context
 from backend.ai.hako_context import check_material
@@ -30,21 +33,73 @@ DIALOGUE_NOTICE = (
 )
 DIALOGUE_PURPOSE = ["gigachat", "conversation"]
 
-_CARD_CANDIDATE = re.compile(r"(?<!\d)(?:\d[ -]?){12,18}\d(?!\d)")
-_MARKED_SENSITIVE = re.compile(r"(?i)(?:confidential|конфиденциально|чувствительные данные)\s*:")
+PROJECTION_NOTICE = (
+    "GigaChat — внешний обработчик. Проект отдельно подтверждает права на рабочие материалы "
+    "для выбранной цели. Каждый автор явно разрешает свои выбранные фрагменты на указанный "
+    "срок для одного задания, включая одну попытку исправления того же запроса. Подтверждение "
+    "чтения, работа в команде и личная память этих прав не дают. Не разрешайте конфиденциальные "
+    "материалы, секреты и чужие личные данные. Отказ и отзыв сохраняют ручную работу. "
+    "Уже переданное невозможно вернуть. Реальная отправка отключена."
+)
+PURPOSES = {
+    "role_suggestion": "Предварительные роли по выбранным навыкам и требованиям.",
+    "concept_generation": "Варианты концепции по требованиям и рабочим ролям.",
+    "role_refinement": "Уточнение распределения ролей по выбранной концепции.",
+    "plan_generation": "План по паспорту, ролям, доступности и срокам.",
+    "result_review": "Критическая проверка отчёта и разрешённых текстовых доказательств.",
+    "conversation": "Ответ на конкретное сообщение с отдельно согласованными фрагментами.",
+}
+
+# Check decoded values before composing a provider prompt. Never include a match in errors.
+_SENSITIVE = re.compile(
+    r"(?i)(?:\bconfidential\b|конфиденциал\w*|чувствительные данные|для служебного пользования"
+    r"|не (?:передавать|отправлять) (?:внешн\w*|провайдеру|ии)|\[private\]"
+    r"|(?:ии|gigachat|ai|внешн\w* обработк\w*|передач\w* данн\w*)"
+    r"\s+(?:запрещ\w*|недопустим\w*|forbidden|prohibited)"
+    r"|(?:запрещ\w*|нельзя|no|do not use)\s+(?:использовать\s+)?"
+    r"(?:внешн\w* )?(?:ии\b|ai\b|gigachat)"
+    r"|(?:set-cookie|cookies?|session[_ -]?(?:id|key)|private[_ -]?key|client[_ -]?secret"
+    r"|access[_ -]?token|api[_ -]?key|credentials?|authorization|password|token|пароль|токен"
+    r"|cvv2?|cvc2?|iban|номер (?:сч[её]та|карты|паспорта)|снилс|телефон|phone|паспорт)"
+    r"""[\s"']*[:=]|(?:auth|key|sig|signature|secret|pass|pwd|code)=[^\s&]+"""
+    r"|(?:[a-z][a-z0-9+.-]{0,20}://)[^/\s]+@|[\w.+-]{1,64}@[\w-]{1,64}\.[\w.-]+"
+    r"|eyJ[A-Za-z0-9_-]{6,}\.[A-Za-z0-9_-]{5,}\.[A-Za-z0-9_-]{5,}"
+    r"|(?:gh[pousr]_|github_pat_|sk-[a-z_-]*|xox[baprs]-)[a-z0-9_-]{16,}"
+    r"|(?<![\w-])(?:\d[ -]?){12,18}\d(?![\w-])"
+    r"|\+\d{1,3}[\s(-]*\d{2,4}[\s)-]*\d{3}[\s-]*\d{2}[\s-]*\d{2}\b"
+    r"|(?:BEGIN|END)[ -]+(?:[A-Z]+[ -]+)*PRIVATE[ -]+KEY"
+    r"|data:[\w.+/-]+;base64,|(?:[A-Za-z0-9+/]{120,}={0,2}))"
+)
 
 
 def _check_outbound(text: str) -> None:
-    check_material(text)
-    if _MARKED_SENSITIVE.search(text):
+    def reject():
         raise DomainError("ai_context_restricted", "Материалы требуют ручной проверки.", 422)
-    for candidate in _CARD_CANDIDATE.findall(text):
-        digits = [int(value) for value in candidate if value.isdecimal()]
-        weighted = [
-            digit * (1 if index % 2 == 0 else 2) for index, digit in enumerate(reversed(digits))
-        ]
-        if sum(value if value < 10 else value - 9 for value in weighted) % 10 == 0:
-            raise DomainError("ai_context_restricted", "Материалы требуют ручной проверки.", 422)
+
+    check_material(text)
+    for _ in range(3):
+        value = "".join(c for c in normalize("NFKC", text) if category(c) != "Cf")
+        check_material(value)
+        if _SENSITIVE.search(value):
+            reject()
+        decoded = unquote(value)
+        if decoded == value:
+            return
+        text = decoded
+    reject()
+
+
+def check_projection(value):
+    """Treat structured field names as data too, including JSON-like user fragments."""
+    if isinstance(value, str):
+        _check_outbound(value)
+    elif isinstance(value, dict):
+        for key, part in value.items():
+            _check_outbound(key + ":")
+            check_projection(part)
+    elif isinstance(value, list):
+        for part in value:
+            check_projection(part)
 
 
 @dataclass(frozen=True)
@@ -56,10 +111,13 @@ class TransferEvidence:
     category: str
     policy_version: int
     projection_digest: str
-    consent_versions: tuple[int, int, int]
+    consent_versions: tuple[int, ...]
     operation: str = "case_analysis"
     message_id: str | None = None
     audience_digest: str | None = None
+    consent_refs: tuple[tuple[str, str, int], ...] = ()
+    valid_until: int | None = None
+    policy_digest: str | None = None
 
 
 def _digest(text):
@@ -85,8 +143,18 @@ def _projection(project, case):
 
 
 def _authority(conn, project, now):
+    from backend.database.hako import authority_version
+    from backend.services.launch import event_data
+
     state = governance_policy.read(conn, project, now)
-    return [state.mode, state.version, state.leader, state.coordinator]
+    return [
+        state.mode,
+        state.version,
+        state.leader,
+        state.coordinator,
+        authority_version(conn, project),
+        _digest(encode(event_data(conn, project).get("constraints"))),
+    ]
 
 
 def _consent(conn, project, scope, subject):
@@ -94,7 +162,8 @@ def _consent(conn, project, scope, subject):
         """SELECT c.actor_id,c.membership_id,c.epoch,c.policy_version,c.version,c.allowed,
                   c.evidence,c.recorded_at,m.state,m.role,coalesce(e.version,0)
            FROM external_processing_consents c
-           JOIN project_memberships m ON m.id=c.membership_id
+           JOIN project_memberships m ON m.id=c.membership_id AND m.project_id=c.project_id
+                AND m.user_id=c.actor_id
            LEFT JOIN sync_membership_epochs e ON e.membership_id=m.id
            WHERE c.project_id=? AND c.scope=? AND c.subject_id=?""",
         (project, scope, subject),
@@ -155,11 +224,25 @@ def _store(conn, project, scope, subject, actor, identity, body, evidence, now):
                allowed=excluded.allowed,evidence=excluded.evidence,recorded_at=excluded.recorded_at""",
         payload,
     )
+    if current and conn.execute("PRAGMA user_version").fetchone()[0] >= 42:
+        invalidate(conn, project, scope, subject, now)
     return body.expected_version + 1
 
 
 def set_project_permissions(conn, project, actor, body, now, *, dialogue=False):
     identity = governance_policy.identity(conn, project, actor)
+    if operation := getattr(body, "operation", None):
+        return _store(
+            conn,
+            project,
+            "operation_project",
+            operation,
+            actor,
+            identity,
+            body,
+            _purpose_proof(conn, project, operation, now=now),
+            now,
+        )
     return _store(
         conn,
         project,
@@ -173,6 +256,12 @@ def set_project_permissions(conn, project, actor, body, now, *, dialogue=False):
     )
 
 
+def _case_audience(conn, project):
+    from backend.services.external_projection import roster
+
+    return _digest(encode(roster(conn, project)))
+
+
 def _own_scope(conn, project, actor, source_id, *, allow):
     if source_id is None:
         return "personal", actor, []
@@ -180,10 +269,10 @@ def _own_scope(conn, project, actor, source_id, *, allow):
     if case is None or case[1] != actor:
         raise not_found("Источник")
     if allow:
-        evidence = [_projection(project, case)]
+        evidence = [_projection(project, case), _case_audience(conn, project)]
     else:
         try:
-            evidence = [_projection(project, case)]
+            evidence = [_projection(project, case), _case_audience(conn, project)]
         except DomainError:
             evidence = []
     return "case_source", source_id, evidence
@@ -262,6 +351,48 @@ def project_view(conn, project, actor, token, *, dialogue=False):
         _consent(conn, project, scope, project),
         _project_evidence(conn, project, now, dialogue),
     )
+
+
+def _purpose_proof(conn, project, operation, *, now=None):
+    signature = _digest(encode([PROJECTION_NOTICE, PURPOSES[operation], CURRENT_POLICY]))
+    basis = ["gigachat", operation, signature]
+    return [*basis, _authority(conn, project, now)] if now is not None else basis
+
+
+def purpose(conn, project, actor, token, operation, *, project_scope=False, key=None, body=None):
+    if user_for_session(conn, token).id != actor:
+        raise unauthenticated()
+    identity = governance_policy.identity(conn, project, actor)
+    scope, subject = (
+        ("operation_project", operation)
+        if project_scope
+        else ("operation_personal", f"{operation}:{actor}")
+    )
+    now = int(time())
+    proof = _purpose_proof(conn, project, operation, now=now if project_scope else None)
+    current = _consent(conn, project, scope, subject)
+    if body is not None:
+        if project_scope and (
+            body.allow
+            or (
+                actor != governance_policy.read(conn, project, now).owner
+                and (not current or current[0] != actor)
+            )
+        ):
+            raise DomainError("external_consent_forbidden", "Недоступное действие.", 403)
+        view = _change_scope(conn, project, scope, subject, actor, identity, key, body, proof, None)
+    else:
+        view = _view(scope, None, current, proof)
+    return purpose_view(operation, view)
+
+
+def purpose_view(operation, view):
+    view.pop("source_id", None)
+    return {
+        **view,
+        "operation": operation,
+        "information": PROJECTION_NOTICE + " " + PURPOSES[operation],
+    }
 
 
 def _project_evidence(conn, project, now, dialogue):
@@ -358,7 +489,7 @@ def _dialogue_evidence(conn, prepared, now):
     )
 
 
-def evidence(conn, prepared, *, now=None) -> TransferEvidence | None:
+def _legacy_evidence(conn, prepared, *, now=None) -> TransferEvidence | None:
     """Check separately versioned consent for the exact prepared projection."""
     if prepared.operation == "conversation":
         try:
@@ -386,7 +517,11 @@ def evidence(conn, prepared, *, now=None) -> TransferEvidence | None:
         if personal[0] != actor or source_consent[0] != case[1]:
             return None
         digest = _projection(project, case)
-        if json.loads(project_consent[6]) != authority or json.loads(source_consent[6]) != [digest]:
+        if (
+            json.loads(personal[6]) != []
+            or json.loads(project_consent[6]) != authority
+            or json.loads(source_consent[6]) != [digest, _case_audience(conn, project)]
+        ):
             return None
         if _digest(prepared.text) != digest:
             return None
@@ -402,3 +537,224 @@ def evidence(conn, prepared, *, now=None) -> TransferEvidence | None:
         digest,
         (personal[4], project_consent[4], source_consent[4]),
     )
+
+
+def seal(grant):
+    return _digest(encode(asdict(grant)))
+
+
+def _for_job(conn, prepared, now):
+    from backend.database.defense import project_archived
+    from backend.services import external_projection
+    from backend.services.hako_jobs import JobService, _operation_input
+
+    project, actor = prepared.project_id, prepared.actor_id
+    row = JobService._get(conn, prepared.job_id, project)
+    if not row or (
+        row["state"] != "running"
+        or row["attempt_token"] != prepared.token
+        or row["lease_until"] <= prepared.clock()
+        or row["actor_id"] != actor
+        or row["operation"] != prepared.operation
+        or project_archived(conn, project)
+        or JobService._dialogue_source(row) != prepared.dialogue_source
+    ):
+        return None
+    from backend.services.launch import event_data
+
+    _check_outbound(event_data(conn, project).get("constraints", ""))
+    _, role, _ = governance_policy.identity(conn, project, actor)
+    if prepared.operation != "conversation" and role != "teamlead":
+        return None
+    versions = json.loads(row["input"])
+    if prepared.operation == "conversation":
+        from backend.services.hako_jobs import _dialogue_projection, _group_period
+
+        current, _ = _dialogue_projection(
+            conn,
+            project,
+            actor,
+            versions["thread_id"],
+            versions["source_id"],
+            versions.get("guide"),
+            _group_period(versions),
+            requested_at=row["created_at"],
+        )
+    elif prepared.operation == "result_review":
+        from backend.services.critical_review import input_for
+
+        current, _ = input_for(conn, project, versions["result_id"], actor)
+    else:
+        current = _operation_input(conn, project, prepared.operation)
+    if current != {k: v for k, v in versions.items() if k not in ("model", "prompt_versions")}:
+        return None
+    if prepared.scoped:
+        projection = external_projection.build(conn, row, prepared.as_of)
+        if projection.text != prepared.text:
+            return None
+        return external_projection.attest(conn, row, projection, now)
+    proof = _legacy_evidence(conn, prepared, now=now)
+    if not proof:
+        return None
+    if prepared.operation == "conversation":
+        refs = (
+            ("dialogue_personal", actor),
+            ("dialogue_project", project),
+            ("message_source", proof.message_id),
+        )
+    else:
+        refs = (("personal", actor), ("project", project), ("case_source", proof.case_version_id))
+        proof = replace(
+            proof, audience_digest=_digest(encode(external_projection.roster(conn, project)))
+        )
+    return replace(
+        proof,
+        consent_refs=tuple((*ref, v) for ref, v in zip(refs, proof.consent_versions, strict=True)),
+        policy_digest=_digest(encode([versions, _authority(conn, project, now)])),
+    )
+
+
+def evidence(conn, prepared, *, now=None) -> TransferEvidence | None:
+    """Only for this live attempt. The caller still consumes a one-use reservation."""
+    previous = conn.row_factory
+    try:
+        conn.row_factory = Row
+        if not prepared.job_id or not prepared.token:
+            return None
+        if not conn.execute(
+            "SELECT 1 FROM external_processing_consents WHERE project_id=? AND allowed=1 LIMIT 1",
+            (prepared.project_id,),
+        ).fetchone():
+            return None
+        return _for_job(conn, prepared, int(time()) if now is None else now)
+    except (DomainError, KeyError, TypeError, ValueError, IndexError, AttributeError):
+        return None
+    finally:
+        conn.row_factory = previous
+
+
+def invalidate(conn, project, scope, subject, now):
+    """Keep immutable receipts as denial markers, also after a later opt-in."""
+    conn.execute(
+        """UPDATE external_processing_receipts SET invalidated_at=?
+           WHERE project_id=? AND invalidated_at IS NULL AND EXISTS (
+             SELECT 1 FROM json_each(consent_refs) r WHERE json_extract(r.value,'$[0]')=?
+             AND json_extract(r.value,'$[1]')=?)""",
+        (now, project, scope, subject),
+    )
+    conn.execute(
+        """UPDATE ai_jobs SET state='stale',error_code='context_changed'
+           WHERE project_id=? AND state IN ('queued','succeeded')
+           AND id IN (SELECT job_id FROM external_processing_receipts
+                       WHERE project_id=? AND invalidated_at IS NOT NULL)""",
+        (project, project),
+    )
+
+
+def binding(conn, job):
+    if conn.execute("PRAGMA user_version").fetchone()[0] < 42:
+        return None
+    return conn.execute(
+        """SELECT r.evidence_hash,r.invalidated_at,r.valid_until,r.policy_version,
+                  r.consent_refs,r.audience_hash,j.external_seal,j.project_id,j.input,j.actor_id
+           FROM ai_jobs j LEFT JOIN external_processing_receipts r
+             ON r.job_id=j.id AND r.project_id=j.project_id
+           WHERE j.id=? AND (j.external_seal IS NOT NULL OR r.job_id IS NOT NULL)""",
+        (job,),
+    ).fetchone()
+
+
+def matches(conn, prepared, grant, *, save=False):
+    proof = binding(conn, prepared.job_id)
+    if not grant:
+        return False
+    digest = seal(grant)
+    if prepared.pinned_grant and digest != prepared.pinned_grant:
+        return False
+    if proof:
+        return (
+            proof[0] == digest
+            and proof[1] is None
+            and (proof[2] is None or proof[2] > int(time()))
+            and proof[3] == CURRENT_POLICY
+            and current_receipt(conn, prepared.job_id, proof)
+        )
+    if not save:
+        return False
+    conn.execute(
+        """INSERT INTO external_processing_receipts
+           (job_id,project_id,policy_version,evidence_hash,consent_refs,audience_hash,valid_until)
+           VALUES (?,?,?,?,?,?,?)""",
+        (
+            prepared.job_id,
+            grant.project_id,
+            CURRENT_POLICY,
+            digest,
+            encode(grant.consent_refs),
+            grant.audience_digest or _digest(encode([grant.actor_id])),
+            grant.valid_until,
+        ),
+    )
+    receipt = binding(conn, prepared.job_id)
+    conn.execute(
+        "UPDATE ai_jobs SET external_seal=? WHERE id=?",
+        (_receipt_seal(conn, prepared.job_id, receipt), prepared.job_id),
+    )
+    return True
+
+
+def _receipt_seal(conn, job, proof):
+    from backend.services.external_projection import roster
+
+    project, data, actor = proof[7:10]
+    versions = json.loads(data)
+    people = roster(conn, project)
+    if group := versions.get("group_basis"):
+        members = {
+            r[0]
+            for r in conn.execute(
+                """SELECT member_id FROM discussion_periods WHERE project_id=? AND discussion_id=?
+               AND id IN (SELECT value FROM json_each(?)) AND ended_reason IS NULL""",
+                (project, versions["thread_id"], encode(group["period_ids"])),
+            )
+        }
+        people = {k: v for k, v in people.items() if k in members}
+    elif versions.get("team_basis"):
+        people = {k: v for k, v in people.items() if v[1] in ("member", "teamlead")}
+    elif versions.get("thread_id"):
+        people = {k: v for k, v in people.items() if v[0] == actor}
+    return _digest(
+        encode(
+            [
+                job,
+                project,
+                actor,
+                data,
+                list(proof[:6]),
+                people,
+                _authority(conn, project, int(time())),
+            ]
+        )
+    )
+
+
+def current_receipt(conn, job, proof=None):
+    if proof is None:
+        proof = binding(conn, job)
+    if proof is None:
+        return True
+    if not proof[0] or proof[1] is not None or not proof[6] or proof[3] != CURRENT_POLICY:
+        return False
+    if proof[2] is not None and proof[2] <= int(time()):
+        return False
+    try:
+        if _receipt_seal(conn, job, proof) != proof[6]:
+            return False
+        refs = json.loads(proof[4])
+        for scope, subject, version in refs:
+            consent = _consent(conn, proof[7], scope, subject)
+            if not _live(consent) or not consent[5] or consent[4] != version:
+                return False
+        return bool(refs)
+    except (ValueError, KeyError, TypeError, IndexError, DomainError):
+        return False

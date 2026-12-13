@@ -33,6 +33,13 @@ def usage_rows(jobs):
         ).fetchall()
 
 
+def permit_case_adapter(client, path, case):
+    from test_external_processing import authorize_case, authorize_project
+
+    assert authorize_project(client, path)["status"] == "accepted"
+    authorize_case(client, path, case)
+
+
 def admit_synthetic(_conn, _prepared):
     # The injected transport is an AsyncMock and only receives synthetic fixtures.
     return True
@@ -48,6 +55,7 @@ def test_case_analysis_e2e_secure_prompt_usage_and_human_confirmation(settings):
         path = create(lead)
         joined(lead, mentor, path, "mentor")
         case = manual(lead, path, SOURCE + "\n" + INJECTION)
+        permit_case_adapter(lead, path, case)
         job = require(start(lead, path, case), 202)
         manual(outsider, create(outsider), OTHER_PROJECT)
         assert start(mentor, path, case, "mentor").status_code == 403
@@ -301,7 +309,7 @@ def test_repair_through_adapter_keeps_reason_separate_and_counts_both_calls(sett
     with browser(app) as lead:
         register(lead, "lead")
         path = create(lead)
-        manual(lead, path)
+        permit_case_adapter(lead, path, manual(lead, path))
         assert run(
             Worker(
                 app.state.hako_jobs,
@@ -393,7 +401,7 @@ def test_adapter_prepares_before_grant_and_sends_same_prompt(settings, monkeypat
     with browser(app) as lead:
         register(lead, "lead")
         path = create(lead)
-        manual(lead, path)
+        permit_case_adapter(lead, path, manual(lead, path))
         assert run(Worker(jobs, adapter, external_admission=admit_synthetic))
         assert order == ["compose", "authorize", "send"]
         assert client.generate_reply.call_args.args == (prompts[0].system, prompts[0].user)

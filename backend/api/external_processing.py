@@ -9,14 +9,20 @@ from backend.api.external_processing_models import (
     ExternalConsentView,
     ExternalConsentWrite,
     ExternalPolicyDescription,
+    ExternalProjectionView,
+    ExternalProjectionWrite,
+    ExternalPurposeView,
+    ProjectionOperation,
 )
-from backend.api.hako import Key
+from backend.api.hako import Jobs, Key, Limit, Offset
+from backend.api.hako_memory import prevent_caching
 from backend.api.planning import ERRORS, require_project_member
 from backend.services import external_processing as processing
+from backend.services import external_projection
 
 router = APIRouter(
     prefix="/projects/{project_id}/external-processing",
-    dependencies=[Depends(require_project_member), Depends(require_csrf)],
+    dependencies=[Depends(require_project_member), Depends(require_csrf), Depends(prevent_caching)],
     responses=ERRORS,
     tags=["external-processing"],
 )
@@ -159,4 +165,110 @@ def change_dialogue_consent(
             str(message_id) if message_id else None,
             key=key,
             body=body,
+        )
+
+
+@router.get("/operations/project", response_model=ExternalPurposeView)
+def operation_permission(
+    project_id: UUID,
+    operation: ProjectionOperation,
+    user: CurrentUser,
+    token: CookieToken,
+    auth: Auth,
+):
+    with auth.database.transaction() as repo:
+        return processing.purpose(
+            repo.connection, str(project_id), user.id, token, operation, project_scope=True
+        )
+
+
+@router.post("/operations/revocation", response_model=ExternalPurposeView)
+def withdraw_operation_permission(
+    project_id: UUID,
+    operation: ProjectionOperation,
+    body: ExternalConsentWrite,
+    key: Key,
+    user: CurrentUser,
+    token: CookieToken,
+    auth: Auth,
+):
+    with auth.database.transaction(write=True) as repo:
+        return processing.purpose(
+            repo.connection,
+            str(project_id),
+            user.id,
+            token,
+            operation,
+            project_scope=True,
+            key=key,
+            body=body,
+        )
+
+
+@router.get("/operations/consent", response_model=ExternalPurposeView)
+def purpose_consent(
+    project_id: UUID,
+    operation: ProjectionOperation,
+    user: CurrentUser,
+    token: CookieToken,
+    auth: Auth,
+):
+    with auth.database.transaction() as repo:
+        return processing.purpose(repo.connection, str(project_id), user.id, token, operation)
+
+
+@router.post("/operations/consent", response_model=ExternalPurposeView)
+def change_purpose_consent(
+    project_id: UUID,
+    operation: ProjectionOperation,
+    body: ExternalConsentWrite,
+    key: Key,
+    user: CurrentUser,
+    token: CookieToken,
+    auth: Auth,
+):
+    with auth.database.transaction(write=True) as repo:
+        return processing.purpose(
+            repo.connection, str(project_id), user.id, token, operation, key=key, body=body
+        )
+
+
+@router.get("/projections", response_model=list[ExternalProjectionView])
+def pending_materials(
+    project_id: UUID,
+    user: CurrentUser,
+    token: CookieToken,
+    jobs: Jobs,
+    limit: Limit = 30,
+    offset: Offset = 0,
+):
+    with jobs.database.transaction() as repo:
+        return external_projection.pending(
+            repo.connection, jobs, str(project_id), user.id, token, limit, offset
+        )
+
+
+@router.get("/projections/{job_id}", response_model=ExternalProjectionView)
+def own_materials(
+    project_id: UUID, job_id: UUID, user: CurrentUser, token: CookieToken, jobs: Jobs
+):
+    with jobs.database.transaction() as repo:
+        return external_projection.choice(
+            repo.connection, jobs, str(project_id), user.id, token, str(job_id)
+        )
+
+
+@router.post("/projections/{job_id}", response_model=ExternalProjectionView)
+def choose_materials(
+    project_id: UUID,
+    job_id: UUID,
+    body: ExternalProjectionWrite,
+    key: Key,
+    user: CurrentUser,
+    token: CookieToken,
+    jobs: Jobs,
+):
+    with jobs.database.transaction(write=True) as repo:
+        return external_projection.choice(
+            repo.connection, jobs, str(project_id), user.id, token, str(job_id), body=body, key=key
         )

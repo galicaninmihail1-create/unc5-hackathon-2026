@@ -57,6 +57,7 @@ _AUTHORIZED_WITHDRAWALS = {
     ("POST", "/discussions/{group_id}/departures"),
     ("POST", "/shared-excerpts/{excerpt_id}/revocations"),
     ("POST", "/external-processing/project/revocation"),
+    ("POST", "/external-processing/operations/revocation"),
     ("POST", "/external-processing/dialogue/project/revocation"),
     ("POST", "/discussion-disputes/{dispute_id}/actions"),
     ("POST", "/discussion-disputes/{dispute_id}/recusals"),
@@ -80,6 +81,8 @@ async def _withdrawal(request: Request, path: str) -> bool:
     if path not in {
         "/memory/{memory_id}/decisions",
         "/external-processing/consent",
+        "/external-processing/operations/consent",
+        "/external-processing/projections/{job_id}",
         "/external-processing/dialogue/consent",
         "/governance/proposals",
     }:

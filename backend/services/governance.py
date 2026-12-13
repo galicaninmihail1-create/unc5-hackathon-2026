@@ -19,7 +19,7 @@ from backend.api.defense_models import (
     ProjectOutcomeWrite,
     ReadinessStatement,
 )
-from backend.api.external_processing_models import ExternalProjectChoice
+from backend.api.external_processing_models import ExternalOperationChoice, ExternalProjectChoice
 from backend.api.governance_models import (
     GovernanceCalendarReplan,
     GovernanceGrant,
@@ -103,6 +103,15 @@ def _normalized(kind, payload):
 
             extra[anchor] = str(UUID(str(parameters.pop(anchor))))
         model_type = PAYLOADS[kind]
+        if (
+            kind in {"external_transfer", "external_dialogue_transfer"}
+            and "operation" in parameters
+        ):
+            if (kind == "external_dialogue_transfer") != (
+                parameters["operation"] == "conversation"
+            ):
+                raise ValueError
+            model_type = ExternalOperationChoice
         if kind == "replan" and parameters.get("field") == "calendar":
             model_type = GovernanceCalendarReplan
         if kind == "replan" and parameters.get("field") == "route":
@@ -112,7 +121,9 @@ def _normalized(kind, payload):
         raise DomainError(
             "invalid_governance_payload", "Проверьте параметры решения.", 422
         ) from None
-    if kind == "merge_problem" or (kind == "replan" and model.field == "route"):
+    if kind in {"merge_problem", "external_transfer", "external_dialogue_transfer"} or (
+        kind == "replan" and model.field == "route"
+    ):
         from backend.ai.hako_context import check_material
 
         check_material(model.reason)
@@ -207,6 +218,12 @@ def _decision_source(conn, project, kind, payload):
         head = latest(conn, project, lookup)
         return [head and head["id"], basis(conn, project)]
     if kind in {"external_transfer", "external_dialogue_transfer"}:
+        if "operation" in payload:
+            return conn.execute(
+                "SELECT version FROM external_processing_consents WHERE project_id=? "
+                "AND scope='operation_project' AND subject_id=?",
+                (project, payload["operation"]),
+            ).fetchone()
         scope = "project" if kind == "external_transfer" else "dialogue_project"
         return conn.execute(
             "SELECT version FROM external_processing_consents WHERE project_id=? AND scope=?",
@@ -908,7 +925,9 @@ class GovernanceService:
                     conn,
                     project,
                     actor,
-                    ExternalProjectChoice.model_validate(payload),
+                    (
+                        ExternalOperationChoice if "operation" in payload else ExternalProjectChoice
+                    ).model_validate(payload),
                     now,
                     dialogue=kind == "external_dialogue_transfer",
                 )

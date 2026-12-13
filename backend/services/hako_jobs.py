@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from itertools import islice
 from sqlite3 import Connection, Row
@@ -23,7 +23,12 @@ from backend.database.launch import operation_versions
 from backend.database.membership import active_role
 from backend.database.planning import basis as planning_basis
 from backend.database.store import Database, encode, project_scope
-from backend.services import discussion_dialogue, hako_dialogue
+from backend.services import (
+    discussion_dialogue,
+    external_processing,
+    external_projection,
+    hako_dialogue,
+)
 from backend.services.cases import _case, _current_case
 from backend.services.critical_review import input_for, prompt_context
 from backend.services.errors import DomainError, not_found
@@ -102,6 +107,11 @@ class PreparedContext:
     text: str = field(repr=False)
     validation: dict = field(repr=False)
     dialogue_source: tuple[str, str] | None = None
+    job_id: str | None = None
+    token: str | None = field(default=None, repr=False)
+    clock: Callable[[], float] = field(default=time, repr=False, compare=False)
+    scoped: bool = False
+    pinned_grant: str | None = field(default=None, repr=False)
 
 
 def _dialogue_projection(
@@ -902,7 +912,8 @@ class JobService:
             return None
         return row
 
-    def _project_context(self, conn: Connection, row: Row, as_of: datetime) -> tuple[str, dict]:
+    @staticmethod
+    def _project_context(conn: Connection, row: Row, as_of: datetime) -> tuple[str, dict]:
         project, actor, operation = row["project_id"], row["actor_id"], row["operation"]
         versions = json.loads(row["input"])
         if operation == "conversation":
@@ -930,7 +941,7 @@ class JobService:
                 return make_context(project, case), case
         raise DomainError("context_changed", "Основания анализа изменились.")
 
-    def context(self, job: str, token: str) -> PreparedContext | None:
+    def context(self, job: str, token: str, *, external: bool = False) -> PreparedContext | None:
         with self.database.transaction() as repo:
             conn = repo.connection
             conn.row_factory = Row
@@ -945,9 +956,14 @@ class JobService:
             if not fresh(conn, row, self.settings):
                 raise DomainError("context_changed", "Основания анализа изменились.")
             as_of = self.planning_clock()
-            text, validation = self._project_context(conn, row, as_of)
+            scoped = external and row["operation"] in external_processing.PURPOSES
+            if scoped:
+                projection = external_projection.build(conn, row, as_of)
+                text, validation = projection.text, projection.validation
+            else:
+                text, validation = self._project_context(conn, row, as_of)
             check_material(json.loads(text))
-            return PreparedContext(
+            prepared = PreparedContext(
                 row["project_id"],
                 row["actor_id"],
                 row["operation"],
@@ -955,7 +971,18 @@ class JobService:
                 text,
                 validation,
                 self._dialogue_source(row),
+                job,
+                token,
+                self.clock,
+                scoped,
             )
+            if (scoped or row["operation"] in ("case_analysis", "conversation")) and conn.execute(
+                "PRAGMA user_version"
+            ).fetchone()[0] >= 42:
+                grant = external_processing.evidence(conn, prepared)
+                if grant is not None:
+                    return replace(prepared, pinned_grant=external_processing.seal(grant))
+            return prepared
 
     @staticmethod
     def _dialogue_source(row) -> tuple[str, str] | None:
@@ -974,8 +1001,13 @@ class JobService:
         ) or self._dialogue_source(row) != prepared.dialogue_source:
             return False
         try:
-            projected, _ = self._project_context(conn, row, prepared.as_of)
-        except DomainError:
+            if prepared.job_id != row["id"] or prepared.token != row["attempt_token"]:
+                return False
+            if prepared.scoped:
+                projected = external_projection.build(conn, row, prepared.as_of).text
+            else:
+                projected, _ = self._project_context(conn, row, prepared.as_of)
+        except (DomainError, KeyError, TypeError, ValueError):
             return False
         return projected == prepared.text
 
@@ -1011,12 +1043,26 @@ class JobService:
             if row is not None and not self._matches_projection(conn, row, prepared):
                 self._end(conn, job, "stale", "context_changed", now)
                 row = None
+            if (
+                row is not None
+                and local
+                and (prepared.scoped or external_processing.binding(conn, job))
+            ):
+                self._end(conn, job, "stale", "context_changed", now)
+                row = None
             if row is not None and not local:
                 try:
+                    # The callback can veto a positive local decision. It cannot
+                    # invent rights over a group, another author, or a revision.
+                    group = _group_period(json.loads(row["input"]))
+                    grant = external_processing.evidence(conn, prepared)
                     admitted = (
-                        not _group_period(json.loads(row["input"]))
-                        and external_admission is not None
+                        external_admission is not None
+                        and (not group or grant is not None)
                         and external_admission(conn, prepared) is True
+                    )
+                    admitted = admitted and external_processing.matches(
+                        conn, prepared, grant, save=True
                     )
                 except Exception:
                     admitted = False
@@ -1149,6 +1195,14 @@ class JobService:
                 if not admitted:
                     self._end(conn, job, "stale", "context_changed", now)
                     return False
+            if external_processing.binding(conn, job) and (
+                prepared is None
+                or not external_processing.matches(
+                    conn, prepared, external_processing.evidence(conn, prepared)
+                )
+            ):
+                self._end(conn, job, "stale", "context_changed", now)
+                return False
             if row["lease_until"] <= self.clock():
                 return False
             if retry and error in RETRYABLE and row["attempts"] < row["max_attempts"]:

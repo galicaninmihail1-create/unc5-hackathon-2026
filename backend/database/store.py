@@ -36,6 +36,7 @@ from backend.database.execution import (
 from backend.database.external_processing import (
     EXTERNAL_PROCESSING_SCHEMA,
     migrate_dialogue_consents,
+    migrate_projection_consents,
 )
 from backend.database.governance import GOVERNANCE_SCHEMA
 from backend.database.guests import GUEST_SCHEMA
@@ -76,7 +77,7 @@ project_write_scope: ContextVar[tuple[str, str | None, bool] | None] = ContextVa
 )
 
 TABLES = frozenset({"projects", "tasks", "sprints", "ceremonies", "coach_replies"})
-SCHEMA_VERSION = 41
+SCHEMA_VERSION = 42
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS projects (
@@ -543,6 +544,8 @@ class Database:
             if version < 41 <= SCHEMA_VERSION:
                 for statement in DISCUSSION_SAFETY_SCHEMA:
                     connection.execute(statement)
+            if version < 42 <= SCHEMA_VERSION:
+                migrate_projection_consents(connection)
             if version != SCHEMA_VERSION:
                 connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 

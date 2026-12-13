@@ -62,7 +62,10 @@ def drop_problem_merges(conn):
 
 
 def drop_group_dialogue(conn):
+    if any(row[1] == "external_seal" for row in conn.execute("PRAGMA table_info(ai_jobs)")):
+        conn.execute("ALTER TABLE ai_jobs DROP COLUMN external_seal")
     for table in (
+        "external_processing_receipts",
         "discussion_review_actions",
         "discussion_admission_bases",
         "mentor_feedback_marks",

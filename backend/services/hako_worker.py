@@ -92,19 +92,28 @@ class Worker:
 
     async def run(self, job: str, token: str) -> None:
         try:
-            prepared = await asyncio.to_thread(self.jobs.context, job, token)
+            prepared = await asyncio.to_thread(
+                self.jobs.context,
+                job,
+                token,
+                external=self.external_admission is not None and not self._local_provider,
+            )
         except DomainError as exc:
             await asyncio.to_thread(self.jobs.complete, job, token, error=exc.code)
             return
         if prepared is None:
             return
         case = prepared.validation
-        local = self._local_provider or prepared.operation == "conversation"
+        local = self._local_provider or (
+            prepared.operation == "conversation" and not prepared.scoped
+        )
         evidence: TransferEvidence | None = None
 
         def admit(conn: Connection, scope: PreparedContext) -> bool:
             nonlocal evidence
-            if self.external_admission is None:
+            if self.external_admission is None or (
+                isinstance(self.provider, GigaChatProvider) and self.provider.client is None
+            ):
                 return False
             grant = self.external_admission(conn, scope)
             if isinstance(grant, TransferEvidence):
