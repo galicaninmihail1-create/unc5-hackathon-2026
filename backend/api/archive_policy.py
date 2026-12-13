@@ -9,6 +9,44 @@ from backend.api.auth import _cookie_name
 from backend.database.store import project_write_scope
 
 PROJECT_PREFIX = "/api/v1/projects/{project_id}"
+_WORK_SECTIONS = {
+    "artifacts",
+    "backlog",
+    "case",
+    "ceremonies",
+    "coach",
+    "concepts",
+    "event",
+    "lobby",
+    "mentor",
+    "mini-dialogues",
+    "passport",
+    "plan",
+    "practice",
+    "proposals",
+    "requirements",
+    "results",
+    "sprints",
+    "tasks",
+    "technical-workspace",
+    "work-focus",
+    "work-packages",
+    "work-support",
+    "working-roles",
+}
+
+
+def _work(path):
+    if not path or path.lstrip("/").partition("/")[0] in _WORK_SECTIONS:
+        return True
+    return (
+        path in {"/defense/practice", "/defense/participation"}
+        or path.endswith("/guided-answer")
+        or path.startswith("/discussions/")
+        and path.endswith("/answer")
+    )
+
+
 _AUTHORIZED_WITHDRAWALS = {
     ("DELETE", ""),
     ("DELETE", "/data/exports/{export_id}"),
@@ -16,6 +54,7 @@ _AUTHORIZED_WITHDRAWALS = {
     ("DELETE", "/invitations/{invitation_id}"),
     ("DELETE", "/members/{member_id}"),
     ("POST", "/leave"),
+    ("POST", "/discussions/{group_id}/departures"),
     ("POST", "/shared-excerpts/{excerpt_id}/revocations"),
     ("POST", "/external-processing/project/revocation"),
     ("POST", "/external-processing/dialogue/project/revocation"),
@@ -27,6 +66,12 @@ _AUTHORIZED_WITHDRAWALS = {
 async def _withdrawal(request: Request, path: str) -> bool:
     if (request.method, path) in _AUTHORIZED_WITHDRAWALS:
         return True
+    if path == "/defense/participation" and request.method == "PUT":
+        try:
+            choice = await request.json()
+        except ValueError:
+            return False
+        return isinstance(choice, dict) and choice.get("willing") is False
     if request.method != "POST":
         return False
     if path == "/governance/delegations/{delegation_id}/{action}":
@@ -65,7 +110,9 @@ async def require_project_write_scope(request: Request) -> AsyncIterator[None]:
     except (ValueError, KeyError):
         yield
         return
-    scope = project_write_scope.set((project, request.cookies.get(_cookie_name(request))))
+    scope = project_write_scope.set(
+        (project, request.cookies.get(_cookie_name(request)), _work(path[len(PROJECT_PREFIX) :]))
+    )
     try:
         yield
     finally:

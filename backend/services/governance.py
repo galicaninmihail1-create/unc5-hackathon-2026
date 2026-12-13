@@ -35,6 +35,7 @@ from backend.api.governance_models import (
 from backend.api.launch_models import ConceptDecision, Decision
 from backend.api.plan_models import ApprovePlan
 from backend.api.technical_models import TechnicalApproval
+from backend.database.defense import project_completed
 from backend.database.governance import installed, own_project
 from backend.database.guests import is_guest
 from backend.database.hako import stale_jobs
@@ -42,8 +43,8 @@ from backend.database.launch import latest
 from backend.database.membership import record_event
 from backend.database.planning import basis, plan_version
 from backend.database.store import Repository, encode
+from backend.services import closed_work, outcome_events
 from backend.services import governance_policy as policy
-from backend.services import outcome_events
 from backend.services.errors import DomainError, not_found
 
 PAYLOADS = {
@@ -159,6 +160,8 @@ def _electorate(conn, project, kind, payload):
 
 
 def _decision_source(conn, project, kind, payload):
+    if kind in closed_work.WORK_DECISIONS and project_completed(conn, project):
+        raise DomainError("project_completed", "Рабочий этап проекта завершён.")
     if kind in outcome_events.EVENTS | {"submit_project"}:
         return outcome_events.source(conn, project, kind, payload)
     if kind == "defense_format":
@@ -886,7 +889,7 @@ class GovernanceService:
             from backend.services import epilogue
 
             return epilogue.finish(
-                conn, project, actor, now, ProjectOutcomeWrite.model_validate(payload)
+                conn, project, actor, now, ProjectOutcomeWrite.model_validate(payload), row["id"]
             )
         if kind in outcome_events.EVENTS:
             return row["id"]

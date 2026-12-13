@@ -6,11 +6,10 @@ from uuid import uuid4
 
 from backend.ai.hako_context import check_material, select_fields
 from backend.api.defense_models import EpilogueView
-from backend.database.hako import stale_jobs
 from backend.database.launch import stages
 from backend.database.membership import record_event
 from backend.database.store import encode
-from backend.services import defense, outcome_events, retrospective, sync_publish
+from backend.services import closed_work, defense, outcome_events, retrospective, sync_publish
 from backend.services.errors import DomainError
 from backend.services.verification import verification_context
 
@@ -110,7 +109,7 @@ def current(conn, project):
     }
 
 
-def finish(conn, project, actor, now, body):
+def finish(conn, project, actor, now, body, decision):
     snapshot = projection(conn, project, actor, now)
     if snapshot["state"] == "completed":
         raise DomainError("already_completed", "Итог проекта уже зафиксирован.")
@@ -134,7 +133,7 @@ def finish(conn, project, actor, now, body):
            VALUES (?,?,?,?,?)""",
         (project, result, actor, now, encode(snapshot)),
     )
-    stale_jobs(conn, project, now)
+    closed_work.retire(conn, project, now, decision)
     return result
 
 
@@ -161,17 +160,7 @@ def archive(conn, project, actor, now, expected, proposal):
     ).fetchone()
     if current_row is None:
         raise DomainError("version_conflict", "Состояние архива проекта изменилось.")
-    conn.execute(
-        """UPDATE ai_jobs SET state='stale',error_code='context_changed',finished_at=?,
-           lease_until=NULL,attempt_token=NULL
-           WHERE project_id=? AND state IN ('queued','running')""",
-        (now, project),
-    )
-    conn.execute(
-        """UPDATE governance_proposals SET status='stale',version=version+1
-           WHERE project_id=? AND status='pending' AND id<>?""",
-        (project, proposal),
-    )
+    closed_work.retire(conn, project, now, proposal, archived=True)
     _archive_changed(conn, project, actor, True)
     return current_row[0]
 

@@ -64,6 +64,8 @@ def _question(conn: Connection, scope: conversations.ChatAccess, question_id: st
 
 
 def _has_current_source(conn: Connection, scope: conversations.ChatAccess, question: Row) -> bool:
+    if project_completed(conn, question["project_id"]):
+        return False
     try:
         source = conversations._task(conn, scope, UUID(question["task_id"]))
     except DomainError:
@@ -73,8 +75,6 @@ def _has_current_source(conn: Connection, scope: conversations.ChatAccess, quest
 
         return defense_format.question_current(conn, question, int(datetime.now(UTC).timestamp()))
     if "source_blocker_id" in question.keys() and question["source_blocker_id"]:
-        if project_completed(conn, question["project_id"]):
-            return False
         if (
             conn.execute("PRAGMA user_version").fetchone()[0] >= 37
             and conn.execute(
@@ -151,6 +151,8 @@ def open_for_task(
     task_version: int | None = None,
 ) -> dict:
     """Open or reuse a trusted self-only initiative, within the caller's write transaction."""
+    if project_completed(conn, project):
+        raise DomainError("project_completed", "Рабочий этап проекта завершён.")
     body = SCENARIOS.get(scenario)
     if body is None:
         raise DomainError("unknown_scenario", "Неизвестный сценарий вопроса.", 422)

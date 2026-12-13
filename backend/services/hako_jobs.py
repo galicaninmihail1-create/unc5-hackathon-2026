@@ -126,6 +126,10 @@ def fresh(conn: Connection, job: Row, settings: Settings, *, task: dict | None =
         return False
     payload = json.loads(job["input"])
     if job["operation"] == "conversation":
+        if (payload.get("guide") or _group_period(payload)) and project_completed(
+            conn, job["project_id"]
+        ):
+            return False
         try:
             current, _ = _dialogue_projection(
                 conn,
@@ -523,6 +527,10 @@ class JobService:
         group_period: str | None = None,
     ) -> dict:
         conn.row_factory = Row
+        if project_archived(conn, project) or (
+            (guide or group_period) and project_completed(conn, project)
+        ):
+            raise DomainError("project_completed", "Рабочий этап проекта завершён.")
         table = "discussion_answer_jobs" if group_period is not None else "chat_answer_jobs"
         now = self.clock()
         if guide and guide["purpose"] == "defense_review":

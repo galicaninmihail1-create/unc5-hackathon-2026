@@ -19,6 +19,7 @@ from backend.database.defense import (
     OUTCOME_SCHEMA,
     PROJECT_ARCHIVE_SCHEMA,
     project_archived,
+    project_completed,
 )
 from backend.database.delivery import DELIVERY_SCHEMA
 from backend.database.discussions import DISCUSSION_ANSWER_SCHEMA, DISCUSSION_SCHEMA
@@ -66,7 +67,7 @@ from backend.database.verification import VERIFICATION_SCHEMA
 from backend.services.errors import DomainError, not_found
 
 project_scope: ContextVar[tuple[str, str, str] | None] = ContextVar("project_scope", default=None)
-project_write_scope: ContextVar[tuple[str, str | None] | None] = ContextVar(
+project_write_scope: ContextVar[tuple[str, str | None, bool] | None] = ContextVar(
     "project_write_scope", default=None
 )
 
@@ -551,14 +552,17 @@ class Database:
                 if role != expected_role:
                     raise DomainError("forbidden", "Полномочия изменились.", 403)
             if write and (mutation := project_write_scope.get()):
-                project, token = mutation
-                if project_archived(connection, project):
+                project, token, active_work = mutation
+                archived = project_archived(connection, project)
+                if archived or (active_work and project_completed(connection, project)):
                     from backend.services.auth import user_for_session
 
                     actor = user_for_session(connection, token)
                     if active_role(connection, project, actor.id) is None:
                         raise not_found("Проект")
-                    raise DomainError("project_archived", "Проект доступен только для чтения.")
+                    if archived:
+                        raise DomainError("project_archived", "Проект доступен только для чтения.")
+                    raise DomainError("project_completed", "Рабочий этап проекта завершён.")
             yield Repository(connection)
             if write and connection.execute("PRAGMA user_version").fetchone()[0] >= 14:
                 from backend.services.sync_publish import flush

@@ -128,9 +128,13 @@ def change_choice(conn, project, member, epoch, body, now):
     from backend.services import defense_format
 
     work = Work(conn, project, now)
-    if not work.authority or work.people[member][1] not in {"member", "teamlead"}:
-        raise not_found("Рабочий план")
     before = presentation_choice(conn, member, epoch)
+    withdrawal = before["version"] > 0 and not body.willing
+    if (not work.authority and not withdrawal) or work.people[member][1] not in {
+        "member",
+        "teamlead",
+    }:
+        raise not_found("Рабочий план")
     if before["version"] != body.expected_version:
         if before["version"] == body.expected_version + 1 and before["willing"] == body.willing:
             return before
