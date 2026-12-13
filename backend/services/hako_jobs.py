@@ -104,12 +104,14 @@ class PreparedContext:
     dialogue_source: tuple[str, str] | None = None
 
 
-def _dialogue_projection(conn, project, actor, thread, source, guide=None, group_period=None):
+def _dialogue_projection(
+    conn, project, actor, thread, source, guide=None, group_period=None, *, requested_at
+):
     if group_period is not None:
         return discussion_dialogue.project_context(
-            conn, project, actor, thread, source, group_period
+            conn, project, actor, thread, source, group_period, requested_at
         )
-    return hako_dialogue.project_context(conn, project, actor, thread, source, guide)
+    return hako_dialogue.project_context(conn, project, actor, thread, source, guide, requested_at)
 
 
 def _group_period(payload):
@@ -133,6 +135,7 @@ def fresh(conn: Connection, job: Row, settings: Settings, *, task: dict | None =
                 payload["source_id"],
                 payload.get("guide"),
                 _group_period(payload),
+                requested_at=job["created_at"],
             )
         except DomainError:
             return False
@@ -521,8 +524,9 @@ class JobService:
     ) -> dict:
         conn.row_factory = Row
         table = "discussion_answer_jobs" if group_period is not None else "chat_answer_jobs"
+        now = self.clock()
         versions, _ = _dialogue_projection(
-            conn, project, actor, thread, source, guide, group_period
+            conn, project, actor, thread, source, guide, group_period, requested_at=now
         )
         member = versions["member_id"]
         link = conn.execute(
@@ -554,7 +558,7 @@ class JobService:
             >= self.settings.hako_queue_limit
         ):
             raise DomainError("ai_unavailable", "Интеллектуальная помощь сейчас недоступна.", 503)
-        job, now = str(uuid4()), self.clock()
+        job = str(uuid4())
         payload = encode(_versioned_input(versions, "conversation", self.settings))
         conn.execute(
             """INSERT INTO ai_jobs(id,project_id,actor_id,operation,state,input,fingerprint,
@@ -885,6 +889,7 @@ class JobService:
                 versions["source_id"],
                 versions.get("guide"),
                 _group_period(versions),
+                requested_at=row["created_at"],
             )
             return text, json.loads(text)
         if operation == "result_review":

@@ -15,6 +15,7 @@ from backend.ai.case_analysis import (
     InvalidAnalysis,
     validate_analysis,
 )
+from backend.ai.hako_assistance import enforce_advisory_output
 from backend.ai.hako_core import ComposedPrompt, compose_prompt
 from backend.ai.hako_dialogue import validate_dialogue
 from backend.ai.launch_analysis import validate_launch
@@ -159,6 +160,8 @@ class Worker:
                     result, notes = validate_analysis(reply, case, prepared.project_id)
                 else:
                     result, notes = validate_launch(reply, case)
+                if prepared.operation != "conversation":
+                    enforce_advisory_output(result)
             except InvalidAnalysis as error:
                 repair_code = str(error)
                 await asyncio.to_thread(self.jobs.usage, reserved, reply, repair_code)

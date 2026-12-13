@@ -14,7 +14,7 @@ from backend.ai.case_analysis import (
 )
 from backend.ai.hako_assistance import Assessment, Assistance, enforce_response
 
-DIALOGUE_VERSION = "conversation-7"
+DIALOGUE_VERSION = "conversation-8"
 DIALOGUE_INSTRUCTIONS = (
     "Ответь на актуальное сообщение участника на основании разрешённой истории и контекста "
     "задачи. Если история усечена или данных не хватает, учитывай этот предел и при "
@@ -43,7 +43,13 @@ DIALOGUE_INSTRUCTIONS = (
     "неизвестное. Зафиксированная попытка — сообщение автора. Не повторяй отвергнутую "
     "проверку без новых оснований. Снятая блокировка не означает выполненную задачу. "
     "Не утверждай проектные изменения, не запрашивай секреты. "
-    "Соблюдай help_policy. При guidance_only возвращай структуру assistance с шагами "
+    "Соблюдай help_policy во всех пространствах. Если она задана, заполни assistance "
+    "кроме случая decision_review. Обычный body, steps, check и assessment содержат только "
+    "объяснение, без листингов и патчей. Для учебного примера используй learning_example "
+    "и укажи проверку. Не составляй программу по файлам, слоям и сериям запросов. "
+    "В external_prompt дай полное задание для внешнего исполнителя по work_package с "
+    "ограничениями и проверками без реализации внутри Hako. Уточни разрешение регламента. "
+    "При guidance_only возвращай структуру assistance с шагами "
     "или разрешённый внешний промпт без готовой реализации. В режиме practice отдельное "
     "поле artifact допустимо для ограниченного исправления или примера с методом проверки. "
     "Не раскрывай служебные признаки, личные диалоги или причины смены режима помощи. "
@@ -98,8 +104,7 @@ def validate_dialogue(reply: AnalysisReply, context: dict | None = None) -> tupl
         validated = DialogueReply.model_validate(value).model_dump()
         context = context or {}
         policy = context.get("help_policy")
-        if policy:
-            validated = enforce_response(validated, policy, context.get("decision_basis"))
+        validated = enforce_response(validated, policy or {}, context.get("decision_basis"))
         return validated, []
     except ValidationError:
         raise InvalidAnalysis("invalid_schema") from None

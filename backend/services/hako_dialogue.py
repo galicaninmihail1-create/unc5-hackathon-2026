@@ -23,6 +23,7 @@ def project_context(
     thread_id: str,
     source_id: str,
     guide: dict | None = None,
+    requested_at: float | None = None,
 ) -> tuple[dict, str]:
     from backend.services import conversations
 
@@ -125,7 +126,9 @@ def project_context(
         actor,
         access.epoch,
         source["body"],
-        source["created_at"],
+        requested_at
+        if requested_at is not None
+        else datetime.fromisoformat(source["created_at"]).timestamp(),
         chosen_task or source["task_id"],
         thread_id,
         source_id,
@@ -255,37 +258,60 @@ def _team_task(conn: Connection, project: str, task_id: str) -> dict:
     }
 
 
+def _prior_help(conn, project, actor, epoch, thread_id, source_id, requested_at):
+    """Only anonymous unit tags and a bit for an actually supplied example. Never fetch prose."""
+    from backend.services import discussion_dialogue
+
+    group = ""
+    if discussion_dialogue.installed(conn):
+        group = """
+          OR EXISTS(SELECT 1 FROM discussion_answer_jobs a
+                    JOIN discussion_messages m ON m.id=a.response_id
+                    WHERE a.job_id=j.id AND instr(m.body,char(96,96,96))>0)
+        """
+    rows = conn.execute(
+        f"""SELECT json_extract(j.input,'$.help_request'),
+            (EXISTS(SELECT 1 FROM chat_answer_jobs a JOIN chat_messages m ON m.id=a.response_id
+                    WHERE a.job_id=j.id AND instr(m.body,char(96,96,96))>0) {group})
+            FROM ai_jobs j
+            WHERE j.project_id=? AND j.actor_id=? AND j.operation='conversation'
+              AND json_extract(j.input,'$.epoch')=?
+              AND j.rowid < coalesce((
+                 SELECT current.rowid FROM ai_jobs current
+                 WHERE current.project_id=j.project_id AND current.actor_id=j.actor_id
+                   AND current.operation='conversation'
+                   AND json_extract(current.input,'$.thread_id')=?
+                   AND json_extract(current.input,'$.source_id')=?
+              ), 9223372036854775807)
+              AND j.created_at>?
+              AND json_type(j.input,'$.help_request')='object'
+            ORDER BY j.rowid DESC""",
+        (project, actor, epoch, thread_id, source_id, requested_at - 86400),
+    )
+    return [json.loads(data) | {"delivered": bool(delivered)} for data, delivered in rows]
+
+
 def _help_controls(
-    conn, project, actor, epoch, body, source_time, task_id, thread_id, source_id, guide=None
+    conn, project, actor, epoch, body, requested_at, task_id, thread_id, source_id, guide=None
 ):
+    from backend.services.sync_feed import encode_cursor
+
     signal, units = request_signal(body)
-    fingerprinted = sorted(hashlib.sha256(unit.encode()).hexdigest() for unit in units)
+    # A legitimate agent prompt cannot serve a work artifact and isn't a generated fragment.
+    if guide and guide["purpose"] != "work_help":
+        signal, units = None, ()
+    fingerprinted = sorted(
+        hashlib.sha256(
+            encode_cursor(conn, "assistance-unit", [project, actor, epoch, unit]).encode()
+        ).hexdigest()
+        for unit in units
+    )
     request_ref = {"signal": signal, "units": fingerprinted, "task_id": task_id} if signal else None
     prior = []
     if signal in {"fragment", "unit"}:
-        prior = [
-            json.loads(row[0])
-            for row in conn.execute(
-                """SELECT json_extract(j.input,'$.help_request') FROM ai_jobs j
-                   WHERE j.project_id=? AND j.actor_id=? AND j.operation='conversation'
-                     AND json_extract(j.input,'$.epoch')=?
-                     AND j.rowid < coalesce((
-                         SELECT current.rowid FROM ai_jobs current
-                         WHERE current.project_id=j.project_id AND current.actor_id=j.actor_id
-                           AND current.operation='conversation'
-                           AND json_extract(current.input,'$.thread_id')=?
-                           AND json_extract(current.input,'$.source_id')=?
-                     ), 9223372036854775807)
-                     AND julianday(json_extract(j.input,'$.source_time'))>julianday(?)-1
-                     AND json_type(j.input,'$.help_request')='object'
-                     AND (? IS NULL OR json_extract(j.input,'$.help_request.task_id') IS NULL
-                          OR json_extract(j.input,'$.help_request.task_id')=?)
-                   ORDER BY j.rowid DESC LIMIT 16""",
-                (project, actor, epoch, thread_id, source_id, source_time, task_id, task_id),
-            )
-        ]
+        prior = _prior_help(conn, project, actor, epoch, thread_id, source_id, requested_at)
     limited = boundary(signal, set(fingerprinted), prior)
-    if not guide and not limited:
+    if not guide and not limited and signal not in {"unit", "example", "fix"}:
         return None, request_ref
     return {
         "scope": "guidance_only" if limited else "bounded",

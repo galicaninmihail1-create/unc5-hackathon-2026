@@ -56,6 +56,7 @@ def project_context(
     group: str,
     source_id: str,
     period_id: str,
+    requested_at: float | None = None,
 ) -> tuple[dict, str]:
     from backend.services import discussions
     from backend.services.hako_dialogue import _help_controls, _team_task
@@ -102,7 +103,7 @@ def project_context(
         actor,
         epoch,
         source["body"],
-        source_time,
+        requested_at if requested_at is not None else source["created_at"],
         problem["task_id"],
         group,
         source_id,
