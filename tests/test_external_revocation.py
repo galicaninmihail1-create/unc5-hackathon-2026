@@ -331,3 +331,36 @@ def test_unavailable_external_assessment_cannot_be_reused_in_critical_decision(
             ]
             == "done"
         )
+
+
+def test_removed_contributor_can_withdraw_but_cannot_probe_closed_group_job(settings):
+    from contextlib import ExitStack
+    from uuid import uuid4
+
+    from test_discussion_dialogue import group_message
+    from test_group_lineage import arrange, share
+    from test_group_lineage import request as summary
+    from test_problem_conflict import remove
+
+    with ExitStack() as stack:
+        _, jobs, _, _, path, group, (lead, member, _), ids = arrange(stack, settings)
+        quote, _ = share(member, path, group, ids)
+        question = group_message(lead, group, "q", "Summarize the specified fragment")
+        job = require(summary(lead, group, question, [quote]), 202)
+        permit(lead, path)
+        for contributor in (lead, member):
+            own_consent(contributor, path)
+            grant(contributor, path, job)
+        endpoint = choices(path, job)
+        claimed = jobs.claim(dialogue=True)
+        prepared = jobs.context(*claimed, external=True)
+        assert prepared.pinned_grant
+        remove(lead, member, group, ids[1], "remove")
+        denied = member.get(endpoint)
+        absent = member.get(choices(path, {"id": str(uuid4())}))
+        assert denied.status_code == absent.status_code == 404 and denied.json() == absent.json()
+        assert require(member.get(path + "/external-processing/projections")) == []
+        assert jobs.reserve(*claimed, False, prepared=prepared) is None
+        receipt = set_choice(member, endpoint, "withdraw", version=1, allow=False)
+        assert not receipt["own_material"] and not receipt["sections"]
+        assert member.get(endpoint).status_code == 404

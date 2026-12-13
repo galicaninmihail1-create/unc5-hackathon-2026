@@ -90,6 +90,23 @@ class Worker:
 
         return send
 
+    async def _send_with_revocation(
+        self, send: Callable[[], Awaitable[AnalysisReply]], prepared: PreparedContext
+    ) -> AnalysisReply:
+        # A check cannot recall bytes already delivered. Cancel cooperatively
+        # while in flight and still recheck in the final write transaction.
+        pending = asyncio.ensure_future(send())
+        try:
+            while not pending.done():
+                done, _ = await asyncio.wait((pending,), timeout=0.25)
+                if not done and not await asyncio.to_thread(self.jobs.handoff_current, prepared):
+                    raise DomainError("context_changed", "Основание обработки изменилось.")
+            return pending.result()
+        finally:
+            if not pending.done():
+                pending.cancel()
+            await asyncio.gather(pending, return_exceptions=True)
+
     async def run(self, job: str, token: str) -> None:
         try:
             prepared = await asyncio.to_thread(
@@ -104,9 +121,7 @@ class Worker:
         if prepared is None:
             return
         case = prepared.validation
-        local = self._local_provider or (
-            prepared.operation == "conversation" and not prepared.scoped
-        )
+        local = self._local_provider
         evidence: TransferEvidence | None = None
 
         def admit(conn: Connection, scope: PreparedContext) -> bool:
@@ -149,9 +164,19 @@ class Worker:
             )
             if not allowed:
                 return
+            if not local and not await asyncio.to_thread(
+                self.jobs.begin_handoff, reserved, prepared
+            ):
+                return
             try:
                 async with asyncio.timeout(self.jobs.timeout):
-                    reply = await send()
+                    reply = (
+                        await send() if local else await self._send_with_revocation(send, prepared)
+                    )
+            except asyncio.CancelledError:
+                if not local:
+                    await asyncio.to_thread(self.jobs.usage, reserved, None, "unknown")
+                raise
             except TimeoutError:
                 await self._failure(job, token, reserved, "ai_timeout", repair, prepared)
                 return
@@ -200,7 +225,8 @@ class Worker:
     async def _failure(
         self, job: str, token: str, call: str, error: str, repair: bool, prepared: PreparedContext
     ) -> None:
-        await asyncio.to_thread(self.jobs.usage, call, None, error)
+        uncertain = not self._local_provider and error in {"ai_timeout", "ai_unavailable"}
+        await asyncio.to_thread(self.jobs.usage, call, None, "unknown" if uncertain else error)
         notes = ["repair_failed", error] if repair else None
         await asyncio.to_thread(
             self.jobs.complete,

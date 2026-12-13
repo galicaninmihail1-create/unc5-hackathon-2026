@@ -461,6 +461,15 @@ def choice(conn, jobs, project, actor, token, job_id, *, body=None, key=None):
     if not row or row["operation"] not in grants.PURPOSES:
         raise not_found("Источник")
     operation = row["operation"]
+    if operation == "conversation":
+        from backend.services import discussions
+
+        versions = json.loads(row["input"])
+        basis = versions.get("group_basis")
+        if basis is not None:
+            period = discussions._periods(conn, project, versions["thread_id"]).get(member)
+            if not period or period["id"] not in basis.get("period_ids", []):
+                raise not_found("Источник")
     now = int(time())
     try:
         if row["state"] not in ("queued", "running") or not fresh(conn, row, jobs.settings):

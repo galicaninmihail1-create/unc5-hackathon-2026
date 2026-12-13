@@ -740,6 +740,12 @@ class JobService:
                 "AND outcome IS NOT 'not_sent' LIMIT 1",
                 (j["id"], j["attempt_token"]),
             ).fetchone()
+            conn.execute(
+                """UPDATE ai_usage SET completed_at=?,outcome='unknown'
+                   WHERE job_id=? AND attempt_token=? AND outcome='handoff_started'
+                     AND completed_at IS NULL""",
+                (now, j["id"], j["attempt_token"]),
+            )
             if not fresh(conn, j, self.settings):
                 self._end(conn, j["id"], "stale", "context_changed", now)
             elif attempted or j["attempts"] >= j["max_attempts"]:
@@ -1094,6 +1100,56 @@ class JobService:
             conn.execute("UPDATE ai_usage SET outcome='dispatch_authorized' WHERE id=?", (call,))
             return True
 
+    def _handoff_current(self, conn: Connection, prepared: PreparedContext) -> bool:
+        if not self.settings.case_ai_available() or not prepared.job_id:
+            return False
+        row = self._get(conn, prepared.job_id)
+        return bool(
+            row
+            and row["state"] == "running"
+            and row["attempt_token"] == prepared.token
+            and row["lease_until"] > self.clock()
+            and fresh(conn, row, self.settings)
+            and external_processing.matches(
+                conn, prepared, external_processing.evidence(conn, prepared)
+            )
+            and row["lease_until"] > self.clock()
+        )
+
+    def begin_handoff(self, call: str, prepared: PreparedContext) -> bool:
+        """Order revocation and one final local permit. Never hold the lock over a send."""
+        with self.database.transaction(write=True) as repo:
+            conn = repo.connection
+            conn.row_factory = Row
+            usage = conn.execute(
+                """SELECT job_id FROM ai_usage WHERE id=? AND attempt_token=?
+                   AND (job_id=? OR job_id IS NULL) AND completed_at IS NULL
+                   AND outcome='dispatch_authorized'""",
+                (call, prepared.token, prepared.job_id),
+            ).fetchone()
+            if not usage:
+                return False
+            if usage[0] and self._handoff_current(conn, prepared):
+                conn.execute("UPDATE ai_usage SET outcome='handoff_started' WHERE id=?", (call,))
+                return True
+            # This reservation is still unconsumed. A concurrent cancellation,
+            # removal or authority change won the race before provider entry.
+            now = self.clock()
+            conn.execute(
+                "UPDATE ai_usage SET completed_at=?,outcome='not_sent' WHERE id=?", (now, call)
+            )
+            if usage[0]:
+                row = self._get(conn, usage[0])
+                if row and row["state"] == "running" and row["attempt_token"] == prepared.token:
+                    self._end(conn, row["id"], "stale", "context_changed", now)
+            return False
+
+    def handoff_current(self, prepared: PreparedContext) -> bool:
+        """Cooperative cancellation signal for work already handed to the adapter."""
+        with self.database.transaction() as repo:
+            repo.connection.row_factory = Row
+            return self._handoff_current(repo.connection, prepared)
+
     def reserve(
         self, job: str, token: str, repair: bool, *, prepared: PreparedContext | None = None
     ) -> str | None:
@@ -1212,7 +1268,12 @@ class JobService:
                 if not admitted:
                     self._end(conn, job, "stale", "context_changed", now)
                     return False
-            if external_processing.binding(conn, job) and (
+            needs_receipt = (
+                external_processing.binding(conn, job) is not None
+                or external_admission is not None
+                or (prepared is not None and prepared.scoped and result is not None)
+            )
+            if needs_receipt and (
                 prepared is None
                 or not external_processing.matches(
                     conn, prepared, external_processing.evidence(conn, prepared)
