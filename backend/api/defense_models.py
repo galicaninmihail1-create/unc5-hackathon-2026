@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import Field
+from pydantic import Field, field_validator
 
 from backend.api.lobby_models import LobbyModel
 
@@ -88,9 +88,18 @@ class DefensePracticeWrite(LobbyModel):
     expected_basis: str
     explicit_consent: Literal[True]
 
+    @field_validator("explicit_consent", mode="before")
+    @classmethod
+    def explicit(cls, value):
+        if value is not True:
+            raise ValueError("Требуется явное согласие на тренировку.")
+        return value
+
 
 class DefensePrompt(LobbyModel):
     text: str
+    source_kind: Literal["concept", "technical", "task"] | None = None
+    source_id: UUID | None = None
     requirement_id: UUID | None = None
     result_id: UUID | None = None
 
@@ -103,7 +112,19 @@ class DefensePackageTask(LobbyModel):
     version: int
 
 
+class DefenseBrief(LobbyModel):
+    case_version_id: UUID | None = None
+    concept: dict | None = None
+    responsibility: dict | None = None
+    decisions: list[dict] = Field(default_factory=list)
+    evidence: list[dict] = Field(default_factory=list)
+    architecture: list[dict] = Field(default_factory=list)
+    constraints: dict = Field(default_factory=dict)
+    assignments: list[dict] = Field(default_factory=list)
+
+
 class DefensePackageView(LobbyModel):
+    brief: DefenseBrief | None = None
     scope: Literal["private", "team"]
     plan_id: UUID
     requirements_revision_id: UUID | None
@@ -123,6 +144,11 @@ class DefensePracticeView(LobbyModel):
     status: Literal["ready", "stale"]
     basis: str
     prompts: list[DefensePrompt]
+    phase: Literal["awaiting_answer", "reviewing", "finished", "stale"] = "awaiting_answer"
+    turn: int = 0
+    question_index: int | None = None
+    clarification: bool = False
+    last_feedback_id: UUID | None = None
 
 
 class ProjectOutcomeWrite(LobbyModel):

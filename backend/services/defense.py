@@ -10,7 +10,7 @@ from backend.ai.hako_context import check_material, select_fields
 from backend.database.defense import project_completed
 from backend.database.planning import basis, plan_version
 from backend.database.store import encode
-from backend.services import governance_policy, task_results
+from backend.services import defense_material, governance_policy, task_results
 from backend.services.errors import DomainError, not_found
 from backend.services.launch import event_data
 from backend.services.verification import latest_decisions, requirement_states, verification_context
@@ -162,30 +162,6 @@ def audit(conn, project, actor, now):
     }
 
 
-def _prompt_data(snapshot):
-    questions = []
-    for item in snapshot["requirements"]:
-        if item["mandatory"] and item["state"] != "confirmed":
-            questions.append(
-                {
-                    "text": "Как можно проверить обязательное требование на защите?",
-                    "requirement_id": item["requirement_id"],
-                }
-            )
-    for item in snapshot["results"]:
-        questions.append(
-            {
-                "text": "Что демонстрирует этот проверенный результат и как его повторить?",
-                "result_id": item["result_id"],
-            }
-        )
-    if not questions:
-        questions.append(
-            {"text": "Какая демонстрация лучше всего показывает цель и текущий объём?"}
-        )
-    return questions[:20]
-
-
 def preparation_package(conn, project, actor, scope, now):
     member, role, epoch = _actor(conn, project, actor, now)
     if scope == "private" and role == "mentor":
@@ -224,60 +200,14 @@ def preparation_package(conn, project, actor, scope, now):
             select_fields(item, ("id", "title", "expected_result", "status", "version"))
             for item in tasks
         ],
-        "practice_prompts": _prompt_data(selected),
         **selected,
     }
+    package["brief"] = defense_material.briefing(
+        conn, project, selected, tasks, member if scope == "private" else None
+    )
+    package["practice_prompts"] = defense_material.prompts(package, package["brief"])
     check_material(package)
     return package | {"basis": _digest([[member, epoch, role], package])}
-
-
-def practice(conn, project, actor, key, body, now):
-    member, role, epoch = _actor(conn, project, actor, now)
-    if role == "mentor" and body.scope == "team":
-        raise DomainError(
-            "defense_practice_forbidden", "Командную тренировку начинает команда.", 403
-        )
-    snapshot = _projection(conn, project)
-    signature = _digest(body.model_dump(mode="json"))
-    prior = conn.execute(
-        """SELECT id,digest FROM defense_records WHERE project_id=? AND member_id=? AND epoch=?
-            AND kind='practice' AND request_key=?""",
-        (project, member, epoch, key),
-    ).fetchone()
-    if prior:
-        if prior[1] != signature:
-            raise DomainError("idempotency_conflict", "Ключ связан с другой тренировкой.")
-        return read_practice(conn, project, actor, prior[0], now)
-    if snapshot["basis"] != body.expected_basis or snapshot["plan_id"] is None:
-        raise DomainError("version_conflict", "Основание защиты изменилось.")
-    item = str(uuid4())
-    data = {"basis": snapshot["basis"], "prompts": _prompt_data(snapshot)}
-    conn.execute(
-        "INSERT INTO defense_records VALUES (?,?,?,?,'practice',?,?,?,?,?)",
-        (item, project, member, epoch, body.scope, key, signature, encode(data), now),
-    )
-    return {"session_id": item, "scope": body.scope, "status": "ready"} | data
-
-
-def read_practice(conn, project, actor, item, now):
-    member, role, epoch = _actor(conn, project, actor, now)
-    row = conn.execute(
-        """SELECT member_id,epoch,scope,snapshot FROM defense_records
-           WHERE project_id=? AND id=? AND kind='practice'""",
-        (project, item),
-    ).fetchone()
-    if row is None or (row[2] == "private" and (row[0], row[1]) != (member, epoch)):
-        raise not_found("Тренировка")
-    saved = json.loads(row[3])
-    if saved["basis"] != _projection(conn, project)["basis"]:
-        return {
-            "session_id": item,
-            "scope": row[2],
-            "status": "stale",
-            "basis": saved["basis"],
-            "prompts": [],
-        }
-    return {"session_id": item, "scope": row[2], "status": "ready"} | saved
 
 
 def submit(conn, project, actor, key, body):

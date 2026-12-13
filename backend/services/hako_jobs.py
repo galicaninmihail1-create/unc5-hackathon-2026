@@ -525,6 +525,23 @@ class JobService:
         conn.row_factory = Row
         table = "discussion_answer_jobs" if group_period is not None else "chat_answer_jobs"
         now = self.clock()
+        if guide and guide["purpose"] == "defense_review":
+            # A committed review advanced the turn. Replay a genuine request before
+            # evaluating the new question, without bypassing the current thread ACL.
+            replay = conn.execute(
+                """SELECT j.id,j.input,l.source_id FROM chat_answer_jobs l
+                   JOIN ai_jobs j ON j.id=l.job_id WHERE j.project_id=? AND j.actor_id=?
+                     AND l.thread_id=? AND l.request_key=?""",
+                (project, actor, thread, key),
+            ).fetchone()
+            if replay:
+                previous = self.dialogue_state(conn, project, actor, thread, replay["id"])
+                if (
+                    replay["source_id"] != source
+                    or json.loads(replay["input"]).get("guide") != guide
+                ):
+                    raise DomainError("idempotency_conflict", "Ключ связан с другим запросом.")
+                return previous
         versions, _ = _dialogue_projection(
             conn, project, actor, thread, source, guide, group_period, requested_at=now
         )

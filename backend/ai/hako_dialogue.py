@@ -12,9 +12,15 @@ from backend.ai.case_analysis import (
     StrictModel,
     _unique_pairs,
 )
-from backend.ai.hako_assistance import Assessment, Assistance, enforce_response
+from backend.ai.hako_assistance import (
+    Assessment,
+    Assistance,
+    DefenseFeedback,
+    defense_feedback,
+    enforce_response,
+)
 
-DIALOGUE_VERSION = "conversation-8"
+DIALOGUE_VERSION = "conversation-9"
 DIALOGUE_INSTRUCTIONS = (
     "Ответь на актуальное сообщение участника на основании разрешённой истории и контекста "
     "задачи. Если история усечена или данных не хватает, учитывай этот предел и при "
@@ -60,6 +66,10 @@ DIALOGUE_INSTRUCTIONS = (
     "каких подтверждённых данных не хватает. В defense_review сопоставь ответ участника "
     "с одним указанным вопросом и доступными проверенными доказательствами. Дай "
     "конкретную обратную связь и следующий шаг в assistance. Отметь неподтверждённое. "
+    "В defense_feedback укажи наблюдение, предложение по исправлению и source_id из "
+    "текущего вопроса. Для gap или contradiction обязательно задай одно уточнение "
+    "в follow_up. При уточнении сопоставь ответ с предыдущим, без повторения вопроса. "
+    "Различай проверку и заявление. Не придумывай статистику, отзывы или решения жюри. "
     "Не ставь баллы и не считай тренировку прохождением защиты."
 )
 
@@ -83,6 +93,7 @@ class DialogueReply(StrictModel):
     memory: MemoryCandidate | None = None
     assistance: Assistance | None = None
     assessment: Assessment | None = None
+    defense_feedback: DefenseFeedback | None = None
 
     @field_validator("body")
     @classmethod
@@ -105,6 +116,6 @@ def validate_dialogue(reply: AnalysisReply, context: dict | None = None) -> tupl
         context = context or {}
         policy = context.get("help_policy")
         validated = enforce_response(validated, policy or {}, context.get("decision_basis"))
-        return validated, []
+        return defense_feedback(validated, context), []
     except ValidationError:
         raise InvalidAnalysis("invalid_schema") from None

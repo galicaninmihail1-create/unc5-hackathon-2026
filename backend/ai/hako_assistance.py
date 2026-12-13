@@ -122,6 +122,14 @@ class Consideration(StrictModel):
     implication: Short
 
 
+class DefenseFeedback(StrictModel):
+    finding: Literal["gap", "contradiction", "supported", "uncertain"]
+    observation: Short
+    revision: Short
+    source_id: Short | None = None
+    follow_up: Short | None = None
+
+
 class Assessment(StrictModel):
     verdict: Literal["support", "object", "insufficient"]
     considerations: Annotated[list[Consideration], Field(max_length=6)]
@@ -264,6 +272,47 @@ def enforce_response(result: dict, policy: dict, facts: dict | None) -> dict:
     if len(result["body"]) > 4000 or "\x00" in result["body"]:
         raise InvalidAnalysis("response_size_or_format")
     return result
+
+
+def defense_feedback(result: dict, context: dict) -> dict:
+    item = result.get("defense_feedback")
+    practice = context.get("defense_question")
+    if not practice:
+        if item:
+            raise InvalidAnalysis("defense_context_required")
+        return result
+    if result.get("memory"):
+        raise InvalidAnalysis("help_scope")
+    if not item:
+        # Compatible feedback without a specific finding is only advice. It cannot
+        # establish readiness or a successful performance.
+        return result
+    question = practice["question"]
+    refs = {v for k, v in question.items() if k.endswith("_id") and v}
+    if item["source_id"] and item["source_id"] not in refs:
+        raise InvalidAnalysis("defense_source_unavailable")
+    if item["finding"] in ("supported", "contradiction") and refs and not item["source_id"]:
+        raise InvalidAnalysis("defense_source_required")
+    follow = item["follow_up"]
+    if item["finding"] in ("gap", "contradiction") and not follow:
+        raise InvalidAnalysis("defense_clarification_required")
+    if follow and (not follow.endswith("?") or follow.count("?") != 1):
+        raise InvalidAnalysis("defense_one_question")
+    proposed = [item["observation"], item["revision"], follow or ""]
+    if any(_implementation(x) or restricted_text(x) for x in proposed):
+        raise InvalidAnalysis("help_artifact_boundary")
+    label = {
+        "gap": "Пробел",
+        "contradiction": "Противоречие",
+        "supported": "Опора на материалы",
+        "uncertain": "Нужно проверить",
+    }[item["finding"]]
+    body = result["body"] + f"\n\n{label} — {item['observation']}\nПредложение — {item['revision']}"
+    if follow:
+        body += "\n\nУточнение — " + follow
+    if len(body) > 4000 or "\x00" in body:
+        raise InvalidAnalysis("response_size_or_format")
+    return result | {"body": body}
 
 
 def _verify_assistance(body: str, supplied: dict | None, policy: dict) -> None:

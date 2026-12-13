@@ -17,7 +17,7 @@ from backend.api.launch_models import Operation
 from backend.database.hako import INSTRUCTION_VERSION, SCHEMA_VERSION
 
 EXPECTED = {
-    "conversation": (DIALOGUE_INSTRUCTIONS, DialogueReply, "conversation-8", "conversation-8"),
+    "conversation": (DIALOGUE_INSTRUCTIONS, DialogueReply, "conversation-9", "conversation-9"),
     "case_analysis": (CASE_SYSTEM, Analysis, INSTRUCTION_VERSION, SCHEMA_VERSION),
     "role_suggestion": (
         INSTRUCTIONS["role_suggestion"],

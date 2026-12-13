@@ -47,6 +47,7 @@ def project_context(
     else:
         task_data = None
     private = access.thread.subject_id is not None
+    training = bool(guide and guide["purpose"] == "defense_review")
     floor = access.floor
     team_basis = None
     input_sequence = "m.sequence"
@@ -72,12 +73,12 @@ def project_context(
         input_sequence = conversations.team_source_sequence("m")
     profile_version, profile = (
         hako_adaptation.declared_profile(conn, access.member, source["body"])
-        if private
+        if private and not training
         else (None, {})
     )
     tools = (
         hako_tool_profile.declarations(conn, str(access.member.membership_id), access.epoch)
-        if private
+        if private and not training
         else []
     )
     tool_basis = [[item["id"], item["version"]] for item in tools]
@@ -90,7 +91,7 @@ def project_context(
             LEFT JOIN ai_jobs j ON j.id=l.job_id
             WHERE m.thread_id=? AND ({input_sequence})>? AND m.sequence<?
             ORDER BY m.sequence DESC LIMIT ?""",
-        (thread_id, floor, source["sequence"], HISTORY_LIMIT + 1),
+        (thread_id, floor, source["sequence"], 0 if training else HISTORY_LIMIT + 1),
     ).fetchall()
     history = []
     history_basis = set()
@@ -161,39 +162,17 @@ def project_context(
         raise DomainError("work_package_tool_scope", "Выберите подготовку внешнего промпта.", 422)
     if guide:
         if guide["purpose"] == "defense_review":
-            from backend.services import defense
+            from backend.services import defense_training
 
-            if not guide.get("practice_id") or guide.get("question_index") is None:
-                raise DomainError(
-                    "defense_question_required", "Укажите тренировку и номер вопроса.", 422
-                )
-            practice = defense.read_practice(
-                conn,
-                project,
-                actor,
-                guide["practice_id"],
-                datetime.fromisoformat(source["created_at"]).timestamp(),
+            context["defense_question"] = defense_training.question(
+                conn, project, actor, guide, source, access, requested_at, team_basis
             )
-            if practice["scope"] != ("private" if private else "team"):
-                raise not_found("Тренировка")
-            if practice["status"] != "ready":
-                raise DomainError("context_changed", "Основание тренировки изменилось.")
-            index = guide["question_index"]
-            if index >= len(practice["prompts"]):
-                raise not_found("Вопрос тренировки")
-            context["defense_question"] = {
-                "basis": practice["basis"],
-                "question": practice["prompts"][index],
-                "evidence": defense.read(
-                    conn, project, actor, datetime.fromisoformat(source["created_at"]).timestamp()
-                )["results"],
-            }
         elif guide.get("practice_id") or guide.get("question_index") is not None:
             raise DomainError(
                 "defense_review_required", "Выберите проверку тренировочного ответа.", 422
             )
     memory_refs = []
-    if private:
+    if private and not training:
         if profile:
             context["declared_profile"] = profile
         if target := chosen_task or source["task_id"]:
@@ -369,11 +348,16 @@ def publish_answer(conn: Connection, job: Row, result: dict, now: float) -> None
     conn.execute(
         "UPDATE chat_answer_jobs SET response_id=? WHERE job_id=?", (str(message.id), job["id"])
     )
-    if scope.thread.subject_id is not None:
+    training = json.loads(job["input"]).get("guide", {}).get("purpose") == "defense_review"
+    if training:
+        from backend.services import defense_training
+
+        defense_training.advance(conn, job, str(message.id), sequence, result)
+    if scope.thread.subject_id is not None and not training:
         hako_memory.propose(
             conn, scope.member, scope.thread_id, link["source_id"], result.get("memory")
         )
-    else:
+    elif scope.thread.subject_id is None:
         basis = json.loads(job["input"])["team_basis"]
         conn.execute(
             """INSERT INTO chat_team_answer_basis (thread_id,response_id,first_sequence,source_ids)

@@ -21,7 +21,7 @@ from backend.api.hako import Key
 from backend.api.hako_memory import prevent_caching
 from backend.api.lobby_models import LobbyModel, Version
 from backend.api.planning import ERRORS, require_project_member
-from backend.services import defense, epilogue, package_handoffs, sync_feed
+from backend.services import defense, defense_training, epilogue, package_handoffs, sync_feed
 from backend.services.errors import DomainError
 
 router = APIRouter(
@@ -88,7 +88,12 @@ def download_package(
     )
 
 
-@router.post("/practice", response_model=DefensePracticeView, status_code=201)
+@router.post(
+    "/practice",
+    response_model=DefensePracticeView,
+    status_code=201,
+    dependencies=[Depends(prevent_caching)],
+)
 def practice(
     project_id: UUID,
     body: DefensePracticeWrite,
@@ -99,16 +104,22 @@ def practice(
 ):
     with auth.database.transaction(write=True) as repo:
         sync_feed.authenticate(repo.connection, user.id, token)
-        return defense.practice(repo.connection, str(project_id), user.id, key, body, int(time()))
+        return defense_training.begin(
+            repo.connection, str(project_id), user.id, key, body, int(time())
+        )
 
 
-@router.get("/practice/{session_id}", response_model=DefensePracticeView)
+@router.get(
+    "/practice/{session_id}",
+    response_model=DefensePracticeView,
+    dependencies=[Depends(prevent_caching)],
+)
 def read_practice(
     project_id: UUID, session_id: UUID, user: CurrentUser, token: CookieToken, auth: Auth
 ):
     with auth.database.transaction() as repo:
         sync_feed.authenticate(repo.connection, user.id, token)
-        return defense.read_practice(
+        return defense_training.view(
             repo.connection, str(project_id), user.id, str(session_id), int(time())
         )
 
