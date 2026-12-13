@@ -369,6 +369,30 @@ def test_v10_rollback_and_repeated_initialization(settings, monkeypatch):
             table: repo.connection.execute(f'SELECT * FROM "{table}" ORDER BY rowid').fetchall()
             for table in tables
         }
+        original = [row[1] for row in repo.connection.execute("PRAGMA table_info(ai_jobs)")]
+        job_keys = repo.connection.execute("SELECT rowid,id FROM ai_jobs ORDER BY rowid").fetchall()
+        assert job_keys and "external_seal" not in original
+
+    def check_legacy_data(conn, *, upgraded):
+        columns = list(conn.execute("PRAGMA table_info(ai_jobs)"))
+        expected = [*original, "external_seal"] if upgraded else original
+        assert [row[1] for row in columns] == expected
+        assert conn.execute("SELECT rowid,id FROM ai_jobs ORDER BY rowid").fetchall() == job_keys
+        if upgraded:
+            assert columns[-1][2:] == ("TEXT", 0, None, 0)
+            assert conn.execute(
+                "SELECT rowid,id,external_seal FROM ai_jobs ORDER BY rowid"
+            ).fetchall() == [(*key, None) for key in job_keys]
+            assert conn.execute("SELECT * FROM external_processing_receipts").fetchall() == []
+        # Compare every original value without changing the saved v10 snapshot.
+        fields = ",".join(f'"{name}"' for name in original)
+        assert before == {
+            table: conn.execute(
+                f'SELECT {fields if table == "ai_jobs" else "*"} FROM "{table}" ORDER BY rowid'
+            ).fetchall()
+            for table in tables
+        }
+
     with monkeypatch.context() as patch:
         patch.setattr(store, "RESULT_SCHEMA", (*store.RESULT_SCHEMA, "INVALID DDL"))
         with pytest.raises(sqlite3.OperationalError):
@@ -378,16 +402,15 @@ def test_v10_rollback_and_repeated_initialization(settings, monkeypatch):
         assert not repo.connection.execute(
             "SELECT name FROM sqlite_master WHERE name='task_result_revisions'"
         ).fetchone()
-    db.initialize()
-    db.initialize()
-    with db.transaction() as repo:
-        assert repo.connection.execute("PRAGMA user_version").fetchone() == (42,)
-        assert repo.connection.execute("PRAGMA foreign_key_check").fetchall() == []
-        assert before == {
-            table: repo.connection.execute(f'SELECT * FROM "{table}" ORDER BY rowid').fetchall()
-            for table in tables
-        }
-        assert not repo.connection.execute("SELECT id FROM task_result_revisions").fetchall()
+        check_legacy_data(repo.connection, upgraded=False)
+    for _ in range(2):
+        db.initialize()
+        with db.transaction() as repo:
+            assert repo.connection.execute("PRAGMA user_version").fetchone() == (42,)
+            assert repo.connection.execute("PRAGMA foreign_key_check").fetchall() == []
+            assert repo.connection.execute("PRAGMA quick_check").fetchall() == [("ok",)]
+            check_legacy_data(repo.connection, upgraded=True)
+            assert not repo.connection.execute("SELECT id FROM task_result_revisions").fetchall()
 
 
 def test_review_write_rollback_concurrency_and_retry(settings):

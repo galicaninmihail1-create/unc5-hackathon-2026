@@ -364,6 +364,7 @@ def test_upgrade_v15_preserves_chat_critical_review_and_queue_after_rollback(set
             identity = dict(lead.cookies)
     with db.transaction(write=True) as repo:
         repo.connection.execute("ALTER TABLE ai_usage DROP COLUMN conversation")
+        legacy_fields = [r[1] for r in repo.connection.execute("PRAGMA table_info(ai_jobs)")]
 
     def dump():
         with db.transaction() as repo:
@@ -381,6 +382,14 @@ def test_upgrade_v15_preserves_chat_critical_review_and_queue_after_rollback(set
                 for table in tables
                 if table != "ai_usage"
             }
+            if conn.execute("PRAGMA user_version").fetchone()[0] >= 42:
+                # The sole additive job column is null on every local v15 job.
+                # Compare rowid and every original field unchanged as before.
+                fields = [r[1] for r in conn.execute("PRAGMA table_info(ai_jobs)")]
+                assert fields == [*legacy_fields, "external_seal"]
+                assert not conn.execute("SELECT * FROM external_processing_receipts").fetchall()
+                assert all(row[-1] is None for row in saved["ai_jobs"])
+                saved["ai_jobs"] = [row[:-1] for row in saved["ai_jobs"]]
             saved["ai_usage"] = conn.execute(
                 """SELECT rowid,id,job_id,attempt_token,purpose,reserved_at,completed_at,outcome,
                    prompt_tokens,completion_tokens,total_tokens FROM ai_usage ORDER BY rowid"""
