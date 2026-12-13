@@ -59,6 +59,8 @@ PROJECT_ALERTS = {
 }
 SCOPED_ALERTS = frozenset(
     {
+        "defense_review_due",
+        "defense_critical_risk",
         "starter_offer",
         "handoff_offer",
         "package_outdated",
@@ -75,9 +77,7 @@ SCOPED_ALERTS = frozenset(
         "work_review",
     }
 )
-SCHEDULED_ALERTS = SCOPED_ALERTS | frozenset(
-    {"defense_review_due", "defense_critical_risk", "critical_blocker_reminder"}
-)
+SCHEDULED_ALERTS = SCOPED_ALERTS | {"critical_blocker_reminder"}
 
 NOTIFICATION_KINDS = frozenset(
     kind for kind, _ in (*TASK_ALERTS.values(), *PROJECT_ALERTS.values())

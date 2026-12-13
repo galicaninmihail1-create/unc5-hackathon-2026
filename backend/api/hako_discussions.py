@@ -149,6 +149,7 @@ class MiniView(LobbyModel):
     task_id: UUID
     scenario: Literal[
         "task_follow_up",
+        "defense_format",
         "optional_practice",
         "critical_blocker",
         "work_blocker",

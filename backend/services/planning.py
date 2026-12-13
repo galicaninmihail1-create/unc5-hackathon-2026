@@ -1250,6 +1250,7 @@ class PlanningService:
                     project,
                     int(datetime.fromisoformat(at).timestamp()),
                     self.settings.hako_defense_audit_lead_seconds,
+                    self.settings.hako_defense_critical_seconds,
                 )
             result = PlannedTask.model_validate(
                 _public_task(_require_working_task(conn, project, task_id))

@@ -10,7 +10,7 @@ from backend.ai.hako_context import check_material, select_fields
 from backend.database.defense import project_completed
 from backend.database.planning import basis, plan_version
 from backend.database.store import encode
-from backend.services import defense_material, governance_policy, task_results
+from backend.services import defense_audit, defense_material, governance_policy, task_results
 from backend.services.errors import DomainError, not_found
 from backend.services.launch import event_data
 from backend.services.verification import latest_decisions, requirement_states, verification_context
@@ -145,11 +145,28 @@ def audit(conn, project, actor, now):
             else None,
         }
 
+    evidence = defense_audit.review(conn, project, work[2], event, now)
+    open_work = any(
+        evidence[field]
+        for field in (
+            "open_critical_task_ids",
+            "unassigned_task_ids",
+            "resource_blocked_task_ids",
+            "missing_integration_milestone_ids",
+        )
+    )
+    snapshot = {k: v for k, v in evidence.items() if k != "remaining_reserve_minutes"}
+    snapshot["event_version"] = conn.execute(
+        "SELECT json_extract(data,'$.event_version') FROM projects WHERE id=?", (project,)
+    ).fetchone()[0]
     submission = event.get("submission_deadline")
     defense = event.get("defense_at")
     completed = project_completed(conn, project)
     return {
-        "basis": _digest([readiness["basis"], submission, defense, blockers, checks, completed]),
+        "basis": _digest(
+            [readiness["basis"], submission, defense, blockers, checks, completed, snapshot]
+        ),
+        "evidence": evidence,
         "submission": deadline(submission),
         "defense": deadline(defense),
         "confirmed_readiness": readiness["confirmed_readiness"],
@@ -157,7 +174,9 @@ def audit(conn, project, actor, now):
         "unconfirmed_mandatory_requirements": missing,
         "checks": checks,
         "suggested_priority": (
-            "none" if completed else ("stabilize_demo" if checks else "offer_voluntary_practice")
+            "none"
+            if completed
+            else ("stabilize_demo" if checks or open_work else "offer_voluntary_practice")
         ),
     }
 
@@ -202,6 +221,11 @@ def preparation_package(conn, project, actor, scope, now):
         ],
         **selected,
     }
+    from backend.services import defense_format
+
+    package["presentation"] = defense_format.current(conn, project)
+    if scope == "private" and package["presentation"]["status"] == "agreed":
+        package["speaker"] = member in package["presentation"]["speaker_ids"]
     package["brief"] = defense_material.briefing(
         conn, project, selected, tasks, member if scope == "private" else None
     )

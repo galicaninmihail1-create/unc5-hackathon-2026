@@ -19,6 +19,7 @@ Kind = Literal[
     "responsibility",
     "external_transfer",
     "external_dialogue_transfer",
+    "defense_format",
     "submit_project",
     "finalize_project",
     "archive_project",

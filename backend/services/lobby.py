@@ -247,7 +247,16 @@ class LobbyService:
                 updated_at=now(),
             )
             bump_lobby(conn, project)
-            return repo.save("projects", data)
+            changed = repo.save("projects", data)
+            if conn.execute("PRAGMA user_version").fetchone()[0] >= 37:
+                from backend.services import defense_format, sync_publish
+                from backend.services.addressed import Addressed
+
+                people = sync_publish.roster(conn, project)
+                when = int(datetime.now(UTC).timestamp())
+                Addressed(conn, project, "defense", when, people).finish()
+                defense_format.retire(conn, project, people, when, ended=True)
+            return changed
 
     def confirm(self, project: str, user: str, body: ConfirmTeam) -> dict:
         with self.database.transaction(write=True) as repo:

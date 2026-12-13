@@ -15,13 +15,21 @@ from backend.api.defense_models import (
     DefensePracticeWrite,
     DefenseView,
     EpilogueView,
+    PresentationView,
     ProjectArchiveWrite,
 )
 from backend.api.hako import Key
 from backend.api.hako_memory import prevent_caching
 from backend.api.lobby_models import LobbyModel, Version
 from backend.api.planning import ERRORS, require_project_member
-from backend.services import defense, defense_training, epilogue, package_handoffs, sync_feed
+from backend.services import (
+    defense,
+    defense_format,
+    defense_training,
+    epilogue,
+    package_handoffs,
+    sync_feed,
+)
 from backend.services.errors import DomainError
 
 router = APIRouter(
@@ -37,6 +45,13 @@ def read(project_id: UUID, user: CurrentUser, token: CookieToken, auth: Auth):
     with auth.database.transaction() as repo:
         sync_feed.authenticate(repo.connection, user.id, token)
         return defense.read(repo.connection, str(project_id), user.id, int(time()))
+
+
+@router.get("/format", response_model=PresentationView, dependencies=[Depends(prevent_caching)])
+def format_view(project_id: UUID, user: CurrentUser, token: CookieToken, auth: Auth):
+    with auth.database.transaction() as repo:
+        sync_feed.authenticate(repo.connection, user.id, token)
+        return defense_format.view(repo.connection, str(project_id), user.id, int(time()))
 
 
 @router.get("/audit", response_model=DefenseAuditView)

@@ -125,7 +125,7 @@ def presentation_choice(conn, member, epoch):
 
 
 def change_choice(conn, project, member, epoch, body, now):
-    from backend.services import package_delivery
+    from backend.services import defense_format
 
     work = Work(conn, project, now)
     if not work.authority or work.people[member][1] not in {"member", "teamlead"}:
@@ -135,13 +135,15 @@ def change_choice(conn, project, member, epoch, body, now):
         if before["version"] == body.expected_version + 1 and before["willing"] == body.willing:
             return before
         raise DomainError("version_conflict", "Условия участия изменились.")
+    shared = member in defense_format.current(conn, project)["speaker_ids"]
     conn.execute(
         """INSERT INTO presentation_choice VALUES (?,?,?,?,?)
            ON CONFLICT(member_id,epoch) DO UPDATE SET willing=excluded.willing,
               version=excluded.version,recorded_at=excluded.recorded_at""",
         (member, epoch, body.willing, before["version"] + 1, now),
     )
-    package_delivery.refresh(conn, project, now)
+    if before["willing"] or body.willing:
+        defense_format.changed(conn, project, now, shared=shared)
     return presentation_choice(conn, member, epoch)
 
 
@@ -202,6 +204,18 @@ def _links(work, member):
     choice = presentation_choice(work.conn, member, work.people[member][2])
     if work.authority.mode in {"solo", "teamlead"} and work.authority.leader == member:
         return {"role": "lead", "authority_version": work.authority.version}
+    if choice["willing"]:
+        from backend.services import defense_format
+
+        decision = defense_format.current(work.conn, work.project)
+        if member in decision["speaker_ids"]:
+            return {
+                "role": "presenter",
+                "choice_version": choice["version"],
+                "decision_id": decision["decision_id"],
+            }
+        if decision["status"] != "unknown":
+            return None
     if choice["willing"] and (
         any(domain(label) == "presentation" for label in work.roles.get(member, ()))
         or any(

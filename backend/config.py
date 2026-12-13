@@ -61,6 +61,7 @@ class Settings:
     hako_max_attempts: int = 3
     hako_review_interval_seconds: int = 300
     hako_defense_audit_lead_seconds: int = 3600
+    hako_defense_critical_seconds: int = 900
     hako_risk_review_minutes: tuple[int, ...] = (60, 180, 360, 1440, 30)
 
     def case_ai_available(self) -> bool:
@@ -103,6 +104,7 @@ class Settings:
             hako_defense_audit_lead_seconds=_integer(
                 "HAKO_DEFENSE_AUDIT_LEAD_SECONDS", 3600, 60, 86400
             ),
+            hako_defense_critical_seconds=_integer("HAKO_DEFENSE_CRITICAL_SECONDS", 900, 60, 86400),
             hako_risk_review_minutes=tuple(
                 _integer(f"HAKO_REVIEW_{key}_MINUTES", value, 1, 10080)
                 for key, value in zip(

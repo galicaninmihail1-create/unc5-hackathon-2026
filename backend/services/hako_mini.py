@@ -12,6 +12,11 @@ from backend.services import conversations, sync_publish
 from backend.services.errors import DomainError, not_found
 
 SCENARIOS = {
+    "defense_format": (
+        "Как пройдёт защита? Ответьте своими словами. Возможны выступление каждого, "
+        "один или несколько выступающих. Можно попросить помочь с выбором. "
+        "Сверьте регламент и время. В команду попадёт только отдельно согласованное решение."
+    ),
     "task_follow_up": "Что сейчас мешает продвижению по этой задаче?",
     "diagnostic_retry": (
         "Несколько проверок не дали решения. Что уже удалось исключить? "
@@ -63,6 +68,10 @@ def _has_current_source(conn: Connection, scope: conversations.ChatAccess, quest
         source = conversations._task(conn, scope, UUID(question["task_id"]))
     except DomainError:
         return False
+    if question["scenario"] == "defense_format":
+        from backend.services import defense_format
+
+        return defense_format.question_current(conn, question, int(datetime.now(UTC).timestamp()))
     if "source_blocker_id" in question.keys() and question["source_blocker_id"]:
         if project_completed(conn, question["project_id"]):
             return False

@@ -8,8 +8,17 @@ from backend.config import Settings
 from backend.database.defense import project_completed
 from backend.database.governance import own_project
 from backend.database.store import Database, encode
-from backend.services import defense, practice, sync_publish, work_review, work_support
+from backend.services import (
+    defense,
+    defense_format,
+    practice,
+    sync_publish,
+    work_review,
+    work_support,
+)
+from backend.services.addressed import Addressed
 from backend.services.launch import event_data
+from backend.services.mentor_questions import _grant
 
 CRITICAL_WINDOW_SECONDS = 15 * 60
 FOLLOW_UP_SECONDS = 15 * 60
@@ -44,14 +53,23 @@ def scan(database: Database, settings: Settings, *, now: int | None = None) -> N
             conn = repo.connection
             people = sync_publish.roster(conn, project)
             completed = project_completed(conn, project)
-            _refresh_defense_notice(conn, project, tick, lead, people, completed)
+            _refresh_defense_notice(
+                conn,
+                project,
+                tick,
+                lead,
+                people,
+                completed,
+                settings.hako_defense_critical_seconds,
+                scheduled=True,
+            )
             _refresh_blocker_notices(conn, project, tick, people, completed)
             work_support.refresh(conn, project, tick)
             practice.refresh(conn, project, tick)
             work_review.scan(conn, project, tick, settings)
 
 
-def review_critical_change(conn, project, now, lead):
+def review_critical_change(conn, project, now, lead, critical_window=CRITICAL_WINDOW_SECONDS):
     _refresh_defense_notice(
         conn,
         project,
@@ -59,64 +77,71 @@ def review_critical_change(conn, project, now, lead):
         lead,
         sync_publish.roster(conn, project),
         project_completed(conn, project),
+        critical_window,
     )
 
 
-def _refresh_defense_notice(conn, project, now, lead, people, completed):
+def _refresh_defense_notice(
+    conn, project, now, lead, people, completed, critical_window, *, scheduled=False
+):
+    if conn.execute("PRAGMA user_version").fetchone()[0] < 37:
+        return
     leader = next((member for member, info in people.items() if info[1] == "teamlead"), None)
-    active_event = None
-    at = datetime.fromtimestamp(now, UTC).isoformat()
-    if leader and not completed and not own_project(conn, project):
-        event = event_data(conn, project)
-        due = []
-        for phase, field in (("submission", "submission_deadline"), ("defense", "defense_at")):
-            value = event.get(field)
-            if value:
-                remaining = datetime.fromisoformat(value).timestamp() - now
-                if 0 < remaining <= lead:
-                    due.append((remaining, phase, value))
-        if due:
-            remaining, phase, value = min(due)
+    delivery = Addressed(conn, project, "defense", now, people)
+    allowed = leader and not completed and not own_project(conn, project)
+    event = event_data(conn, project) if allowed else {}
+    upcoming = []
+    for phase, field in (("submission", "submission_deadline"), ("defense", "defense_at")):
+        if value := event.get(field):
+            remaining = datetime.fromisoformat(value).timestamp() - now
+            if remaining > 0:
+                upcoming.append((remaining, phase, value))
+    has_defense = any(phase == "defense" for _, phase, _ in upcoming)
+    defense_format.retire(conn, project, people, now, ended=not has_defense)
+    if upcoming:
+        remaining, phase, value = min(upcoming)
+        # A confirmed, demo-ready project can start preparing ahead of the lead time.
+        early = (
+            scheduled
+            and has_defense
+            and remaining > lead
+            and (
+                not event.get("starts_at")
+                or datetime.fromisoformat(event["starts_at"]).timestamp() <= now
+            )
+        )
+        if remaining <= lead or early:
             review = defense.audit(conn, project, people[leader][0], now)
-            blockers = sorted(item["task_id"] for item in review["critical_blockers"])
-            critical = bool(blockers) and remaining <= CRITICAL_WINDOW_SECONDS
-            kind = "defense_critical_risk" if critical else "defense_review_due"
-            active_event = str(
-                uuid5(
-                    NAMESPACE_URL,
-                    encode(
-                        [
-                            project,
-                            phase,
-                            value,
-                            kind,
-                            leader,
-                            people[leader][2],
-                            blockers,
-                            review["unconfirmed_mandatory_requirements"],
-                            review["confirmed_readiness"],
-                        ]
-                    ),
-                )
-            )
-            sync_publish.addressed_notice(
-                conn,
-                project,
-                leader,
-                people[leader],
-                active_event,
-                kind,
-                "critical" if critical else "warning",
-                at,
-                affected=blockers if critical else (),
-            )
+            if remaining <= lead or review["suggested_priority"] == "offer_voluntary_practice":
+                blockers = sorted(item["task_id"] for item in review["critical_blockers"])
+                critical = bool(blockers) and remaining <= critical_window
+                kind = "defense_critical_risk" if critical else "defense_review_due"
+                recipients = {m: None for m in defense_format.facilitators(conn, project, now)}
+                if critical:
+                    for m, (_, role, epoch, *_) in people.items():
+                        if role == "mentor" and (grant := _grant(conn, project, m, epoch, now)):
+                            recipients[m] = grant
+                for member, grant in recipients.items():
+                    delivery.send(
+                        member,
+                        kind,
+                        "critical" if critical else "warning",
+                        [phase, value, review["basis"]],
+                        affected=blockers if critical else (),
+                        grant=grant,
+                    )
+                if scheduled and has_defense and not critical:
+                    defense_format.ask(conn, project, people, now)
+    delivery.finish()
+    # Remove pre-v37 notifications which have no scoped access record.
     discarded = conn.execute(
         """DELETE FROM notifications
            WHERE project_id=? AND kind IN ('defense_review_due','defense_critical_risk')
-             AND event_id IS NOT ? RETURNING membership_id""",
-        (project, active_event),
+           AND NOT EXISTS(SELECT 1 FROM addressed_access a WHERE a.event_id=notifications.event_id)
+           RETURNING membership_id""",
+        (project,),
     ).fetchall()
-    _invalidate(conn, project, people, discarded, at)
+    _invalidate(conn, project, people, discarded, sync_publish.stamp())
 
 
 def _refresh_blocker_notices(conn, project, now, people, completed):

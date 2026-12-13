@@ -10,7 +10,12 @@ from uuid import uuid4
 from pydantic import ValidationError
 
 from backend.api.case_models import ApproveRequirements
-from backend.api.defense_models import DefenseSubmission, ProjectArchiveWrite, ProjectOutcomeWrite
+from backend.api.defense_models import (
+    DefenseFormatWrite,
+    DefenseSubmission,
+    ProjectArchiveWrite,
+    ProjectOutcomeWrite,
+)
 from backend.api.external_processing_models import ExternalProjectChoice
 from backend.api.governance_models import (
     GovernanceCalendarReplan,
@@ -46,6 +51,7 @@ PAYLOADS = {
     "replan": GovernanceReplan,
     "external_transfer": ExternalProjectChoice,
     "external_dialogue_transfer": ExternalProjectChoice,
+    "defense_format": DefenseFormatWrite,
     "submit_project": DefenseSubmission,
     "finalize_project": ProjectOutcomeWrite,
     "archive_project": ProjectArchiveWrite,
@@ -146,6 +152,10 @@ def _electorate(conn, project, kind, payload):
 
 
 def _decision_source(conn, project, kind, payload):
+    if kind == "defense_format":
+        from backend.services import defense_format
+
+        return defense_format.source(conn, project, payload)
     if kind == "replan" and payload.get("field") == "route":
         from backend.services import replanning
 
@@ -333,6 +343,14 @@ def _view(conn, row, member, actor, now):
             ):
                 actions.append("finalize")
     payload = json.loads(row["payload"])
+    if row["kind"] == "defense_format":
+        from backend.services import defense_format
+
+        if status == "accepted":
+            if defense_format.current(conn, row["project_id"])["decision_id"] != row["id"]:
+                payload = {}
+        elif status != "pending" or ballot is None:
+            payload = {}
     if row["kind"] == "practice_window" and status != "pending":
         payload = {}
     if row["kind"] == "appoint_reviewer" and row["author_id"] != actor:
@@ -556,7 +574,7 @@ class GovernanceService:
             state = policy.read(conn, project, now)
             kind = body.decision_kind
             payload = _normalized(kind, body.payload)
-            if role == "mentor" and member != state.coordinator:
+            if role == "mentor" and (member != state.coordinator or kind == "defense_format"):
                 raise DomainError("governance_forbidden", "Недоступно предложение.", 403)
             digest, earlier = _key(
                 conn, project, actor, key, ["propose", body.model_dump(mode="json")]
@@ -758,6 +776,10 @@ class GovernanceService:
                WHERE id=? AND status='pending'""",
             (status, result, error, row["id"]),
         )
+        if row["kind"] == "defense_format" and status == "accepted":
+            from backend.services import defense_format
+
+            defense_format.changed(conn, row["project_id"], now, shared=True)
         if row["kind"] in {
             "replan",
             "responsibility",
@@ -839,6 +861,9 @@ class GovernanceService:
             return epilogue.finish(
                 conn, project, actor, now, ProjectOutcomeWrite.model_validate(payload)
             )
+        if kind == "defense_format":
+            # The accepted proposal is the versioned record. _still_current rechecks consent.
+            return row["id"]
         if kind == "submit_project":
             from backend.services.defense import submit
 

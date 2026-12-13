@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_validator
 
 from backend.api.lobby_models import LobbyModel
 
@@ -64,7 +64,23 @@ class DefenseBlocker(LobbyModel):
     task_version: int
 
 
+class ReviewEvidence(LobbyModel):
+    open_critical_task_ids: list[UUID]
+    unassigned_task_ids: list[UUID]
+    resource_blocked_task_ids: list[UUID]
+    missing_integration_milestone_ids: list[UUID]
+    verified_run_ids: list[UUID]
+    main_scenario_ids: list[UUID]
+    architecture_revision_ids: list[UUID]
+    artifact_revision_ids: list[UUID]
+    route_revision: int
+    remaining_reserve_minutes: dict[str, int] | None
+    post_submission_preparation: Literal["allowed", "forbidden", "unknown"]
+    manual_checks: list[str]
+
+
 class DefenseAuditView(LobbyModel):
+    evidence: ReviewEvidence | None = None
     basis: str
     submission: DefenseDeadline
     defense: DefenseDeadline
@@ -123,7 +139,54 @@ class DefenseBrief(LobbyModel):
     assignments: list[dict] = Field(default_factory=list)
 
 
+PresentationMode = Literal["each", "single", "several"]
+
+
+class DefenseFormatWrite(LobbyModel):
+    expected_basis: Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
+    format: PresentationMode
+    speaker_ids: Annotated[list[UUID], Field(min_length=1, max_length=50)]
+    duration_minutes: Annotated[int, Field(gt=0, strict=True)] | None = None
+    instructions: Text | None = None
+
+    @model_validator(mode="after")
+    def speakers(self):
+        size = len(self.speaker_ids)
+        if (
+            len(set(self.speaker_ids)) != size
+            or (self.format == "single" and size != 1)
+            or (self.format == "several" and size < 2)
+        ):
+            raise ValueError("Уточните состав выступающих.")
+        return self
+
+
+class AgreedFormat(LobbyModel):
+    status: Literal["unknown", "needs_review", "agreed"]
+    decision_id: UUID | None
+    format: PresentationMode | None
+    speaker_ids: list[UUID]
+    duration_minutes: int | None
+    instructions: str | None
+
+
+class SpeakerCandidate(LobbyModel):
+    member_id: UUID
+    assigned_task_ids: list[UUID]
+    confirmed_result_ids: list[UUID]
+
+
+class PresentationView(LobbyModel):
+    selection: AgreedFormat
+    basis: str | None
+    candidates: list[SpeakerCandidate]
+    allowed_actions: list[Literal["propose"]]
+    active_question_id: UUID | None
+
+
 class DefensePackageView(LobbyModel):
+    presentation: AgreedFormat | None = None
+    speaker: bool | None = None
     brief: DefenseBrief | None = None
     scope: Literal["private", "team"]
     plan_id: UUID
