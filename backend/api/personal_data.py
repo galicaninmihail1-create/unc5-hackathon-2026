@@ -3,15 +3,17 @@
 from datetime import datetime
 from time import time
 from typing import Annotated, Literal
+from unicodedata import normalize
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Response
-from pydantic import Field, model_validator
+from pydantic import Field, field_validator, model_validator
 
 from backend.api.auth import Auth, CookieToken, CurrentUser, require_csrf
 from backend.api.hako import Key
 from backend.api.launch import Lobby
 from backend.api.lobby_models import LobbyModel, Version
+from backend.api.models import ExplicitConfirmation
 from backend.api.planning import ERRORS, require_project_member
 from backend.services import personal_data, sync_feed
 
@@ -36,13 +38,15 @@ ProfileField = Literal[
     "organizational_skills",
 ]
 
-ExportSection = Literal["profile", "personal_history", "personal_memory", "work_context"]
+ExportSection = Literal[
+    "profile", "personal_history", "personal_memory", "work_context", "direction_preferences"
+]
 ToolVersions = Annotated[dict[str, Version], Field(max_length=30)]
 
 
 class DataExportWrite(LobbyModel):
     format: Literal["json", "markdown"]
-    explicit_consent: Literal[True]
+    explicit_consent: ExplicitConfirmation
     sections: Annotated[set[ExportSection], Field(min_length=1)] = Field(
         default_factory=lambda: {"profile"}
     )
@@ -55,22 +59,41 @@ class DataExportView(LobbyModel):
     status: Literal["ready", "revoked", "expired"]
 
 
+class DirectionTransfer(LobbyModel):
+    direction: Annotated[str, Field(min_length=1, max_length=200)]
+    source_version: Annotated[int, Field(strict=True, ge=1)]
+    expected_version: Version
+    fields: Annotated[set[Literal["familiarity", "depth"]], Field(min_length=1)]
+
+    @field_validator("direction")
+    @classmethod
+    def normalized(cls, value: str) -> str:
+        key = normalize("NFKC", value).strip().casefold()
+        if not key:
+            raise ValueError("Укажите направление.")
+        return key
+
+
 class DataTransferWrite(LobbyModel):
     source_project_id: UUID
     source_version: Version
     expected_version: Version
     fields: set[ProfileField] = Field(default_factory=set)
-    explicit_consent: Literal[True]
+    explicit_consent: ExplicitConfirmation
     source_tools: ToolVersions = Field(default_factory=dict)
     target_tools: ToolVersions = Field(default_factory=dict)
+    directions: list[DirectionTransfer] = Field(default_factory=list)
 
     @model_validator(mode="after")
     def check_selection(self):
         if (
-            not (self.fields or self.source_tools)
+            not (self.fields or self.source_tools or self.directions)
+            or len({item.direction for item in self.directions}) != len(self.directions)
             or self.source_tools.keys() != self.target_tools.keys()
         ):
-            raise ValueError("Выберите поля или версии инструментов в обоих проектах.")
+            raise ValueError(
+                "Выберите поля, направления без повторов или версии инструментов в обоих проектах."
+            )
         return self
 
 
@@ -78,6 +101,7 @@ class DataTransferView(LobbyModel):
     version: int
     fields: list[ProfileField]
     tools: list[str] = Field(default_factory=list)
+    directions: dict[str, int] = Field(default_factory=dict)
 
 
 @router.post("/exports", response_model=DataExportView, status_code=201)
@@ -121,7 +145,7 @@ def revoke(project_id: UUID, export_id: UUID, user: CurrentUser, token: CookieTo
     return Response(status_code=204)
 
 
-@router.post("/transfers", response_model=DataTransferView)
+@router.post("/transfers", response_model=DataTransferView, response_model_exclude_unset=True)
 def transfer(
     project_id: UUID,
     body: DataTransferWrite,

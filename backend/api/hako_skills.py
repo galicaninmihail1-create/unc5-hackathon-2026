@@ -11,6 +11,7 @@ from backend.ai.hako_tools import ALIASES
 from backend.api.auth import Auth, CookieToken, CurrentUser, require_csrf
 from backend.api.hako_memory import prevent_caching
 from backend.api.lobby_models import LobbyModel, Version
+from backend.api.models import ExplicitConfirmation
 from backend.api.planning import ERRORS, Planning, require_project_member
 from backend.services import hako_adaptation, hako_tool_profile, package_delivery, sync_feed
 
@@ -111,7 +112,7 @@ class DirectionWrite(LobbyModel):
     expected_version: Version
     familiarity: Familiarity
     depth: Depth | None = None
-    explicit_consent: Literal[True]
+    explicit_consent: ExplicitConfirmation
 
 
 class AssistanceDepth(LobbyModel):

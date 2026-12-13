@@ -29,6 +29,16 @@ def parse_calendar_date(value: object) -> date:
 CalendarDate = Annotated[date, BeforeValidator(parse_calendar_date)]
 
 
+def _confirm(value: object) -> bool:
+    # Pydantic Literal[True] also accepts 1 through Python equality.
+    if value is not True:
+        raise ValueError("Требуется явное подтверждение.")
+    return True
+
+
+ExplicitConfirmation = Annotated[Literal[True], BeforeValidator(_confirm)]
+
+
 class Model(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
 

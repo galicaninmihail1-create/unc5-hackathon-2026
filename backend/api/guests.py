@@ -19,7 +19,7 @@ from backend.api.auth import (
     too_many_attempts,
     unauthorized,
 )
-from backend.api.models import ErrorResponse, Model, Title
+from backend.api.models import ErrorResponse, ExplicitConfirmation, Model, Title
 from backend.database.guests import is_guest
 from backend.services import guests, sync_feed
 
@@ -49,11 +49,11 @@ class GuestProof(Model):
 class GuestUpgrade(GuestProof):
     username: Username
     password: RegistrationPassword
-    explicit_consent: Literal[True]
+    explicit_consent: ExplicitConfirmation
 
 
 class GuestDeletion(GuestProof):
-    confirm_deletion: Literal[True]
+    confirm_deletion: ExplicitConfirmation
 
 
 class GuestRecovery(Model):

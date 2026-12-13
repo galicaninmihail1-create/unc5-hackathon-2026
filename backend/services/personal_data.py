@@ -8,7 +8,13 @@ from uuid import uuid4
 from backend.ai.hako_context import check_material, select_fields
 from backend.api.lobby_models import SkillProfile, SkillWrite
 from backend.database.store import encode
-from backend.services import conversations, governance_policy, hako_memory, hako_tool_profile
+from backend.services import (
+    conversations,
+    governance_policy,
+    hako_adaptation,
+    hako_memory,
+    hako_tool_profile,
+)
 from backend.services.errors import DomainError, not_found
 from backend.services.lobby import _own_skill
 
@@ -152,6 +158,9 @@ def _projection(conn, project, actor, sections):
     if "profile" in sections:
         result.update(_data(conn, project, actor)[2])
         result["scope"] = "personal_project_data"
+    if "direction_preferences" in sections:
+        member, epoch, _ = _data(conn, project, actor)
+        result["direction_preferences"] = hako_adaptation.direction_records(conn, member, epoch)
     if "work_context" in sections:
         result["work_context"] = _work_context(conn, project, actor)
     if "personal_history" in sections or "personal_memory" in sections:
@@ -229,19 +238,56 @@ def revoke(conn, project, actor, identifier, now):
     )
 
 
+def _copy_directions(conn, selection, origin, destination):
+    def records(scope):
+        return {r["direction"]: r for r in hako_adaptation.direction_records(conn, *scope)}
+
+    before, after = records(origin), records(destination)
+    for option in selection:
+        value = before.get(option.direction)
+        current = after.get(option.direction, {})
+        if (
+            value is None
+            or value["version"] != option.source_version
+            or current.get("version", 0) != option.expected_version
+        ):
+            raise DomainError("version_conflict", "Уточните версии настроек направления.")
+        check_material(option.direction)
+        merged = current | {field: value[field] for field in option.fields}
+        hako_adaptation.record_preference(
+            conn,
+            *destination,
+            option.direction,
+            option.expected_version,
+            merged.get("familiarity", "unknown"),
+            merged.get("depth"),
+        )
+
+
 def transfer(repo, lobby, project, actor, key, body):
     conn = repo.connection
     member, epoch, target = _data(conn, project, actor)
     source_project = str(body.source_project_id)
     if project == source_project:
         raise DomainError("invalid_transfer_project", "Выберите другой проект.", 422)
-    _, _, source = _data(conn, source_project, actor)
+    origin, source_epoch, source = _data(conn, source_project, actor)
     body_data = body.model_dump(mode="json")
     body_data["fields"] = sorted(body.fields)
     if not body.source_tools:
         body_data.pop("source_tools")
         body_data.pop("target_tools")
-    tools = sorted(body.source_tools)
+    result = {"fields": sorted(body.fields), "tools": sorted(body.source_tools)}
+    if body.directions:
+        body_data["directions"] = [
+            item.model_dump(mode="json") | {"fields": sorted(item.fields)}
+            for item in sorted(body.directions, key=lambda option: option.direction)
+        ]
+        result["directions"] = {
+            item.direction: item.expected_version + 1 for item in body.directions
+        }
+    else:
+        body_data.pop("directions")
+    tools = result["tools"]
     digest = _digest(body_data)
     previous = conn.execute(
         """SELECT digest,resulting_version FROM personal_data_transfers
@@ -251,12 +297,14 @@ def transfer(repo, lobby, project, actor, key, body):
     if previous:
         if previous[0] != digest:
             raise DomainError("idempotency_conflict", "Ключ связан с другим переносом.")
-        return {"version": previous[1], "fields": sorted(body.fields), "tools": tools}
+        return result | {"version": previous[1]}
     if (source["profile_version"], target["profile_version"]) != (
         body.source_version,
         body.expected_version,
     ):
         raise DomainError("version_conflict", "Версия анкеты изменилась.")
+    if body.directions:
+        _copy_directions(conn, body.directions, (origin, source_epoch), (member, epoch))
     if tools:
         from backend.api.hako_skills import ToolChange
 
@@ -280,7 +328,9 @@ def transfer(repo, lobby, project, actor, key, body):
                 )
     version = target["profile_version"]
     if body.fields:
-        document = target["profile"] | {field: source["profile"][field] for field in body.fields}
+        selected = {field: source["profile"][field] for field in body.fields}
+        check_material(selected)
+        document = target["profile"] | selected
         updated = lobby.save_skills(
             project,
             actor,
@@ -294,4 +344,4 @@ def transfer(repo, lobby, project, actor, key, body):
         "INSERT INTO personal_data_transfers VALUES (?,?,?,?,?,?)",
         (project, member, epoch, key, digest, version),
     )
-    return {"version": version, "fields": sorted(body.fields), "tools": tools}
+    return result | {"version": version}

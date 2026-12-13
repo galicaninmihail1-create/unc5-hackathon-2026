@@ -50,6 +50,10 @@ def test_deletion_revokes_sessions_and_restored_copy_with_shared_history_intact(
             member.request("DELETE", DELETE, json=DELETE_BODY | {"password": "no"}).status_code
             == 401
         )
+        assert (
+            member.request("DELETE", DELETE, json=DELETE_BODY | {"confirm_deletion": 1}).status_code
+            == 422
+        )
         require(second.get(ACCOUNT))
         assert member.request("DELETE", DELETE, json=DELETE_BODY).status_code == 204
         assert second.get(ACCOUNT).status_code == 401

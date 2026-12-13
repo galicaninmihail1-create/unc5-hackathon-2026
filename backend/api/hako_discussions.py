@@ -14,6 +14,7 @@ from backend.api.conversations import ChatWrite, DialogueJob
 from backend.api.hako import Jobs, Key
 from backend.api.hako_memory import prevent_caching
 from backend.api.lobby_models import LobbyModel, Version
+from backend.api.models import ExplicitConfirmation
 from backend.api.planning import ERRORS, require_project_member
 from backend.api.sync_models import Cursor
 from backend.services import (
@@ -169,7 +170,7 @@ class MiniStart(LobbyModel):
 
 
 class MiniPractice(MiniStart):
-    explicit_consent: Literal[True]
+    explicit_consent: ExplicitConfirmation
 
     @field_validator("explicit_consent", mode="before")
     @classmethod

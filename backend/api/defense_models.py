@@ -7,6 +7,7 @@ from uuid import UUID
 from pydantic import Field, HttpUrl, field_validator, model_validator
 
 from backend.api.lobby_models import Instant, LobbyModel
+from backend.api.models import ExplicitConfirmation
 
 Text = Annotated[str, Field(min_length=1, max_length=1000)]
 
@@ -157,7 +158,7 @@ class DefenseAuditView(LobbyModel):
 class DefensePracticeWrite(LobbyModel):
     scope: Literal["private", "team"]
     expected_basis: str
-    explicit_consent: Literal[True]
+    explicit_consent: ExplicitConfirmation
 
     @field_validator("explicit_consent", mode="before")
     @classmethod

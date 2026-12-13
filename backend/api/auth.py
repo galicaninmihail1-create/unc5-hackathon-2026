@@ -1,7 +1,7 @@
 """Cookie sessions and project authorization dependencies."""
 
 from collections.abc import AsyncIterator
-from typing import Annotated, Literal
+from typing import Annotated
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Request, Response
@@ -9,7 +9,7 @@ from fastapi.security import APIKeyCookie
 from pydantic import Field, SecretStr, StringConstraints
 from starlette.concurrency import run_in_threadpool
 
-from backend.api.models import ErrorResponse, Model, Title
+from backend.api.models import ErrorResponse, ExplicitConfirmation, Model, Title
 from backend.database.store import project_scope
 from backend.services.auth import (
     SESSION_SECONDS,
@@ -183,7 +183,7 @@ def me(user: CurrentUser) -> User:
 
 class AccountDeletion(Model):
     password: LoginPassword
-    confirm_deletion: Literal[True]
+    confirm_deletion: ExplicitConfirmation
 
 
 class AccountDeletionImpact(Model):
