@@ -2000,7 +2000,7 @@ transitions, blockers, результаты и подтверждения с `ex
 
 | Метод и путь | Данные и эффект |
 |---|---|
-| POST `/plan/tasks/{task_id}/blockers` | Добавочное необязательное `circumstance` уточняет **проектное** основание. Допустимые значения в BlockerWrite. Личные симптомы сюда не записывают. |
+| POST `/plan/tasks/{task_id}/blockers/identified` | Расширенная команда WorkObstacleWrite требует `circumstance` для **проектного** основания. Обычная команда `/blockers` по-прежнему принимает BlockerWrite. Личные симптомы сюда не записывают. |
 | GET `/work-support` | Карточки текущего исполнителя, приглашённого специалиста и адресата эскалации. Только у исполнителя заполнено поле private. Изменения приходят через персональные notifications_changed и chat_changed. |
 | POST `/work-support/{support_id}/actions` | `expected_version`, `expected_basis` и одно действие из allowed_actions. Перед request_specialist показать candidate_id и specialist_preview. Для request_specialist, defer и still_working нужен будущий until с часовым поясом. Принятие через accept, минимальный ответ через answer с advice, отказ через decline, отзыв через withdraw. |
 | POST `/work-support/tasks/{task_id}/attempts` | `expected_task_version`, hypothesis, attempted_check и outcome. Авторская проверка в личном контексте. Возможны inconclusive, reproduced, not_reproduced, reported_resolved. Устранение рабочей блокировки остаётся отдельной командой. |

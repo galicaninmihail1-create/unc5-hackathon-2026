@@ -50,7 +50,7 @@ def problem(client, url, cause="missing_information", version=1, *, key="signal"
     task = require(
         command(
             client,
-            url + "/blockers",
+            url + "/blockers/identified",
             key,
             expected_version=version,
             kind="technical",
@@ -400,3 +400,29 @@ def test_review_intervals_and_private_scope_snapshots(settings):
         own = require(member.get(path + "/work-support/review"), 200)
         assert all(item["task_id"] == child["id"] for item in own)
         assert "overdue" in require(lead.get(path + "/work-support/review"), 200)[0]["reasons"]
+
+
+def test_public_blocker_and_practice_schemas_remain_unambiguous(settings):
+    with ExitStack() as stack:
+        _, path, (root, _), (lead, _, visitor) = team(stack, settings)
+        api = require(lead.get("/openapi.json"), 200)
+        models = api["components"]["schemas"]
+        assert "circumstance" not in models["BlockerWrite"]["properties"]
+        assert "circumstance" in models["WorkObstacleWrite"]["required"]
+        assert set(models["Receipt"]["properties"]) == {"id", "resource_id", "version", "state"}
+        assert list(models["PracticeReceipt"]["properties"]) == ["id"]
+        assert "id" in models["PracticeCard"]["required"]
+        key = "/api/v1/projects/{project_id}/practice"
+        schema = api["paths"][key]["post"]["responses"]["201"]["content"]["application/json"]
+        assert schema["schema"]["$ref"] == "#/components/schemas/PracticeReceipt"
+        url = route(path, root) + "/blockers"
+        item = {"expected_version": 1, "kind": "technical", "description": "Recheck the format"}
+        detail = item | {"circumstance": "contradiction"}
+        assert command(lead, url, "legacy-detail", **detail).status_code == 422
+        assert command(lead, url + "/identified", "missing", **item).status_code == 422
+        assert command(visitor, url + "/identified", "foreign", **detail).status_code == 404
+        first = require(command(lead, url + "/identified", "observed", **detail), 200)
+        assert require(command(lead, url + "/identified", "observed", **detail), 200) == first
+        assert cards(lead, path)[0]["fact"]["circumstance"] == "contradiction"
+        assert command(lead, url, "observed", **item).status_code == 409
+        assert require(command(lead, url, "legacy", **(item | {"expected_version": 2})), 200)

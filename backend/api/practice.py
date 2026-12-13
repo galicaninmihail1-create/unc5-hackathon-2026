@@ -59,11 +59,11 @@ class Exercise(LobbyModel):
     isolation: str
 
 
-class Receipt(LobbyModel):
+class PracticeReceipt(LobbyModel):
     id: UUID
 
 
-class PracticeCard(Receipt):
+class PracticeCard(PracticeReceipt):
     roles: list[Literal["owner", "specialist", "manager"]]
     state: Literal[
         "interest",
@@ -111,7 +111,7 @@ def practice_cards(project_id: UUID, user: CurrentUser, token: CookieToken, auth
         return practice.view_all(*_context(repo.connection, project_id, user, token))
 
 
-@router.post("", response_model=Receipt, status_code=201)
+@router.post("", response_model=PracticeReceipt, status_code=201)
 def express_interest(
     project_id: UUID,
     body: PracticeInterest,
@@ -124,7 +124,7 @@ def express_interest(
         return practice.command(*_context(repo.connection, project_id, user, token), key, body)
 
 
-@router.post("/{session_id}/actions", response_model=Receipt)
+@router.post("/{session_id}/actions", response_model=PracticeReceipt)
 def practice_action(
     project_id: UUID,
     session_id: UUID,

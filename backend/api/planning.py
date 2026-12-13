@@ -15,6 +15,7 @@ from backend.api.execution_models import (
     TaskBlocker,
     TaskHistoryEntry,
     TransitionWrite,
+    WorkObstacleWrite,
 )
 from backend.api.hako import JOB_UNAVAILABLE_RESPONSE, Jobs, JobView, Key, Limit, Offset, Start
 from backend.api.lobby_models import LobbyModel
@@ -245,6 +246,21 @@ def add_blocker(
     service: Planning,
     user: CurrentUser,
     body: BlockerWrite,
+    key: Key,
+    token: CookieToken,
+) -> dict:
+    return service.change_task(project_id, user.id, str(task_id), body, key, token)
+
+
+@execution.post(
+    "/blockers/identified", response_model=PlannedTask, response_model_exclude_unset=True
+)
+def add_identified_blocker(
+    project_id: str,
+    task_id: UUID,
+    service: Planning,
+    user: CurrentUser,
+    body: WorkObstacleWrite,
     key: Key,
     token: CookieToken,
 ) -> dict:
