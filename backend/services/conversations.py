@@ -326,6 +326,31 @@ def private_request_id(thread_id: str, key: str) -> str:
     return hashlib.sha256(encode([thread_id, key]).encode()).hexdigest()
 
 
+def next_sequence(conn: Connection, access: ChatAccess) -> int:
+    """A closed backup may predate the first message recorded in the deletion ledger."""
+    private = access.thread.kind is ThreadKind.PRIVATE
+    erased = 0
+    if private and conn.execute("PRAGMA user_version").fetchone()[0] >= 43:
+        erased = conn.execute(
+            """SELECT coalesce(max(version),0) FROM privacy_revocations
+               WHERE kind='history' AND target=?""",
+            (access.thread_id,),
+        ).fetchone()[0]
+    return conn.execute(
+        """INSERT INTO chat_threads (id,project_id,kind,owner_id,last_sequence)
+           VALUES (?,?,?,?,?) ON CONFLICT(id) DO UPDATE SET
+               last_sequence=max(chat_threads.last_sequence+1,excluded.last_sequence)
+           RETURNING last_sequence""",
+        (
+            access.thread_id,
+            str(access.thread.project_id),
+            access.thread.kind,
+            str(access.member.membership_id) if private else None,
+            erased + 1,
+        ),
+    ).fetchone()[0]
+
+
 def append(
     conn: Connection, project: str, actor: str, thread_id: str, body: MessageInput, key: str
 ) -> dict:
@@ -368,15 +393,7 @@ def append(
             429,
             retry_after=RATE_WINDOW,
         )
-    conn.execute(
-        """INSERT INTO chat_threads (id,project_id,kind,owner_id) VALUES (?,?,?,?)
-           ON CONFLICT(id) DO NOTHING""",
-        (thread_id, project, access.thread.kind, member_id if private else None),
-    )
-    sequence = conn.execute(
-        "UPDATE chat_threads SET last_sequence=last_sequence+1 WHERE id=? RETURNING last_sequence",
-        (thread_id,),
-    ).fetchone()[0]
+    sequence = next_sequence(conn, access)
     message = participant_message(
         body,
         thread=access.thread,

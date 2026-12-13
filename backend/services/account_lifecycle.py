@@ -80,6 +80,7 @@ def erase(repo: Repository, actor: str, at: int) -> None:
         "UPDATE invitations SET revoked_at=? WHERE author_id=? AND revoked_at IS NULL",
         (at, actor),
     )
+    conn.execute("DELETE FROM external_processing_requests WHERE actor_id=?", (actor,))
     conn.execute("DELETE FROM external_processing_consents WHERE actor_id=?", (actor,))
     conn.execute(
         """UPDATE governance_proposals SET status='stale',version=version+1
@@ -94,6 +95,7 @@ def erase(repo: Repository, actor: str, at: int) -> None:
         (at, actor),
     )
     if conn.execute("PRAGMA user_version").fetchone()[0] >= 33:
+        conn.execute("DELETE FROM hako_actor_turns WHERE actor_id=?", (actor,))
         conn.execute(
             "UPDATE ai_usage SET job_id=NULL,charged_actor_id=NULL WHERE charged_actor_id=?",
             (actor,),
@@ -143,6 +145,13 @@ def _clear_private(conn: Connection, project: str, member: str, at: int) -> None
     conn.execute("DELETE FROM personal_data_exports WHERE project_id=? AND member_id=?", params)
     conn.execute("DELETE FROM personal_data_transfers WHERE project_id=? AND member_id=?", params)
     conn.execute("DELETE FROM mentor_questions WHERE project_id=? AND asker_id=?", params)
+    # A private routed answer belongs to its respondent. Keep the asker's
+    # question and independent shared mentor feedback.
+    conn.execute(
+        """UPDATE mentor_questions SET answer=NULL,answer_key=NULL,answered_by=NULL,
+                  version=version+1 WHERE project_id=? AND answered_by=?""",
+        params,
+    )
     conn.execute(
         """DELETE FROM defense_records WHERE project_id=? AND member_id=? AND scope='private'""",
         params,
@@ -152,14 +161,21 @@ def _clear_private(conn: Connection, project: str, member: str, at: int) -> None
            WHERE project_id=? AND recipient_id=? AND revoked_at IS NULL""",
         (at, *params),
     )
-    conn.execute(
-        """DELETE FROM ai_jobs WHERE id IN (
-             SELECT l.job_id FROM chat_answer_jobs l
-             JOIN chat_threads t ON t.id=l.thread_id
-             WHERE t.project_id=? AND t.owner_id=?
-           )""",
-        params,
-    )
+    if conn.execute("PRAGMA user_version").fetchone()[0] >= 43:
+        private = conn.execute(
+            "SELECT id,last_sequence FROM chat_threads WHERE project_id=? AND owner_id=?", params
+        ).fetchone()
+        if private:
+            clear_history(conn, private[0], private[1], at)
+    else:
+        conn.execute(
+            """DELETE FROM ai_jobs WHERE id IN (
+                 SELECT l.job_id FROM chat_answer_jobs l
+                 JOIN chat_threads t ON t.id=l.thread_id
+                 WHERE t.project_id=? AND t.owner_id=?
+               )""",
+            params,
+        )
     if conn.execute("PRAGMA user_version").fetchone()[0] >= 36:
         conn.execute(
             """DELETE FROM ai_jobs WHERE id IN (SELECT job_id FROM discussion_answer_jobs

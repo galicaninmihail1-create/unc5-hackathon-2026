@@ -211,15 +211,7 @@ def open_for_task(
                 (prior["question_id"], request_key, digest),
             )
         return _view(conn, scope, prior)
-    conn.execute(
-        """INSERT INTO chat_threads (id,project_id,kind,owner_id) VALUES (?,?,'private',?)
-           ON CONFLICT(id) DO NOTHING""",
-        (scope.thread_id, project, member),
-    )
-    sequence = conn.execute(
-        "UPDATE chat_threads SET last_sequence=last_sequence+1 WHERE id=? RETURNING last_sequence",
-        (scope.thread_id,),
-    ).fetchone()[0]
+    sequence = conversations.next_sequence(conn, scope)
     question = str(uuid4())
     conn.execute(
         """INSERT INTO chat_messages

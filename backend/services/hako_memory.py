@@ -58,6 +58,8 @@ _DECISIONS = {
     "exclude": ConsentState.DELETED,
 }
 _MAX_CONTEXT_ITEMS = 4
+_REDACTED = "[содержание удалено]"
+_RETIRED = {"deleted", "superseded", "refused"}
 
 
 def _digest(text: str) -> str:
@@ -261,7 +263,7 @@ def _view(row: Row) -> dict:
         "state": row["state"],
         "category": row["category"],
         "kind": row["knowledge_kind"],
-        "body": row["body"],
+        "body": _REDACTED if row["state"] in _RETIRED else row["body"],
         "historical": row["state"] in {"deleted", "superseded"},
         "origin": row["origin"],
         "source_id": row["source_id"],
@@ -362,6 +364,8 @@ def decision(conn: Connection, member: Member, memory_id: str, key: str, data: d
     )
     if changed.rowcount != 1:
         raise DomainError("version_conflict", "Обновите версию сведения.")
+    if updated.state in _RETIRED:
+        clear_retired_text(conn, memory_id)
     if replacement is not None:
         _insert(
             conn,
@@ -380,6 +384,16 @@ def decision(conn: Connection, member: Member, memory_id: str, key: str, data: d
     )
     _publish(conn, member, at.isoformat())
     return _view(_head(conn, member, memory_id))
+
+
+def clear_retired_text(conn: Connection, memory_id: str | None = None) -> int:
+    """Keep provenance and the duplicate suppression key, not a second copy of the text."""
+    return conn.execute(
+        """UPDATE hako_memory_revisions SET body=?
+           WHERE state IN ('deleted','superseded','refused') AND body<>?
+           AND (? IS NULL OR id=?)""",
+        (_REDACTED, _REDACTED, memory_id, memory_id),
+    ).rowcount
 
 
 def history_basis(

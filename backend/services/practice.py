@@ -2,7 +2,7 @@
 
 import json
 from datetime import UTC, datetime
-from sqlite3 import Row
+from sqlite3 import Connection, Row
 from time import time
 from uuid import uuid4
 
@@ -222,6 +222,13 @@ def _move(work, row, state, **data):
                WHERE question_id=? AND state IN ('pending','snoozed')""",
             (row["question_id"],),
         )
+
+
+def withdraw_on_restore(conn: Connection, project: str, identifier: str, now: int) -> None:
+    """Close the old permission request, including any associated ballot and mini question."""
+    work = Work(conn, project, now)
+    for row in _sessions(conn, project, current=True, identifier=identifier):
+        _move(work, row, "stale", reason="access_changed", specialist=None, specialist_reply=None)
 
 
 def _invalidate(work, row):

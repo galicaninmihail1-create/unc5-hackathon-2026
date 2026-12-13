@@ -7,8 +7,10 @@ from time import time
 from uuid import UUID
 
 from backend.database.store import Database
+from backend.services import restore_privacy
 from backend.services.account_lifecycle import erase
 from backend.services.external_processing import compact_dialogue_context
+from backend.services.hako_memory import clear_retired_text
 
 FORMAT = "hakai-account-tombstones-1"
 
@@ -18,16 +20,20 @@ def export_registry(db: Database) -> dict:
         rows = repo.connection.execute(
             "SELECT user_id,deleted_at FROM account_tombstones ORDER BY user_id"
         ).fetchall()
-    return {
-        "format": FORMAT,
-        "accounts": [{"user_id": actor, "deleted_at": at} for actor, at in rows],
-    }
+        return restore_privacy.complete_registry(
+            repo.connection,
+            {
+                "format": FORMAT,
+                "accounts": [{"user_id": actor, "deleted_at": at} for actor, at in rows],
+            },
+        )
 
 
-def apply_registry(db: Database, registry: dict) -> int:
+def apply_registry(db: Database, registry: dict, *, require_complete: bool = False) -> int:
+    """Legacy account-only input is for explicit erasure, never for opening a backup."""
     if (
         not isinstance(registry, dict)
-        or set(registry) != {"format", "accounts"}
+        or not {"format", "accounts"} <= set(registry)
         or registry["format"] != FORMAT
         or not isinstance(registry["accounts"], list)
     ):
@@ -42,9 +48,16 @@ def apply_registry(db: Database, registry: dict) -> int:
         if type(at) is not int or not 0 < at < 2**63:
             raise ValueError("Invalid deletion timestamp")
         entries[actor] = min(at, entries.get(actor, at))
+    complete = require_complete or set(registry) != {"format", "accounts"}
     with db.transaction(write=True) as repo:
+        if complete:
+            restore_privacy.verify(repo.connection, registry)
         for actor, at in sorted(entries.items()):
             erase(repo, actor, at)
+        if complete:
+            restore_privacy.reconcile(repo, registry, int(time()))
+        if repo.connection.execute("PRAGMA quick_check").fetchone()[0] != "ok":
+            raise RuntimeError("Account lifecycle restore failed integrity check")
         if repo.connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
             raise RuntimeError("Account lifecycle restore left broken foreign keys")
     return len(entries)
@@ -64,6 +77,7 @@ def cleanup_transient_data(db: Database, now: int) -> dict[str, int]:
                 (now,),
             ).rowcount
         context = compact_dialogue_context(conn, now - day)
+        retired = clear_retired_text(conn)
         usage = conn.execute(
             """DELETE FROM ai_usage WHERE reserved_at<=? AND
             (completed_at<=? OR (completed_at IS NULL AND NOT EXISTS (
@@ -82,6 +96,7 @@ def cleanup_transient_data(db: Database, now: int) -> dict[str, int]:
         "ai_usage": usage,
         "auth_attempts": attempts,
         "security_audit": audit,
+        "retired_memory": retired,
     }
 
 
@@ -104,7 +119,7 @@ def main() -> None:
         print(json.dumps(cleanup_transient_data(db, int(time())), sort_keys=True))
     else:
         with args.registry.open(encoding="utf-8") as file:
-            count = apply_registry(db, json.load(file))
+            count = apply_registry(db, json.load(file), require_complete=True)
         print(f"Applied deletion records: {count}")
 
 
