@@ -316,7 +316,7 @@ def test_archive_reviewer_not_reactivated_by_another_human_round(settings):
     from test_problem_conflict import invite
 
     with ExitStack() as stack:
-        _, _, _, _, path, group, (lead, member, late), ids = arrange(stack, settings)
+        _, _, _, worker, path, group, (lead, member, late), ids = arrange(stack, settings)
         allowed = group_message(lead, group, "q", "Prior permitted evidence")
         source = require(result(lead, group, ids, "old", allowed["id"]), 201)
         close_request = close(lead, group, "close")
@@ -327,6 +327,10 @@ def test_archive_reviewer_not_reactivated_by_another_human_round(settings):
         renewal = invite(lead, late, path, archive["problem_id"], [late_id], "open", reopen=True)
         assert require(ballot(late, path, renewal, "new"), 200)["state"] == "accepted"
         update = group_message(lead, group, "new", "New cohort evidence")
+        cursor = snapshot(member, path)["cursor"]
+        require(answer(lead, group, update), 202)
+        assert run(worker)
+        events = feed(member, path, cursor)["events"]
         assert require(member.get(group), 200) == archive
         assert require(member.get(group + "/results"), 200) == [source]
         assert member.get(group + "/introduction").status_code == 404
@@ -352,3 +356,15 @@ def test_archive_reviewer_not_reactivated_by_another_human_round(settings):
             ).status_code
             == 404
         )
+
+        renewal = invite(lead, member, path, archive["problem_id"], [ids[1]], "third", reopen=True)
+        assert require(ballot(member, path, renewal, "third"), 200)["state"] == "accepted"
+        current = require(member.get(group), 200)
+        assert not require(member.get(group + "/messages"), 200)["messages"]
+        assert current["admission_id"] != archive["admission_id"]
+        assert not require(member.get(group + "/results"), 200)
+        assert not events
+        fresh = group_message(member, group, "now", "Fresh")
+        assert [m["id"] for m in require(member.get(group + "/messages"), 200)["messages"]] == [
+            fresh["id"]
+        ]

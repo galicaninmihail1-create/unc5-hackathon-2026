@@ -310,5 +310,12 @@ def publish_answer(conn: Connection, job: Row, result: dict, now: float) -> None
         "UPDATE discussion_answer_jobs SET response_id=? WHERE job_id=?", (response, job["id"])
     )
     discussions._event(
-        conn, job["project_id"], discussions._periods(conn, job["project_id"], group), int(now)
+        conn,
+        job["project_id"],
+        (
+            member
+            for member, period in discussions._periods(conn, job["project_id"], group).items()
+            if period["ceiling"] is None
+        ),
+        int(now),
     )

@@ -595,6 +595,7 @@ def test_expiry_cancel_and_activation_publish_are_transactional(settings, monkey
         ):
             vote(repo.connection, project, first_id, expired, "expired", now=NOW + 60)
 
+        monkeypatch.setenv("HAKAI_DISCUSSION_TTL_SECONDS", "120")
         with db.transaction(write=True) as repo:
             conn = repo.connection
             canceled = discussions.propose(
@@ -605,6 +606,10 @@ def test_expiry_cancel_and_activation_publish_are_transactional(settings, monkey
                 {first_member},
                 "second",
                 now=NOW + 60,
+            )
+            assert (
+                discussions.invitation(conn, project, first_id, canceled, NOW + 61)["expires_at"]
+                == NOW + 180
             )
             discussions.cancel_proposal(
                 conn, project, lead_id, canceled, "cancel", expected_version=1, now=NOW + 61
@@ -657,7 +662,8 @@ def test_expiry_cancel_and_activation_publish_are_transactional(settings, monkey
                 discussions.history(repo.connection, project, first_id, group)
 
 
-def test_third_creation_vote_uses_existing_group_and_fresh_period(settings):
+@pytest.mark.parametrize("deferred", [False, True])
+def test_third_creation_vote_uses_existing_group_and_fresh_period(settings, deferred):
     app = create_app(settings)
     db = app.state.auth.database
     with browser(app) as lead, browser(app) as first, browser(app) as late:
@@ -694,7 +700,36 @@ def test_third_creation_vote_uses_existing_group_and_fresh_period(settings):
                 expected_period=lead_period,
                 now=NOW,
             )
-            assert vote(conn, project, late_id, proposal, "late")["discussion_id"] == group
+            if deferred:
+                declined = vote(conn, project, late_id, proposal, "defer", choice="defer")
+                with pytest.raises(DomainError, match="Повторное приглашение"):
+                    discussions.propose_change(
+                        conn,
+                        project,
+                        lead_id,
+                        group,
+                        "again",
+                        kind="join",
+                        target=late_member,
+                        now=NOW,
+                        expected_roster_version=roster(conn, group),
+                    )
+                assert (
+                    discussions.decide(
+                        conn,
+                        project,
+                        late_id,
+                        proposal,
+                        "late",
+                        decision="accept",
+                        expected_version=declined["version"],
+                        expected_decision_version=declined["decision_version"],
+                        now=NOW,
+                    )["discussion_id"]
+                    == group
+                )
+            else:
+                assert vote(conn, project, late_id, proposal, "late")["discussion_id"] == group
             assert discussions.history(conn, project, late_id, group) == []
             child = discussions.append(
                 conn,

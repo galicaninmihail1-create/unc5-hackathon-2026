@@ -30,6 +30,11 @@ def _integer(name: str, default: int, lower: int, upper: int) -> int:
     return default
 
 
+def discussion_ttl_seconds() -> int:
+    """R-03 deadline for new ballots. Existing deadlines remain immutable."""
+    return _integer("HAKAI_DISCUSSION_TTL_SECONDS", 24 * 60 * 60, 1, 2**31 - 1)
+
+
 def _optional_budget(name: str) -> int | None:
     value = os.getenv(name, "").strip()
     if not value:

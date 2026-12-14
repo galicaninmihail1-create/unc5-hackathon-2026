@@ -377,6 +377,11 @@ def test_reminders_address_reassignment_not_replay_and_new_approach(settings):
         assert cards(member, path)[0]["private"]["question_id"] != old["private"]["question_id"]
         respond(lead, path, later, "dismiss", expected=404)
         assert lead.get(path + "/mini-dialogues").json()[0]["state"] == "stale"
+        proposals = require(member.get(path + "/discussion-proposals"), 200)
+        assert [p["state"] for p in proposals] == ["pending", "stale"]
+        assert proposals[0]["decision"] is None
+        hako_proactive.scan(app.state.auth.database, settings)
+        assert require(member.get(path + "/discussion-proposals"), 200) == proposals
 
 
 def test_review_intervals_and_private_scope_snapshots(settings):
