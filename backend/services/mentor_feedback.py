@@ -6,7 +6,7 @@ from uuid import uuid4
 
 from backend.ai.hako_context import check_material
 from backend.database.defense import project_completed
-from backend.database.membership import record_event
+from backend.database.membership import live_project, record_event
 from backend.database.planning import plan_version
 from backend.services import governance_policy as policy
 from backend.services import sync_publish
@@ -278,6 +278,6 @@ def refresh(conn, project):
         ).fetchone()
     ):
         return
-    if not any(role == "teamlead" for _, role, *_ in sync_publish.roster(conn, project).values()):
+    if not live_project(conn, project):
         return
     Feedback(conn, project, int(time())).alerts()

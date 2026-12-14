@@ -11,6 +11,7 @@ from uuid import UUID, uuid4
 from backend.ai.hako_context import check_material
 from backend.database.defense import project_completed
 from backend.database.launch import stages
+from backend.database.membership import live_project
 from backend.database.planning import basis, plan_version
 from backend.database.store import encode
 from backend.services import governance_policy as policy
@@ -71,11 +72,7 @@ class Work:
         self.roles = {}
         self.confirmed = {}
         self.authority = None
-        if (
-            not self.plan
-            or project_completed(conn, project)
-            or not any(row[1] == "teamlead" for row in self.people.values())
-        ):
+        if not self.plan or project_completed(conn, project) or not live_project(conn, project):
             return
         self.authority = policy.read(conn, project, now)
         tasks, _ = _review_tasks(conn, project, self.plan, basis(conn, project))

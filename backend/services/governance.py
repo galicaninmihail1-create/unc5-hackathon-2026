@@ -1012,8 +1012,13 @@ class GovernanceService:
         from backend.services.memberships import change_lead
 
         mode, leader = payload["mode"], payload["leader_id"]
+        if mode == "teamlead" and not (leader or state.leader):
+            raise DomainError(
+                "teamlead_required", "Укажите нового тимлида и получите его согласие."
+            )
         if mode == "solo" and (
-            len(policy.participants(conn, project)) != 1
+            not state.leader
+            or len(policy.participants(conn, project)) != 1
             or _member(conn, project, state.leader, {"teamlead"})[0] != state.owner
         ):
             raise DomainError("solo_unavailable", "Нужен единственный участник-владелец.")

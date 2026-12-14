@@ -6,6 +6,8 @@ from datetime import UTC, datetime, timedelta
 from sqlite3 import Connection
 from uuid import uuid4
 
+from backend.database.membership import live_project
+
 RETAINED_EVENTS = 1000
 COMMON = {
     "project_created",
@@ -381,9 +383,7 @@ def _observe(conn: Connection, project: str) -> dict:
     from backend.services.work_chapters import chapters_view
     from backend.services.work_state import _basis, _points
 
-    if not conn.execute(
-        "SELECT 1 FROM project_memberships WHERE project_id=? AND role='teamlead'", (project,)
-    ).fetchone():
+    if not live_project(conn, project):
         return {}
     lobby = _snapshot(
         conn,
@@ -550,7 +550,14 @@ def _emit(conn, project, change, people, links, dependents):
             publish(conn, project, personal(reviewer), kind, obj, None, None, event_id, at)
         return
     if kind in LEAD_ONLY:
-        audience.update(personal(ref) for ref in lead)
+        admins = lead
+        if not admins and live_project(conn, project):
+            from backend.services.governance_policy import explicit
+
+            state = explicit(conn, project)
+            if state:
+                admins = {ref for ref, (user, *_) in people.items() if user == state[0]}
+        audience.update(personal(ref) for ref in admins)
     elif kind == "notifications_changed":
         audience.add(personal(subject))
     else:

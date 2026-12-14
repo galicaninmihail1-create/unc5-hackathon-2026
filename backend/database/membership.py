@@ -39,13 +39,50 @@ MEMBERSHIP_SCHEMA = (
 )
 
 
+def live_project_sql(conn: Connection, project_column: str) -> str:
+    """One project boundary for reads, listings, redemption and the recipient inbox."""
+    if project_column not in {"p.id", "m.project_id", "n.project_id", "i.project_id"}:
+        raise ValueError("Unknown project column")
+    lead = f"""EXISTS (SELECT 1 FROM project_memberships lead
+                  WHERE lead.project_id={project_column} AND lead.state='active'
+                    AND lead.role='teamlead')"""
+    version = conn.execute("PRAGMA user_version").fetchone()[0]
+    if version < 23:
+        return lead
+    unsealed = (
+        f"NOT EXISTS (SELECT 1 FROM project_sealed_archives WHERE project_id={project_column})"
+        if version >= 27
+        else "1"
+    )
+    registered = (
+        "NOT EXISTS (SELECT 1 FROM guest_identities WHERE user_id=g.owner_id)"
+        if version >= 28
+        else "1"
+    )
+    return f"""({unsealed} AND ({lead} OR EXISTS (
+        SELECT 1 FROM project_governance g JOIN project_memberships owner
+          ON owner.project_id=g.project_id AND owner.user_id=g.owner_id
+        WHERE g.project_id={project_column} AND g.mode IN ('collective','delegated')
+          AND owner.role='member' AND owner.state='active' AND {registered}
+    )))"""
+
+
+def live_project(conn: Connection, project: str) -> bool:
+    return (
+        conn.execute(
+            f"SELECT 1 FROM projects p WHERE p.id=? AND {live_project_sql(conn, 'p.id')}",
+            (project,),
+        ).fetchone()
+        is not None
+    )
+
+
 def active_role(conn: Connection, project_id: str, user_id: str) -> str | None:
     row = conn.execute(
-        """SELECT role FROM project_memberships
-           WHERE project_id = ? AND user_id = ? AND state = 'active'
-           AND EXISTS (SELECT 1 FROM project_memberships
-                       WHERE project_id = ? AND role = 'teamlead' AND state = 'active')""",
-        (project_id, user_id, project_id),
+        f"""SELECT role FROM project_memberships m
+           WHERE project_id=? AND user_id=? AND state='active'
+             AND {live_project_sql(conn, "m.project_id")}""",
+        (project_id, user_id),
     ).fetchone()
     return row[0] if row else None
 

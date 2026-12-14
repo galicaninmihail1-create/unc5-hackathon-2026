@@ -1246,7 +1246,7 @@ def end_project_membership(
         )
 
 
-def refresh_project_roles(conn: Connection, project: str, members: tuple[str, str]) -> None:
+def refresh_project_roles(conn: Connection, project: str, members: tuple[str, ...]) -> None:
     """Preserve continuous access on transfer between the two writable team roles."""
     team = _team(conn, project)
     groups = set()

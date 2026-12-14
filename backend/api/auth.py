@@ -83,17 +83,23 @@ def require_csrf(
         raise DomainError("csrf_rejected", "Запрос не прошёл проверку CSRF.", 403)
 
 
-async def project_access(
-    request: Request, project_id: str, user: CurrentUser, auth: Auth
+async def project_membership(
+    project_id: str, user: CurrentUser, auth: Auth
 ) -> AsyncIterator[ProjectRole]:
     role = await run_in_threadpool(auth.project_role, user.id, project_id)
-    if request.method not in {"GET", "HEAD"} and role != ProjectRole.TEAMLEAD:
-        raise forbidden()
     scope = project_scope.set((project_id, user.id, role))
     try:
         yield role
     finally:
         project_scope.reset(scope)
+
+
+def project_access(
+    request: Request, role: Annotated[ProjectRole, Depends(project_membership)]
+) -> ProjectRole:
+    if request.method not in {"GET", "HEAD"} and role != ProjectRole.TEAMLEAD:
+        raise forbidden()
+    return role
 
 
 def team_chat_access(role: Annotated[ProjectRole, Depends(project_access)]) -> None:

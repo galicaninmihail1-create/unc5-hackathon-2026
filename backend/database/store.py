@@ -61,7 +61,7 @@ from backend.database.launch import (
 )
 from backend.database.learning import LEARNING_SCHEMA
 from backend.database.lobby import LOBBY_SCHEMA
-from backend.database.membership import MEMBERSHIP_SCHEMA, active_role
+from backend.database.membership import MEMBERSHIP_SCHEMA, active_role, live_project_sql
 from backend.database.mentor import MENTOR_FEEDBACK_SCHEMA, MENTOR_QUESTIONS_SCHEMA
 from backend.database.personal_data import PERSONAL_DATA_SCHEMA
 from backend.database.planning import PLANNING_SCHEMA
@@ -157,11 +157,9 @@ class Repository:
         if offset > 2**63 - 1:
             return []
         rows = self.connection.execute(
-            """SELECT p.data FROM projects p
+            f"""SELECT p.data FROM projects p
                JOIN project_memberships m ON m.project_id = p.id AND m.user_id = ?
-               WHERE m.state = 'active' AND EXISTS (SELECT 1 FROM project_memberships lead
-                             WHERE lead.project_id = p.id AND lead.role = 'teamlead'
-                               AND lead.state = 'active')
+               WHERE m.state = 'active' AND {live_project_sql(self.connection, "p.id")}
                ORDER BY p.rowid LIMIT ? OFFSET ?""",
             (user_id, limit, offset),
         )

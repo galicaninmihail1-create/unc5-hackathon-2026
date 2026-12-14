@@ -153,12 +153,16 @@ def snapshot(repo: Repository, settings, project: str, actor: str) -> dict:
     member, role, epoch = scope_for(conn, project, actor)
     work = project_work_state(repo, settings, project, actor, BoardFilter())
     basis = work["basis"]
+    from backend.services import governance_policy
+
+    admin = governance_policy.admission_admin(conn, project, actor, role)
+    state = governance_policy.explicit(conn, project)
     pending = (
         conn.execute(
             "SELECT count(*) FROM project_memberships WHERE project_id=? AND state='pending'",
             (project,),
         ).fetchone()[0]
-        if role == "teamlead"
+        if admin
         else None
     )
     req_summary = technical = None
@@ -187,7 +191,7 @@ def snapshot(repo: Repository, settings, project: str, actor: str) -> dict:
         "access": {
             "membership_id": member,
             "role": role,
-            "can_manage_project": role == "teamlead",
+            "can_manage_project": (state[0] == actor) if state else role == "teamlead",
             "can_publish_focus": role != "mentor",
         },
         "lobby": {

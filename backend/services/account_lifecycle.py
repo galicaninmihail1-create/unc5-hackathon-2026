@@ -13,9 +13,9 @@ def transfer_impact(conn: Connection, actor: str) -> list[dict]:
         for project, owner, lead in conn.execute(
             """SELECT p.id,
                       coalesce(g.owner_id, leader.user_id)=?,
-                      leader.user_id=?
+                      coalesce(leader.user_id=?,0)
                FROM projects p
-               JOIN project_memberships leader ON leader.project_id=p.id
+               LEFT JOIN project_memberships leader ON leader.project_id=p.id
                  AND leader.role='teamlead' AND leader.state='active'
                LEFT JOIN project_governance g ON g.project_id=p.id
                WHERE coalesce(g.owner_id, leader.user_id)=? OR leader.user_id=?

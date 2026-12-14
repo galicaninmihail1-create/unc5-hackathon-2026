@@ -5,18 +5,35 @@ from dataclasses import dataclass
 from sqlite3 import Connection
 
 from backend.database.governance import installed
-from backend.database.membership import active_role
+from backend.database.membership import active_role, live_project
 from backend.services.errors import DomainError, not_found
 
 
 @dataclass(frozen=True)
 class Authority:
     owner: str
-    leader: str
+    leader: str | None
     mode: str
     version: int
     coordinator: str | None
     actions: frozenset[str]
+
+
+def admission_admin(conn: Connection, project: str, actor: str, role: str) -> bool:
+    """Membership administration never grants approval or moderation rights."""
+    if role == "teamlead":
+        return True
+    state = explicit(conn, project)
+    return bool(
+        state
+        and state[0] == actor
+        and state[1] in {"collective", "delegated"}
+        and role == "member"
+        and not conn.execute(
+            "SELECT 1 FROM project_memberships WHERE project_id=? AND role='teamlead'",
+            (project,),
+        ).fetchone()
+    )
 
 
 def participants(conn: Connection, project: str) -> dict[str, int]:
@@ -58,7 +75,7 @@ def read(conn: Connection, project: str, now: int) -> Authority:
            WHERE project_id=? AND role='teamlead' AND state='active'""",
         (project,),
     ).fetchone()
-    if leader is None:
+    if leader is None and not live_project(conn, project):
         raise not_found("Проект")
     stored = explicit(conn, project)
     if stored is None:
@@ -68,6 +85,7 @@ def read(conn: Connection, project: str, now: int) -> Authority:
             (project,),
         ).fetchone()
         return Authority(leader[1], leader[0], "teamlead" if team else "solo", 0, None, frozenset())
+    leader_id = leader[0] if leader else None
     owner, mode, version = stored
     if mode == "solo" and len(participants(conn, project)) > 1:
         mode = "teamlead"
@@ -84,10 +102,10 @@ def read(conn: Connection, project: str, now: int) -> Authority:
         ).fetchone()
         if grant is not None:
             return Authority(
-                owner, leader[0], mode, version, grant[0], frozenset(json.loads(grant[1]))
+                owner, leader_id, mode, version, grant[0], frozenset(json.loads(grant[1]))
             )
         mode = "collective"
-    return Authority(owner, leader[0], mode, version, None, frozenset())
+    return Authority(owner, leader_id, mode, version, None, frozenset())
 
 
 def requires_collective(authority: Authority, kind: str) -> bool:
