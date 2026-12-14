@@ -13,6 +13,7 @@ from backend.database.store import encode
 from backend.services.cases import CaseService, _latest, _version
 from backend.services.errors import DomainError, not_found
 from backend.services.external_processing import current_receipt
+from backend.services.governance_policy import require_preparation
 from backend.services.hako_jobs import JobService, fresh, iso, visible_job
 from backend.services.hako_public import public_basis, public_notices
 from backend.services.launch import apply_launch
@@ -101,6 +102,7 @@ class ProposalService:
         with self.jobs.database.transaction(write=True) as repo:
             conn = repo.connection
             conn.row_factory = Row
+            require_preparation(conn, project, actor)
             row = self._row(conn, project, proposal)
             if self.jobs._get(conn, row["job_id"])["operation"] == "result_review":
                 raise DomainError(
@@ -112,7 +114,11 @@ class ProposalService:
                 (project, key),
             ).fetchone()
             if replay:
-                if replay["id"] != proposal or replay["review_input"] != payload:
+                if (
+                    replay["id"] != proposal
+                    or replay["review_input"] != payload
+                    or replay["reviewer_id"] != actor
+                ):
                     raise DomainError(
                         "idempotency_conflict", "Ключ уже использован для другого запроса."
                     )

@@ -64,6 +64,9 @@ _AUTHORIZED_WITHDRAWALS = {
     ("POST", "/discussion-disputes/{dispute_id}/actions"),
     ("POST", "/discussion-disputes/{dispute_id}/recusals"),
     ("POST", "/defense/epilogue/restore"),
+    # The service limits these two paths to an archive restoration in the same write transaction.
+    ("POST", "/governance/proposals/{proposal_id}/votes"),
+    ("POST", "/governance/proposals/{proposal_id}/finalize"),
 }
 
 

@@ -165,11 +165,11 @@ def archive(conn, project, actor, now, expected, proposal):
     return current_row[0]
 
 
-def restore(conn, project, actor, expected):
+def restore(conn, project, actor, expected, *, collective=False):
     from backend.services import governance_policy
 
     _, role, _ = governance_policy.identity(conn, project, actor)
-    if role != "teamlead":
+    if not collective and role != "teamlead":
         raise DomainError("forbidden", "Требуются полномочия тимлида.", 403)
     updated = conn.execute(
         """UPDATE project_outcomes SET archived_at=NULL,archive_version=archive_version+1

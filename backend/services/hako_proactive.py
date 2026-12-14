@@ -7,6 +7,7 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 from backend.config import Settings
 from backend.database.defense import project_completed
 from backend.database.governance import own_project
+from backend.database.membership import live_project
 from backend.database.store import Database, encode
 from backend.services import (
     defense,
@@ -89,10 +90,12 @@ def _refresh_defense_notice(
 ):
     if conn.execute("PRAGMA user_version").fetchone()[0] < 37:
         return
-    leader = next((member for member, info in people.items() if info[1] == "teamlead"), None)
     delivery = Addressed(conn, project, "defense", now, people)
-    allowed = leader and not completed and not own_project(conn, project)
-    event = event_data(conn, project) if allowed else {}
+    allowed = not completed and not own_project(conn, project) and live_project(conn, project)
+    facilitators = (
+        defense_format.facilitators(conn, project, now) & people.keys() if allowed else set()
+    )
+    event = event_data(conn, project) if facilitators else {}
     upcoming = []
     for phase, field in (("submission", "submission_deadline"), ("defense", "defense_at")):
         if value := event.get(field):
@@ -114,12 +117,12 @@ def _refresh_defense_notice(
             )
         )
         if remaining <= lead or early:
-            review = defense.audit(conn, project, people[leader][0], now)
+            review = defense.audit(conn, project, people[min(facilitators)][0], now)
             if remaining <= lead or review["suggested_priority"] == "offer_voluntary_practice":
                 blockers = sorted(item["task_id"] for item in review["critical_blockers"])
                 critical = bool(blockers) and remaining <= critical_window
                 kind = "defense_critical_risk" if critical else "defense_review_due"
-                recipients = {m: None for m in defense_format.facilitators(conn, project, now)}
+                recipients = dict.fromkeys(facilitators)
                 if critical:
                     for m, (_, role, epoch, *_) in people.items():
                         if role == "mentor" and (grant := _grant(conn, project, m, epoch, now)):

@@ -1,6 +1,7 @@
 """Human checkpoint verification with atomic completion of linked milestone tasks."""
 
 import json
+from contextlib import nullcontext
 from graphlib import TopologicalSorter
 from sqlite3 import Connection
 from uuid import uuid4
@@ -187,15 +188,24 @@ class MilestoneVerificationService:
         body: MilestoneWrite,
         key: str,
         token: str | None,
+        *,
+        governance_repo: Repository | None = None,
     ) -> dict:
         payload = body.model_dump(mode="json")
         if not body.integration_run_ids:
             payload.pop("integration_run_ids")
-        with self.database.transaction(write=True) as repo:
+        transaction = (
+            nullcontext(governance_repo)
+            if governance_repo
+            else self.database.transaction(write=True)
+        )
+        with transaction as repo:
             conn = repo.connection
-            if user_for_session(conn, token).id != actor:
+            if governance_repo is None and user_for_session(conn, token).id != actor:
                 raise unauthenticated()
-            member = VerificationService._require_role(conn, project, actor, write=True)
+            member = VerificationService._require_role(
+                conn, project, actor, write=governance_repo is None
+            )
             point = point_for(conn, project, identifier)
             _, reqs, tasks = verification_context(conn, project)
             latest = latest_decisions(conn, project)

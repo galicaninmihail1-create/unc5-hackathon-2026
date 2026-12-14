@@ -20,13 +20,13 @@ from backend.config import Settings
 from backend.database.defense import project_archived, project_completed
 from backend.database.hako import context_versions, daily_reserved_calls
 from backend.database.launch import operation_versions
-from backend.database.membership import active_role
 from backend.database.planning import basis as planning_basis
 from backend.database.store import Database, encode, project_scope
 from backend.services import (
     discussion_dialogue,
     external_processing,
     external_projection,
+    governance_policy,
     hako_dialogue,
 )
 from backend.services.cases import _case, _current_case
@@ -89,6 +89,15 @@ def _operation_input(conn: Connection, project: str, operation: str) -> dict | N
     if versions is not None and operation != "case_analysis":
         versions["operation"] = operation
     return versions
+
+
+def _draft_authority(conn: Connection, project: str) -> dict:
+    # Bind collective suggestions to the electorate, without sending the roster to the model.
+    state = governance_policy.explicit(conn, project)
+    if not state or state[1] not in {"collective", "delegated"}:
+        return {}
+    basis = encode([state[2], sorted(governance_policy.participants(conn, project).items())])
+    return {"draft_authority": hashlib.sha256(basis.encode()).hexdigest()}
 
 
 def _versioned_input(versions: dict, operation: str, settings: Settings) -> dict:
@@ -166,8 +175,11 @@ def fresh(conn: Connection, job: Row, settings: Settings, *, task: dict | None =
         current = _operation_input(conn, job["project_id"], job["operation"])
     return (
         current is not None
-        and _versioned_input(current, job["operation"], settings) == payload
-        and active_role(conn, job["project_id"], job["actor_id"]) == "teamlead"
+        and governance_policy.can_prepare(conn, job["project_id"], job["actor_id"])
+        and _versioned_input(
+            current | _draft_authority(conn, job["project_id"]), job["operation"], settings
+        )
+        == payload
     )
 
 
@@ -242,13 +254,19 @@ def lobby_analysis(conn: Connection, project: str, case_id: str | None, settings
     else:
         status = "not_requested" if settings.case_ai_available() else "unavailable"
     versions = context_versions(conn, project)
-    payload = encode(_versioned_input(versions, "case_analysis", settings)) if versions else None
+    payload = (
+        encode(
+            _versioned_input(versions | _draft_authority(conn, project), "case_analysis", settings)
+        )
+        if versions
+        else None
+    )
     candidates = conn.execute(
-        """SELECT j.id FROM ai_proposals p JOIN ai_jobs j ON j.id=p.job_id
+        """SELECT j.id, j.actor_id FROM ai_proposals p JOIN ai_jobs j ON j.id=p.job_id
            JOIN project_memberships m ON m.project_id=j.project_id AND m.user_id=j.actor_id
            WHERE p.project_id=? AND j.input=? AND j.operation='case_analysis'
            AND p.validation_status='valid'
-           AND p.review_status='pending' AND m.state='active' AND m.role='teamlead'
+           AND p.review_status='pending' AND m.state='active'
            AND j.state='succeeded'""",
         (project, payload),
     )
@@ -256,7 +274,9 @@ def lobby_analysis(conn: Connection, project: str, case_id: str | None, settings
         "case_analysis_status": status,
         "case_analysis_job_id": job["id"] if job else None,
         "has_case_proposals": any(
-            external_processing.current_receipt(conn, r[0]) for r in candidates
+            governance_policy.can_prepare(conn, project, r[1])
+            and external_processing.current_receipt(conn, r[0])
+            for r in candidates
         ),
     }
 
@@ -315,6 +335,7 @@ class JobService:
         result_id: str | None = None,
     ) -> dict:
         conn.row_factory = Row
+        governance_policy.require_preparation(conn, project, actor)
         if result_id:
             built = input_for(conn, project, result_id, actor)
             if built is None:
@@ -349,21 +370,29 @@ class JobService:
             raise DomainError("stale_case_version", "Выберите текущую редакцию кейса.")
         if operation == "case_analysis" and versions["extraction_status"] != "ready":
             raise DomainError("case_text_unavailable", "Добавьте читаемый текст кейса.")
-        payload = encode(_versioned_input(versions, operation, self.settings))
+        authority = _draft_authority(conn, project)
+        payload = encode(_versioned_input(versions | authority, operation, self.settings))
         fingerprint = hashlib.sha256(payload.encode()).hexdigest()
         now = self.clock()
         conn.execute(
             """UPDATE ai_jobs SET state='stale', error_code='authority_changed', finished_at=?,
                attempt_token=NULL, lease_until=NULL
                WHERE project_id=? AND actor_id<>? AND operation<>'conversation'
+                 AND (? IS NULL OR json_extract(input,'$.draft_authority') IS NOT ?)
                  AND state IN ('queued','running')""",
-            (now, project, actor),
+            (
+                now,
+                project,
+                actor,
+                authority.get("draft_authority"),
+                authority.get("draft_authority"),
+            ),
         )
         existing = conn.execute(
             """SELECT * FROM ai_jobs WHERE project_id=? AND fingerprint=? AND operation=? AND
-               (state IN ('queued','running') OR (state='succeeded' AND actor_id=? AND ?=0))
+               (state IN ('queued','running') OR (state='succeeded' AND (actor_id=? OR ?) AND ?=0))
                ORDER BY rowid DESC LIMIT 1""",
-            (project, fingerprint, operation, actor, force),
+            (project, fingerprint, operation, actor, bool(authority), force),
         ).fetchone()
         if existing and not external_processing.current_receipt(conn, existing["id"]):
             self._end(conn, existing["id"], "stale", "context_changed", now)
@@ -471,8 +500,7 @@ class JobService:
             conn = repo.connection
             if user_for_session(conn, token).id != actor:
                 raise unauthenticated()
-            if active_role(conn, project, actor) != "teamlead":
-                raise DomainError("forbidden", "Требуются полномочия тимлида.", 403)
+            governance_policy.require_preparation(conn, project, actor)
             replay = conn.execute(
                 """SELECT revision_id,expected_version,actor_id,job_id
                    FROM critical_review_requests WHERE project_id=? AND request_key=?""",
@@ -679,6 +707,10 @@ class JobService:
         if link is None or row is None or row["actor_id"] != actor:
             raise not_found("Задание")
         if cancel:
+            if scope := project_scope.get():
+                governance_policy.require_preparation(conn, project, scope[1])
+                if scope[2] != "teamlead" and scope[1] != row["actor_id"]:
+                    raise DomainError("forbidden", "Чужое задание отменить нельзя.", 403)
             if row["state"] in ACTIVE:
                 self._end(conn, job, "canceled", None, self.clock())
                 row = self._get(conn, job, project)
@@ -716,6 +748,10 @@ class JobService:
             row = self._get(conn, job, project)
             if row is None or not visible_job(conn, row):
                 raise not_found("Задание")
+            if scope := project_scope.get():
+                governance_policy.require_preparation(conn, project, scope[1])
+                if scope[2] != "teamlead" and scope[1] != row["actor_id"]:
+                    raise DomainError("forbidden", "Чужое задание отменить нельзя.", 403)
             if row["state"] in ACTIVE:
                 self._end(conn, job, "canceled", None, self.clock())
             elif row["state"] != "canceled":

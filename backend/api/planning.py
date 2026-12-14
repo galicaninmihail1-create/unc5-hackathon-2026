@@ -5,7 +5,14 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Request, Response
 
-from backend.api.auth import Auth, CookieToken, CurrentUser, project_access, require_csrf
+from backend.api.auth import (
+    Auth,
+    CookieToken,
+    CurrentUser,
+    project_access,
+    project_membership,
+    require_csrf,
+)
 from backend.api.execution_models import (
     ActionAvailability,
     BlockerWrite,
@@ -65,13 +72,19 @@ def get_plan(project_id: str, service: Planning, jobs: Jobs, user: CurrentUser) 
     return service.state(project_id, jobs.settings, user.id)
 
 
-@plan.put("/draft", response_model=PlanVersion, response_model_exclude_unset=True)
+@router.put(
+    "/plan/draft",
+    dependencies=[Depends(project_membership)],
+    response_model=PlanVersion,
+    response_model_exclude_unset=True,
+)
 def save_plan(project_id: str, service: Planning, user: CurrentUser, body: DraftWrite) -> dict:
     return service.save(project_id, user.id, body)
 
 
-@plan.post(
-    "/generate",
+@router.post(
+    "/plan/generate",
+    dependencies=[Depends(project_membership)],
     status_code=202,
     response_model=JobView,
     response_model_exclude_unset=True,
@@ -83,7 +96,12 @@ def generate_plan(project_id: str, service: Jobs, user: CurrentUser, body: Start
     )
 
 
-@plan.post("/validate", response_model=PlanValidation, response_model_exclude_unset=True)
+@router.post(
+    "/plan/validate",
+    dependencies=[Depends(project_membership)],
+    response_model=PlanValidation,
+    response_model_exclude_unset=True,
+)
 def validate_plan(
     project_id: str, service: Planning, user: CurrentUser, body: ExpectedVersion
 ) -> dict:

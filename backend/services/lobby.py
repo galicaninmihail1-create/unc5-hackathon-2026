@@ -18,6 +18,7 @@ from backend.config import Settings
 from backend.database.lobby import bump_lobby, lobby_revision
 from backend.database.membership import active_role, record_event
 from backend.database.store import Database, Repository, encode
+from backend.services import governance_policy
 from backend.services.auth import forbidden
 from backend.services.cases import case_lobby_state
 from backend.services.errors import DomainError, not_found
@@ -203,7 +204,7 @@ class LobbyService:
     def update_event(self, project: str, user: str, body: EventWrite) -> dict:
         with self.database.transaction(write=True) as repo:
             conn = repo.connection
-            _role(conn, project, user, lead=True)
+            governance_policy.require_input_admin(conn, project, user)
             data = require(repo, "projects", project)
             version = data.get("event_version", 0)
             _check_version(body.expected_version, version)
@@ -258,10 +259,24 @@ class LobbyService:
                 defense_format.retire(conn, project, people, when, ended=True)
             return changed
 
-    def confirm(self, project: str, user: str, body: ConfirmTeam) -> dict:
-        with self.database.transaction(write=True) as repo:
+    def confirm(
+        self,
+        project: str,
+        user: str,
+        body: ConfirmTeam,
+        *,
+        governance_repo: Repository | None = None,
+    ) -> dict:
+        transaction = (
+            nullcontext(governance_repo)
+            if governance_repo
+            else self.database.transaction(write=True)
+        )
+        with transaction as repo:
             conn = repo.connection
-            _role(conn, project, user, lead=True)
+            if governance_repo is None:
+                _role(conn, project, user, lead=True)
+                governance_policy.require_direct(conn, project, user)
             data = require(repo, "projects", project)
             snapshot = _snapshot(conn, data, "teamlead", self.settings)
             _check_version(body.expected_version, snapshot["lobby_version"])

@@ -521,7 +521,7 @@ class TechnicalService:
             result = revision_for(conn, project, data["result_id"])
             if role == "teamlead" or result["author_id"] == actor:
                 return
-        elif role == "teamlead":
+        elif governance_policy.can_prepare(conn, project, actor):
             return
         elif item and not (item["state"] == "draft" and item["author_id"] != actor):
             if linked_owner(conn, project, item, member):

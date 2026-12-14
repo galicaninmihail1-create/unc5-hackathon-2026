@@ -159,7 +159,13 @@ def create_app(
     app.state.cases = CaseService(database, app.state.hako_jobs)
     app.state.coach = CoachService(projects)
     app.state.governance = GovernanceService(
-        database, app.state.cases, app.state.launch, app.state.planning, app.state.technical
+        database,
+        app.state.cases,
+        app.state.launch,
+        app.state.planning,
+        app.state.technical,
+        app.state.lobby,
+        app.state.milestone_verification,
     )
 
     @app.exception_handler(DomainError)

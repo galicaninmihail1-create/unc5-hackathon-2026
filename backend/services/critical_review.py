@@ -13,6 +13,7 @@ from backend.database.hako import authority_version, daily_reserved_calls
 from backend.database.membership import active_role
 from backend.database.store import encode
 from backend.services.errors import DomainError
+from backend.services.governance_policy import can_prepare
 from backend.services.task_results import (
     allowed,
     current_positive,
@@ -59,7 +60,7 @@ def input_for(
     from backend.services.planning import _require_working_task
     from backend.services.task_results import revision_for
 
-    if active_role(conn, project, actor) != "teamlead":
+    if not can_prepare(conn, project, actor):
         return None
     try:
         revision = revision_for(conn, project, result)
@@ -300,7 +301,7 @@ def signed_is_current(conn: Connection, task: dict, revision: str) -> bool:
            WHERE p.project_id=? AND p.id=? AND j.state='succeeded'""",
         (task["project_id"], decision["proposal_id"]),
     ).fetchone()
-    return bool(initiator and active_role(conn, task["project_id"], initiator[0]) == "teamlead")
+    return bool(initiator and can_prepare(conn, task["project_id"], initiator[0]))
 
 
 def sign_review(

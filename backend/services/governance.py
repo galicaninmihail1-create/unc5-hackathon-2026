@@ -33,13 +33,16 @@ from backend.api.governance_models import (
     GovernanceRouteReplan,
 )
 from backend.api.launch_models import ConceptDecision, Decision
+from backend.api.lobby_models import ConfirmTeam
 from backend.api.plan_models import ApprovePlan
 from backend.api.technical_models import TechnicalApproval
-from backend.database.defense import project_completed
+from backend.api.verification_models import MilestoneWrite, RequirementDecisionWrite
+from backend.database.defense import project_archived, project_completed
 from backend.database.governance import installed, own_project
 from backend.database.guests import is_guest
 from backend.database.hako import stale_jobs
 from backend.database.launch import latest
+from backend.database.lobby import lobby_revision
 from backend.database.membership import record_event
 from backend.database.planning import basis, plan_version
 from backend.database.store import Repository, encode
@@ -93,16 +96,29 @@ def _member(conn, project, member, roles):
     return row
 
 
+# These are phases of existing human decisions. Keep their DTOs and CAS checks.
+PHASES = {
+    ("roles", "roster"): (ConfirmTeam, None),
+    ("requirements", "verification"): (RequirementDecisionWrite, "requirement_id"),
+    ("plan", "milestone"): (MilestoneWrite, "milestone_id"),
+    ("archive_project", "restore"): (ProjectArchiveWrite, None),
+}
+
+
 def _normalized(kind, payload):
     extra = {}
     parameters = dict(payload)
     try:
         anchor = {"concept": "concept_id", "architecture": "resource_id"}.get(kind)
+        model_type = PAYLOADS[kind]
+        field = parameters.get("field")
+        if isinstance(field, str) and (kind, field) in PHASES:
+            model_type, anchor = PHASES[kind, field]
+            extra["field"] = parameters.pop("field")
         if anchor:
             from uuid import UUID
 
             extra[anchor] = str(UUID(str(parameters.pop(anchor))))
-        model_type = PAYLOADS[kind]
         if (
             kind in {"external_transfer", "external_dialogue_transfer"}
             and "operation" in parameters
@@ -173,6 +189,25 @@ def _electorate(conn, project, kind, payload):
 def _decision_source(conn, project, kind, payload):
     if kind in closed_work.WORK_DECISIONS and project_completed(conn, project):
         raise DomainError("project_completed", "Рабочий этап проекта завершён.")
+    if kind == "roles" and payload.get("field") == "roster":
+        return lobby_revision(conn, project)
+    if kind in {"requirements", "plan"} and payload.get("field") in {"verification", "milestone"}:
+        # Capture references, never the contents of evidence or private attachments.
+        from backend.services.milestone_verification import history_rows
+        from backend.services.verification import requirement_history, verification_context
+
+        revision, _, tasks = verification_context(conn, project)
+        if kind == "requirements":
+            prior = requirement_history(conn, project, payload["requirement_id"], 1)
+            ids = [p["task_id"] for p in payload["proofs"]]
+        else:
+            prior = history_rows(conn, project, payload["milestone_id"], 1, 0)
+            ids = [t["task_id"] for t in payload["tasks"]]
+        return [
+            revision,
+            prior[0]["id"] if prior else None,
+            [[key, tasks[key]["version"]] for key in ids if key in tasks],
+        ]
     if kind in outcome_events.EVENTS | {"submit_project"}:
         return outcome_events.source(conn, project, kind, payload)
     if kind == "defense_format":
@@ -299,6 +334,8 @@ def _consent_targets(conn, project, kind, payload):
         return {payload["recipient_id"]}
     if kind == "mode" and payload["leader_id"]:
         return {payload["leader_id"]}
+    if (kind, payload.get("field")) in PHASES:
+        return set()
     if kind == "plan":
         draft = plan_version(conn, project, state="draft")
         if draft and draft["version"] == payload["expected_version"]:
@@ -495,12 +532,14 @@ def _grant_view(conn, row, member, actor, now):
 
 
 class GovernanceService:
-    def __init__(self, database, cases, launch, planning, technical):
+    def __init__(self, database, cases, launch, planning, technical, lobby, milestones):
         self.database = database
         self.cases = cases
         self.launch = launch
         self.planning = planning
         self.technical = technical
+        self.lobby = lobby
+        self.milestones = milestones
         self.clock = time
 
     def _session(self, conn, project, actor, token):
@@ -603,8 +642,11 @@ class GovernanceService:
             state = policy.read(conn, project, now)
             kind = body.decision_kind
             payload = _normalized(kind, body.payload)
+            phase = (kind, payload.get("field"))
             if role == "mentor" and (
-                member != state.coordinator or kind in outcome_events.COMMANDS | {"defense_format"}
+                member != state.coordinator
+                or phase in PHASES
+                or kind in outcome_events.COMMANDS | {"defense_format"}
             ):
                 raise DomainError("governance_forbidden", "Недоступно предложение.", 403)
             if kind in outcome_events.COMMANDS:
@@ -615,9 +657,17 @@ class GovernanceService:
             if earlier:
                 row = _proposal(conn, project, earlier)
                 return _view(conn, row, member, actor, now)
+            if project_archived(conn, project) and phase != ("archive_project", "restore"):
+                raise DomainError("project_archived", "Проект доступен только для чтения.")
             if body.expected_version != state.version:
                 raise DomainError("version_conflict", "Режим управления изменился.")
             collective = policy.requires_collective(state, kind)
+            if phase in PHASES and state.mode in {"collective", "delegated"}:
+                collective = True
+            if phase == ("archive_project", "restore") and (
+                state.leader or not project_archived(conn, project)
+            ):
+                raise DomainError("restore_unavailable", "Проверьте состояние архива и полномочия.")
             if kind == "mode" and payload["mode"] == "collective" and state.mode != "solo":
                 collective = True
             if kind == "delegate" and payload["scope"] == "coordinator":
@@ -701,6 +751,11 @@ class GovernanceService:
             now = int(self.clock())
             row = _proposal(conn, project, proposal)
             self._visible_proposal(conn, row, member, role, actor)
+            if project_archived(conn, project) and not (
+                row["kind"] == "archive_project"
+                and json.loads(row["payload"]).get("field") == "restore"
+            ):
+                raise DomainError("project_archived", "Проект доступен только для чтения.")
             view = _view(conn, row, member, actor, now)
             digest, earlier = _key(conn, project, actor, key, [proposal, expected, action, vote])
             if earlier:
@@ -853,6 +908,36 @@ class GovernanceService:
         key = f"governance:{row['id']}"
         payload = json.loads(row["payload"])
         state = policy.read(conn, project, now)
+        if (kind, payload.get("field")) in PHASES:
+            field = payload.pop("field")
+            if field == "roster":
+                result = self.lobby.confirm(
+                    project, actor, ConfirmTeam.model_validate(payload), governance_repo=repo
+                )
+                return result["confirmation"]["id"]
+            if field == "verification":
+                from backend.services.verification import decide_requirement
+
+                target = payload.pop("requirement_id")
+                body = RequirementDecisionWrite.model_validate(payload)
+                member, _, _ = policy.identity(conn, project, actor)
+                return decide_requirement(conn, project, actor, member, target, body, payload, key)[
+                    "id"
+                ]
+            if field == "milestone":
+                point = payload.pop("milestone_id")
+                body = MilestoneWrite.model_validate(payload)
+                return self.milestones.confirm(
+                    project, actor, point, body, key, None, governance_repo=repo
+                )["id"]
+            if field == "restore":
+                from backend.services import epilogue
+
+                if state.leader or not row["collective"] or not project_archived(conn, project):
+                    raise DomainError("restore_unavailable", "Условия восстановления изменились.")
+                return epilogue.restore(
+                    conn, project, actor, payload["expected_archive_version"], collective=True
+                )["outcome_id"]
         if kind == "practice_window":
             from backend.services import practice
 

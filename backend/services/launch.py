@@ -390,6 +390,7 @@ class LaunchService:
     def save_roles(self, project: str, actor: str, body: RolesWrite) -> dict:
         with self.database.transaction(write=True) as repo:
             conn = repo.connection
+            governance_policy.require_preparation(conn, project, actor)
             check_version(body.expected_version, head_version(conn, project, "roles"))
             basis = need_basis(conn, project, "roles", body.phase)
             content = RolesContent.model_validate(
@@ -435,6 +436,7 @@ class LaunchService:
     def save_concepts(self, project: str, actor: str, body: ConceptsWrite) -> dict:
         with self.database.transaction(write=True) as repo:
             conn = repo.connection
+            governance_policy.require_preparation(conn, project, actor)
             check_version(body.expected_version, head_version(conn, project, "concepts"))
             basis = need_basis(conn, project, "concepts")
             ids = set()
@@ -506,6 +508,7 @@ class LaunchService:
     def save_passport(self, project: str, actor: str, body: PassportWrite) -> dict:
         with self.database.transaction(write=True) as repo:
             conn = repo.connection
+            governance_policy.require_preparation(conn, project, actor)
             check_version(body.expected_version, head_version(conn, project, "passport"))
             basis = need_basis(conn, project, "passport")
             detail = body.model_dump(mode="json", exclude={"expected_version"})

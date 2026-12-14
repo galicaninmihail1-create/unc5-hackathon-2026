@@ -13,7 +13,13 @@ from starlette.datastructures import UploadFile
 from starlette.formparsers import MultiPartException, MultiPartParser
 from starlette.requests import ClientDisconnect
 
-from backend.api.auth import CookieToken, CurrentUser, project_access, require_csrf
+from backend.api.auth import (
+    CookieToken,
+    CurrentUser,
+    project_access,
+    project_membership,
+    require_csrf,
+)
 from backend.api.case_models import (
     ApproveRequirements,
     CaseSummary,
@@ -54,7 +60,7 @@ class BoundedCaseRoute(APIRoute):
 
 router = APIRouter(
     prefix="/projects/{project_id}",
-    dependencies=[Depends(require_csrf), Depends(project_access)],
+    dependencies=[Depends(require_csrf), Depends(project_membership)],
     tags=["case"],
     route_class=BoundedCaseRoute,
 )
@@ -170,6 +176,7 @@ async def upload_case(
     service: Service,
     token: CookieToken,
 ) -> dict:
+    await run_in_threadpool(service.require_case_access, project_id, user.id)
     if not _UPLOADS.acquire(blocking=False):
         raise DomainError("upload_busy", "Сервер уже обрабатывает файлы. Повторите позже.", 429)
     try:
@@ -201,7 +208,11 @@ def save_draft(project_id: str, body: DraftWrite, user: CurrentUser, service: Se
     return service.save_draft(project_id, user.id, body)
 
 
-@router.post("/requirements/approve", response_model=RequirementRevision)
+@router.post(
+    "/requirements/approve",
+    response_model=RequirementRevision,
+    dependencies=[Depends(project_access)],
+)
 def approve(
     project_id: str,
     body: ApproveRequirements,

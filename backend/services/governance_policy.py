@@ -36,6 +36,28 @@ def admission_admin(conn: Connection, project: str, actor: str, role: str) -> bo
     )
 
 
+def require_input_admin(conn: Connection, project: str, actor: str) -> None:
+    role = active_role(conn, project, actor)
+    if not role:
+        raise not_found("Проект")
+    if not admission_admin(conn, project, actor, role):
+        raise DomainError("forbidden", "Недостаточно прав для изменения исходных данных.", 403)
+
+
+def can_prepare(conn: Connection, project: str, actor: str) -> bool:
+    """A proposal can be drafted by the working electorate. It cannot approve itself."""
+    role = active_role(conn, project, actor)
+    if role == "teamlead":
+        return True
+    state = explicit(conn, project)
+    return bool(role == "member" and state and state[1] in {"collective", "delegated"})
+
+
+def require_preparation(conn: Connection, project: str, actor: str) -> None:
+    if not can_prepare(conn, project, actor):
+        raise DomainError("forbidden", "Подготовка предложения недоступна.", 403)
+
+
 def participants(conn: Connection, project: str) -> dict[str, int]:
     return dict(
         conn.execute(

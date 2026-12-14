@@ -179,6 +179,10 @@ class CaseService:
     def __init__(self, database: Database, jobs: "JobService") -> None:
         self.database, self.jobs = database, jobs
 
+    def require_case_access(self, project: str, actor: str) -> None:
+        with self.database.transaction() as repo:
+            governance_policy.require_input_admin(repo.connection, project, actor)
+
     def get_case(self, project: str, version_id: str | None = None) -> dict:
         with self.database.transaction() as repo:
             conn = repo.connection
@@ -215,6 +219,7 @@ class CaseService:
     ) -> dict:
         with self.database.transaction(write=True) as repo:
             conn = repo.connection
+            governance_policy.require_input_admin(conn, project, actor)
             if source_type != "manual" and user_for_session(conn, token).id != actor:
                 raise unauthenticated()
             _version(expected, _case_version(conn, project))
@@ -382,6 +387,7 @@ class CaseService:
         with self.database.transaction(write=True) as repo:
             conn = repo.connection
             conn.row_factory = Row
+            governance_policy.require_preparation(conn, project, actor)
             case = self._source_case(conn, project, str(body.case_version_id))
             latest = _latest(conn, project, "draft")
             version = latest["draft_version"] if latest else 0

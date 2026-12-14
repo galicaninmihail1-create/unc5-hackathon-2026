@@ -142,7 +142,7 @@ def write_draft(
     source: str = "manual",
     replace_draft: bool = False,
 ) -> dict:
-    require_lead(conn, project, actor)
+    governance_policy.require_preparation(conn, project, actor)
     head = plan_version(conn, project)
     if head and head["state"] == "approved":
         raise DomainError("working_plan_exists", "Рабочий план уже утверждён.")
@@ -427,7 +427,7 @@ class PlanningService:
     def validate(self, project: str, actor: str, expected: int) -> dict:
         with self.database.transaction() as repo:
             conn = repo.connection
-            require_lead(conn, project, actor)
+            governance_policy.require_preparation(conn, project, actor)
             draft = plan_version(conn, project, state="draft")
             if draft is None:
                 raise not_found("Черновик плана")
