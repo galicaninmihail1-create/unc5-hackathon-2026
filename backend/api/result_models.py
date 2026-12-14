@@ -4,7 +4,7 @@ from datetime import datetime
 from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import Field, HttpUrl, model_validator
+from pydantic import AliasChoices, Field, HttpUrl, model_validator
 
 from backend.api.lobby_models import LobbyModel, Version
 
@@ -24,13 +24,25 @@ class ReportedCheck(LobbyModel):
 
 
 class ResultReport(LobbyModel):
-    summary: Text
+    summary: Text = Field(validation_alias=AliasChoices("summary", "actual_result"))
     claimed_criterion_ids: CriterionIds = Field(default_factory=list)
-    checks: Annotated[list[ReportedCheck], Field(max_length=25)] = Field(default_factory=list)
-    issues: TextList = Field(default_factory=list)
+    checks: Annotated[list[ReportedCheck], Field(max_length=25)] = Field(
+        default_factory=list, validation_alias=AliasChoices("checks", "checks_run")
+    )
+    issues: TextList = Field(
+        default_factory=list, validation_alias=AliasChoices("issues", "remaining_risks")
+    )
     limitations: TextList = Field(default_factory=list)
-    changed_artifacts: TextList = Field(default_factory=list)
+    changed_artifacts: TextList = Field(
+        default_factory=list, validation_alias=AliasChoices("changed_artifacts", "changed_files")
+    )
     impact_notes: TextList = Field(default_factory=list)
+    # Optional statements from the work-package form, not review evidence.
+    goal: Text | None = None
+    decisions: TextList | None = None
+    compatibility: Text | None = None
+    branch_or_revision: Text | None = None
+    next_actions: TextList | None = None
 
 
 class ResultWrite(ResultReport):

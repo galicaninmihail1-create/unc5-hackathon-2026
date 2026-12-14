@@ -41,6 +41,8 @@ def _project_package(
     kind: str,
     handoff: dict | None = None,
     legacy: bool = False,
+    *,
+    adaptive: bool = True,
 ) -> tuple[str, dict]:
     member, role, epoch = sync_feed.scope_for(conn, project, actor)
     task = _require_working_task(conn, project, task_id)
@@ -197,6 +199,20 @@ def _project_package(
             handoff=route,
         )
         package_handoffs.project_context(conn, project, task, manifest)
+        if adaptive:
+            from backend.services import hako_adaptation
+
+            assistance = hako_adaptation.competence(
+                conn, project, member, role, task_id, epoch=epoch
+            )["assistance"]
+            # Bind the actual instructions, never an assessment, private history or a score.
+            guidance = {
+                "explain": "Поясните ключевые понятия. Начните с примера и проверьте каждый шаг.",
+                "practice": "Покажите практический шаг, ожидаемый результат и способ проверки.",
+                "hint": "Кратко укажите следующий шаг и контрольный признак результата.",
+            }.get(assistance["depth"])
+            if guidance:
+                manifest["instructions"].append(guidance)
     check_material(manifest)
     scope = sync_feed.encode_cursor(conn, "task-package-scope", [project, member, role, epoch])
     fingerprint = hashlib.sha256(encode([scope, manifest]).encode()).hexdigest()
@@ -225,8 +241,28 @@ def _continuation(conn, project, task, member):
             "source_id": own["id"],
             "version": own["version"],
             "basis": "human_confirmed" if confirmed else "participant_report",
-            **select_fields(report, ("summary", "checks", "issues", "limitations", "impact_notes")),
+            **select_fields(
+                report,
+                (
+                    "summary",
+                    "checks",
+                    "issues",
+                    "limitations",
+                    "impact_notes",
+                    "changed_artifacts",
+                    "goal",
+                    "decisions",
+                    "compatibility",
+                    "branch_or_revision",
+                    "next_actions",
+                ),
+            ),
         },
+        **(
+            {"request": "Уточните оставшиеся шаги и ошибки по фактическим проверкам."}
+            if not report.get("next_actions") and not confirmed
+            else {}
+        ),
     }
 
 
@@ -239,8 +275,11 @@ def issue(
     tool: str | None = None,
     kind: str = "task",
     handoff: dict | None = None,
+    adaptive: bool = True,
 ) -> dict:
-    fingerprint, manifest = _project_package(conn, project, actor, task_id, tool, kind, handoff)
+    fingerprint, manifest = _project_package(
+        conn, project, actor, task_id, tool, kind, handoff, adaptive=adaptive
+    )
     return {
         "manifest": manifest,
         "basis_token": sync_feed.encode_cursor(conn, "task-package", [fingerprint]),

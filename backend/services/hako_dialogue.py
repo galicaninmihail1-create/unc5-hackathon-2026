@@ -160,7 +160,14 @@ def project_context(
         if not private and kind != "task":
             raise not_found("Рабочий пакет")
         manifest = hako_work_package.issue(
-            conn, project, actor, task_id, kind=kind, tool=guide.get("tool")
+            # Private guidance below respects the requested depth. Shared prompts never inherit it.
+            conn,
+            project,
+            actor,
+            task_id,
+            kind=kind,
+            tool=guide.get("tool"),
+            adaptive=False,
         )["manifest"]
         if not private:
             manifest.pop("tool_declaration", None)

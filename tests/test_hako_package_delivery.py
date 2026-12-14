@@ -44,6 +44,45 @@ def test_starter_and_continuation_use_actual_results_and_import_a_statement(sett
         assert progress["summary"] == body["summary"]
         assert require(lead.get(url), 200)["status"] == "in_progress"
 
+        structured = {
+            "goal": "Check the output",
+            "actual_result": "The input is parsed",
+            "changed_files": ["example.txt"],
+            "decisions": ["Keep the old format"],
+            "checks_run": [{"method": "manual", "outcome": "unexpected output"}],
+            "compatibility": "Unknown for old clients",
+            "limitations": ["One example only"],
+            "next_actions": ["Verify the output"],
+            "branch_or_revision": "candidate",
+            "remaining_risks": ["Unverified output"],
+        }
+        assert set(structured) == set(fresh["manifest"]["report_fields"])
+        reports = endpoint + "/" + fresh["package_id"] + "/reports"
+        version = fresh["version"]
+        assert (
+            command(
+                lead,
+                reports,
+                "duplicate-fields",
+                **structured,
+                summary="conflict",
+                expected_version=version,
+            ).status_code
+            == 422
+        )
+        entry = require(
+            command(lead, reports, "structured", **structured, expected_version=version), 201
+        )
+        after = package(lead, endpoint, task, "continuation")["manifest"]["continuation"][
+            "progress"
+        ]
+        assert after["basis"] == "participant_report" and after["source_id"] == entry["id"]
+        assert after["next_actions"] == structured["next_actions"]
+        assert after["checks"] == structured["checks_run"]
+        assert after["changed_artifacts"] == structured["changed_files"]
+        assert after["issues"] == structured["remaining_risks"]
+        assert require(lead.get(url), 200)["status"] == "in_progress"
+
 
 def test_integration_package_invalidates_only_linked_contract_consumers(settings):
     app = create_app(settings)

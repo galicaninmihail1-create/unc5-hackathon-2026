@@ -32,7 +32,15 @@ def test_preference_and_self_report_are_private_scoped_and_change_prompt(setting
         job = require(request(lead, private, first), 202)
         choice = selected | dict(expected_version=0, familiarity="new", explicit_consent=True)
         assert lead.put(endpoint, json=choice | {"explicit_consent": False}).status_code == 422
+        packages = path + "/work-packages"
+        original = require(lead.post(packages, json=selected), 200)
+        separate = require(lead.post(packages, json={"task_id": other["id"]}), 200)
         updated = require(lead.put(endpoint, json=choice), 200)
+        assert lead.get(packages + "/" + original["package_id"]).status_code == 409
+        assert require(lead.get(packages + "/" + separate["package_id"]), 200) == separate
+        adapted = require(lead.post(packages, json=selected), 200)["manifest"]
+        assert adapted["instructions"] != original["manifest"]["instructions"]
+        assert "familiarity" not in str(adapted) and "declared_interest" not in str(adapted)
         assert updated["declaration"]["basis"] == "declared"
         assert not updated["confirmed_work"] and updated["assistance"]["depth"] == "explain"
         assert updated["assistance"]["show_key_concepts"]
@@ -128,6 +136,17 @@ def test_catalogue_and_manual_continuation_do_not_infer_tool_access(settings):
         view = require(owner.get(options, params=query | {"ai_permitted": True}), 200)
         assert [o["id"] for o in view["options"]] == ["codex", "claude-code"]
         assert "shared_quota" in view["checks"] and view["declared_free_option"]
+        for tool, category, detail in [
+            ("Inkscape", "design", "макета"),
+            ("Kdenlive", "video", "длительность"),
+        ]:
+            pack = require(
+                owner.post(path + "/work-packages", json={"task_id": task["id"], "tool": tool}), 200
+            )
+            instructions = pack["manifest"]["use"]
+            assert (
+                instructions["category"] == category and detail in instructions["instructions"][0]
+            )
         args = {"kind": "continuation", "task_id": task["id"]}
         assert (
             owner.post(path + "/work-packages", json=args | {"tool": "Cursor"}).status_code == 409

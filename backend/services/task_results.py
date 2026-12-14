@@ -245,7 +245,7 @@ def create_revision(
 ) -> str:
     if task["execution"]["work_status"] != "in_progress":
         raise DomainError("invalid_transition", "Черновик доступен для задачи в работе.")
-    report = body.model_dump(mode="json", exclude={"expected_version"})
+    report = body.model_dump(mode="json", exclude={"expected_version"}, exclude_none=True)
     check_criteria(task, report["claimed_criterion_ids"])
     revision = task["current_result"]
     if revision and not revision["closed_at"]:

@@ -167,6 +167,7 @@ def change_direction(
             body.familiarity,
             body.depth,
         )
+        package_delivery.refresh(conn, str(project_id))
         return hako_adaptation.competence(*args, epoch=epoch)
 
 
