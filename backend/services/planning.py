@@ -356,6 +356,85 @@ def _public_task(task: dict, restricted: bool = False) -> dict:
     return public
 
 
+def _review_blocker(blocker: dict, visible: set[str]) -> dict:
+    if blocker.get("related_task_id") not in visible:
+        return blocker | {"related_task_id": None, "prerequisite_status": None}
+    return blocker
+
+
+def _review_history(history: list[dict], visible: set[str]) -> list[dict]:
+    return [
+        event
+        | {
+            "links": [
+                link
+                for link in event.get("links", [])
+                if link["kind"] not in {"related_task", "dependent_task"} or link["id"] in visible
+            ]
+        }
+        for event in history
+    ]
+
+
+def _review_card(card: dict, visible: set[str]) -> dict:
+    """Project both current reads and previously recorded write receipts."""
+    if card["id"] not in visible:
+        raise not_found("Задача рабочего плана")
+    execution = card["execution"]
+    for field in ("depends_on", "unmet_dependency_ids"):
+        card[field] = [ref for ref in card[field] if ref in visible]
+    card["milestone_id"] = None
+    card["history"] = _review_history(card["history"], visible)
+    card["execution"] = execution | {
+        "downstream_task_ids": [ref for ref in execution["downstream_task_ids"] if ref in visible],
+        "blockers": [_review_blocker(b, visible) for b in execution["blockers"]],
+    }
+    for detail in (*card["impact"]["reasons"], *card.get("actions", {}).values()):
+        if detail.get("dependency_id") not in visible:
+            detail.pop("dependency_id", None)
+        detail.pop("requirement_ids", None)
+    return card
+
+
+def _assigned_reviews(conn: Connection, project: str, member: str) -> set[str]:
+    return {
+        row[0]
+        for row in conn.execute(
+            f"SELECT task_id FROM {review_source(conn)} WHERE project_id=? AND member_id=?",
+            (project, member),
+        )
+    }
+
+
+def _mentor_plan(tasks: list[dict], member: str, team: bool) -> dict:
+    assigned = {task["id"] for task in tasks if task["reviewer_membership_id"] == member}
+    cards = [
+        _public_task(task, task["id"] not in assigned)
+        if team
+        else _review_card(_public_task(task), assigned)
+        for task in tasks
+        if team or task["id"] in assigned
+    ]
+    # Raw plan versions contain other members' skills and availability.
+    return {
+        "ready_for_planning": False,
+        "passport_id": None,
+        "candidate_case_version_id": None,
+        "effective_case_version_id": None,
+        "draft": None,
+        "approved": None,
+        "validation_status": "not_validated",
+        "generation": {"state": "not_requested", "job_id": None},
+        "needs_review": False,
+        "impact": None,
+        "ready_for_execution": False,
+        "task_count": len(cards),
+        "tasks": cards,
+        "milestones": [],
+        "validation": None,
+    }
+
+
 def _visible_history(history: list[dict], *, restricted: bool) -> list[dict]:
     if not restricted:
         return history
@@ -701,6 +780,8 @@ class PlanningService:
 
     def versions(self, project: str, limit: int, offset: int) -> list[dict]:
         with self.database.transaction() as repo:
+            if governance_policy.mentor_scope(repo.connection, project):
+                return []
             cursor = repo.connection.execute(
                 """SELECT * FROM plan_versions WHERE project_id=?
                    ORDER BY version DESC LIMIT ? OFFSET ?""",
@@ -717,6 +798,8 @@ class PlanningService:
 
     def version(self, project: str, id_: str, compare_to: str | None = None) -> dict:
         with self.database.transaction() as repo:
+            if governance_policy.mentor_scope(repo.connection, project):
+                raise not_found("Версия плана")
             result = plan_version(repo.connection, project, id_=id_)
             if not result:
                 raise not_found("Версия плана")
@@ -730,7 +813,7 @@ class PlanningService:
     def state(self, project: str, settings: Settings, actor: str | None = None) -> dict:
         with self.database.transaction() as repo:
             conn = repo.connection
-            member, role = _acting_member(conn, project, actor) if actor else (None, None)
+            mentor = governance_policy.mentor_scope(conn, project, actor)
             current = basis(conn, project)
             draft = plan_version(conn, project, state="draft")
             approved = plan_version(conn, project, state="approved")
@@ -739,6 +822,28 @@ class PlanningService:
             tasks, impact = (
                 _review_tasks(conn, project, approved, current) if approved else ([], None)
             )
+            if mentor:
+                result = _mentor_plan(
+                    tasks,
+                    mentor.member,
+                    mentor.team or bool({"responsibility", "replan", "plan"} & mentor.actions),
+                )
+                if (
+                    draft
+                    and "plan" in mentor.actions
+                    and (not approved or draft["version"] > approved["version"])
+                ):
+                    # A human approving the proposed plan can see the proposal,
+                    # never the underlying individual skill and availability records.
+                    stale = draft["basis"] != current
+                    draft["basis"]["skill_revisions"] = {}
+                    draft["validation"]["workload"] = []
+                    result.update(
+                        draft=draft,
+                        needs_review=stale,
+                        validation_status="stale" if stale else draft["validation"]["status"],
+                    )
+                return result
             needs_review = needs_review or bool(impact and impact["needs_review"])
             validation = visible["validation"] if visible else None
             if approved and current and not needs_review:
@@ -766,12 +871,7 @@ class PlanningService:
                 "task_count": len(tasks)
                 if approved
                 else (len(draft["data"]["tasks"]) if draft else 0),
-                "tasks": [
-                    _public_task(
-                        task, role == "mentor" and task["reviewer_membership_id"] != member
-                    )
-                    for task in tasks
-                ],
+                "tasks": [_public_task(task) for task in tasks],
                 "milestones": _working_milestones(conn, project, approved["id"], tasks)
                 if approved
                 else [],
@@ -803,26 +903,38 @@ class PlanningService:
             member, role = _acting_member(conn, project, actor)
             task = _require_working_task(conn, project, task_id)
             actions = working_actions(conn, project, task, member, role, self.settings)
-            return _public_task(
+            card = _public_task(
                 task, role == "mentor" and task["reviewer_membership_id"] != member
             ) | {"actions": actions}
+            mentor = (
+                governance_policy.mentor_scope(conn, project, actor) if role == "mentor" else None
+            )
+            if mentor and not mentor.team:
+                return _review_card(card, _assigned_reviews(conn, project, member))
+            return card
 
     def blockers(self, project: str, actor: str, task_id: str) -> list[dict]:
         with self.database.transaction() as repo:
             conn = repo.connection
-            _acting_member(conn, project, actor)
+            mentor = governance_policy.mentor_scope(conn, project, actor)
             task = _require_working_task(conn, project, task_id)
+            if mentor and not mentor.team and task["reviewer_membership_id"] != mentor.member:
+                raise not_found("Задача рабочего плана")
             manual = manual_blockers(conn, project, task_id=task_id, active_only=False)
-            return manual + [
+            blockers = manual + [
                 blocker
                 for blocker in task["execution"]["blockers"]
                 if blocker["source"] == "server"
             ]
+            if mentor and not mentor.team:
+                visible = _assigned_reviews(conn, project, mentor.member)
+                return [_review_blocker(b, visible) for b in blockers]
+            return blockers
 
     def problem_episode(self, project: str, actor: str, task_id: str, episode: str) -> dict:
         with self.database.transaction() as repo:
             conn = repo.connection
-            _acting_member(conn, project, actor)
+            governance_policy.require_team_view(conn, project, actor)
             task = _require_working_task(conn, project, task_id)
             identity = identity_table(conn, project)
             row = conn.execute(
@@ -920,7 +1032,10 @@ class PlanningService:
     ) -> list[dict]:
         with self.database.transaction() as repo:
             conn = repo.connection
-            member, role = _acting_member(conn, project, actor)
+            mentor = governance_policy.mentor_scope(conn, project, actor)
+            assigned = _assigned_reviews(conn, project, mentor.member) if mentor else set()
+            if mentor and not mentor.team and task_id not in assigned:
+                return []
             row = conn.execute(
                 """SELECT t.data FROM plan_tasks p JOIN tasks t ON t.id=p.task_id
                    WHERE p.project_id=? AND p.task_id=?""",
@@ -931,8 +1046,10 @@ class PlanningService:
             task = json.loads(row[0])
             history = _visible_history(
                 task["history"],
-                restricted=role == "mentor" and task["reviewer_membership_id"] != member,
+                restricted=bool(mentor and task_id not in assigned),
             )
+            if mentor and not mentor.team:
+                history = _review_history(history, assigned)
             return list(reversed(history))[offset : offset + limit]
 
     @contextmanager
@@ -1156,7 +1273,10 @@ class PlanningService:
                         raise DomainError(
                             "idempotency_conflict", "Ключ использован в другом запросе."
                         )
-                    return json.loads(replay[3])
+                    receipt = json.loads(replay[3])
+                    if role == "mentor":
+                        return _review_card(receipt, _assigned_reviews(conn, project, member))
+                    return receipt
             if verify_source:
                 verify_source(conn)
             if task["version"] != command.expected_version:
@@ -1324,9 +1444,10 @@ class PlanningService:
                     self.settings.hako_defense_audit_lead_seconds,
                     self.settings.hako_defense_critical_seconds,
                 )
-            result = PlannedTask.model_validate(
-                _public_task(_require_working_task(conn, project, task_id))
-            ).model_dump(mode="json", exclude_unset=True)
+            card = _public_task(_require_working_task(conn, project, task_id))
+            if role == "mentor":
+                card = _review_card(card, _assigned_reviews(conn, project, member))
+            result = PlannedTask.model_validate(card).model_dump(mode="json", exclude_unset=True)
             if key:
                 conn.execute(
                     """INSERT INTO task_execution_requests

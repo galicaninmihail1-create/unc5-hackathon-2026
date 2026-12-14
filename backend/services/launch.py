@@ -323,6 +323,20 @@ def launch_status(conn: Connection, project: str) -> dict:
     }
 
 
+def _mentor_decision(row: dict) -> dict:
+    """Shared decisions or explicitly delegated drafts, without individual diagnostics."""
+    data = row["data"]
+    if row["kind"] in {"roles", "passport"}:
+        roles = data if row["kind"] == "roles" else data["working_roles"]
+        roles.pop("diagnostics", None)
+        for person in roles["assignments"]:
+            for key in ("evidence_fields", "rationale", "risks"):
+                person.pop(key, None)
+    if row["kind"] == "concepts" and row["state"] == "approved":
+        data["concepts"] = [c for c in data["concepts"] if c["id"] == data.get("selected_id")]
+    return row
+
+
 class LaunchService:
     def __init__(self, database: Database) -> None:
         self.database = database
@@ -330,8 +344,22 @@ class LaunchService:
     def state(self, project: str, kind: str, actor: str) -> dict:
         with self.database.transaction() as repo:
             conn = repo.connection
-            head = latest(conn, project, kind)
+            mentor = governance_policy.mentor_scope(conn, project, actor)
+            preparing = bool(
+                mentor
+                and (
+                    ("concept" if kind == "concepts" else kind) in mentor.actions
+                    or (kind == "roles" and "roles_reconfirm" in mentor.actions)
+                )
+            )
+            if mentor and not mentor.team and not preparing:
+                raise not_found("Рабочая область")
             active = latest(conn, project, kind, state="approved")
+            if mentor and active:
+                active = _mentor_decision(active)
+            head = active if mentor and not preparing else latest(conn, project, kind)
+            if mentor and head:
+                head = _mentor_decision(head)
             basis = stage_basis(conn, project, kind, active["phase"] if active else None)
             state = {
                 "version": head["version"] if head else 0,
@@ -346,7 +374,9 @@ class LaunchService:
             }
             if kind == "roles":
                 state["feedback"] = (
-                    _visible_feedback(conn, project, head["id"], actor) if head else []
+                    _visible_feedback(conn, project, head["id"], actor)
+                    if head and not mentor
+                    else []
                 )
             return state
 
@@ -361,10 +391,15 @@ class LaunchService:
     ):
         with self.database.transaction() as repo:
             conn = repo.connection
+            mentor = governance_policy.mentor_scope(conn, project, actor)
+            if mentor and not mentor.team:
+                raise not_found("Рабочая область")
             if version is not None:
                 row = latest(conn, project, kind, version=version)
-                if not row:
+                if not row or (mentor and row["state"] != "approved"):
                     raise not_found("Редакция")
+                if mentor:
+                    return _mentor_decision(row)
                 if actor and kind == "roles":
                     row["feedback"] = _visible_feedback(conn, project, row["id"], actor)
                 return row
@@ -374,8 +409,9 @@ class LaunchService:
                 for row in conn.execute(
                     """SELECT id,version,state,phase,author_id,created_at,reason
                    FROM launch_versions
-                   WHERE project_id=? AND kind=? ORDER BY version DESC LIMIT ? OFFSET ?""",
-                    (project, kind, limit, offset),
+                   WHERE project_id=? AND kind=? AND (NOT ? OR state='approved')
+                   ORDER BY version DESC LIMIT ? OFFSET ?""",
+                    (project, kind, bool(mentor), limit, offset),
                 )
             ]
 

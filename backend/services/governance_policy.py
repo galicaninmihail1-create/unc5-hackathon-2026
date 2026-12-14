@@ -3,6 +3,7 @@
 import json
 from dataclasses import dataclass
 from sqlite3 import Connection
+from time import time
 
 from backend.database.governance import installed
 from backend.database.membership import active_role, live_project
@@ -142,7 +143,6 @@ def require_direct(conn: Connection, project: str, actor: str) -> None:
     """Legacy approval routes keep their old shape and use the explicit authority when present."""
     if explicit(conn, project) is None:
         return
-    from time import time
 
     state = read(conn, project, int(time()))
     member, _, _ = identity(conn, project, actor)
@@ -170,3 +170,36 @@ def mentor_grant(
 
 def team_mentor(conn: Connection, project: str, member: str, epoch: int, now: int) -> bool:
     return mentor_grant(conn, project, member, epoch, now) is not None
+
+
+@dataclass(frozen=True)
+class MentorScope:
+    member: str
+    team: bool
+    actions: frozenset[str]
+
+
+def mentor_scope(conn: Connection, project: str, actor: str | None = None) -> MentorScope | None:
+    """Return membership and live team access, including on legacy request-scoped reads."""
+    if actor is None:
+        from backend.database.store import project_scope
+
+        scope = project_scope.get()
+        if not scope or scope[2] != "mentor":
+            return None
+        if scope[0] != project:
+            raise not_found("Проект")
+        actor = scope[1]
+    member, role, epoch = identity(conn, project, actor)
+    if role != "mentor":
+        return None
+    now = int(time())
+    authority = read(conn, project, now)
+    actions = authority.actions if authority.coordinator == member else frozenset()
+    return MentorScope(member, team_mentor(conn, project, member, epoch, now), actions)
+
+
+def require_team_view(conn: Connection, project: str, actor: str | None = None) -> None:
+    scope = mentor_scope(conn, project, actor)
+    if scope and not scope.team:
+        raise not_found("Рабочая область")

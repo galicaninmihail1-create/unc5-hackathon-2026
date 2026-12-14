@@ -171,6 +171,15 @@ class MembershipService:
             conn = self._connection(repo)
             role = _role(conn, project, actor)
             admin = governance_policy.admission_admin(conn, project, actor, role)
+            scope = (
+                governance_policy.mentor_scope(conn, project, actor) if role == "mentor" else None
+            )
+            if (
+                scope
+                and not scope.team
+                and not scope.actions.intersection({"responsibility", "roles", "replan", "plan"})
+            ):
+                return [_member(conn, project, scope.member)]
             return [
                 dict(row)
                 for row in conn.execute(

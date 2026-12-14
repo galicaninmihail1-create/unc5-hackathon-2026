@@ -618,6 +618,10 @@ def project_work_state(
         lobby, work_basis, draft, tasks, points, req_views, restricted=restricted
     )
     if restricted:
+        for field in work_basis:
+            if field.endswith("_id"):
+                work_basis[field] = None
+        work_basis["plan_version"] = None
         chapters = [
             chapter | {"active_membership_ids": []} for chapter in chapters if chapter["task_ids"]
         ]

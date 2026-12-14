@@ -156,10 +156,10 @@ def _versions(row):
 class Review:
     """One current authorization and one ordered working projection in this transaction."""
 
-    def __init__(self, conn, project, actor, task_id, *, work=None):
+    def __init__(self, conn, project, actor, task_id, *, work=None, now: int | None = None):
         self.conn, self.actor = conn, actor
         member, role, epoch = governance_policy.identity(conn, project, actor)
-        self.now = int(time())
+        self.now = int(time()) if now is None else now
         self.key = project, member, task_id or ""
         self.epoch, self.grant = epoch, None
         if role != "mentor":
@@ -274,7 +274,7 @@ def refresh(
             if governance_policy.team_mentor(conn, project, member, epoch, now):
                 scopes.append(None)
             for task_id in scopes:
-                review = Review(conn, project, actor, task_id, work=work)
+                review = Review(conn, project, actor, task_id, work=work, now=now)
                 old.pop((member, task_id or ""), None)
                 review.store("scheduled" if scheduled else "changed")
                 if jobs is not None:

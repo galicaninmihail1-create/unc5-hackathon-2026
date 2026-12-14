@@ -196,8 +196,10 @@ def visible_job(conn: Connection, job: Row) -> bool:
     if job["operation"] == "conversation":
         return False
     scope = project_scope.get()
-    if not scope or scope[2] != "mentor" or job["operation"] != "result_review":
+    if not scope or scope[2] != "mentor":
         return True
+    if job["operation"] != "result_review":
+        return False
     return (
         conn.execute(
             f"""SELECT 1 FROM {review_source(conn)} r JOIN project_memberships m ON m.id=r.member_id

@@ -669,6 +669,7 @@ class GovernanceService:
             )
             if earlier:
                 row = _proposal(conn, project, earlier)
+                self._visible_proposal(conn, row, member, role, actor)
                 return _view(conn, row, member, actor, now)
             if project_archived(conn, project) and phase != ("archive_project", "restore"):
                 raise DomainError("project_archived", "Проект доступен только для чтения.")

@@ -172,7 +172,9 @@ def test_single_scope_request_dedup_repair_summary_and_independent_confirmation(
         assert ask(mentor, path, ready, root).status_code == 409
         assert ask(mentor, path, pending, root, "first").status_code == 409
         verdict(mentor, result, 5, criterion, evidence=[material]).raise_for_status()
-        move(mentor, task_url, "complete", 6, result).raise_for_status()
+        completed = require(move(mentor, task_url, "complete", 6, result), 200)
+        assert child["id"] not in json.dumps(completed)
+        assert require(move(mentor, task_url, "complete", 6, result), 200) == completed
         confirmed = overview(mentor, path, root)
         assert confirmed["confirmed_tasks"] == 1 and confirmed["work"][0]["result_version"] == 1
         grant_team(lead, mentor, path)

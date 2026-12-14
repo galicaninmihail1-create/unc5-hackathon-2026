@@ -68,9 +68,16 @@ def active_owner(conn: Connection, project: str, member: str) -> bool:
     )
 
 
-def require_access(conn: Connection, project: str, actor: str) -> tuple[str, str]:
+def require_access(
+    conn: Connection, project: str, actor: str, *, decision: bool = False
+) -> tuple[str, str]:
     member, role = _acting_member(conn, project, actor)
     if role == "mentor":
+        if (
+            decision
+            and "architecture" in governance_policy.mentor_scope(conn, project, actor).actions
+        ):
+            return member, role
         raise DomainError("forbidden", "Технические материалы доступны рабочей команде.", 403)
     return member, role
 
@@ -372,7 +379,7 @@ class TechnicalService:
     def overview(self, project: str, actor: str, kind: str | None, limit: int, offset: int) -> dict:
         with self.database.transaction() as repo:
             conn = repo.connection
-            require_access(conn, project, actor)
+            require_access(conn, project, actor, decision=True)
             active, tasks = self._active_context(conn, project)
             history = resource_history(conn, project, workspace_id(project), 1, 0)
             workspace = next((item for item in active if item["kind"] == "workspace"), None)
@@ -402,9 +409,16 @@ class TechnicalService:
     def detail(self, project: str, actor: str, id_: str) -> dict:
         with self.database.transaction() as repo:
             conn = repo.connection
-            require_access(conn, project, actor)
+            _, role = require_access(conn, project, actor, decision=True)
             active, tasks = self._active_context(conn, project)
-            return phase_view(conn, revision(conn, project, id_), active, tasks)
+            item = revision(conn, project, id_)
+            if (
+                role == "mentor"
+                and item not in active
+                and resource_history(conn, project, item["resource_id"], 1, 0)[0]["id"] != id_
+            ):
+                raise not_found("Редакция технического ресурса")
+            return phase_view(conn, item, active, tasks)
 
     def history(self, project: str, actor: str, id_: str, limit: int, offset: int) -> list:
         with self.database.transaction() as repo:
@@ -672,7 +686,7 @@ def head(item: dict) -> dict:
 def resource_state(service: TechnicalService, project: str, actor: str, resource: str) -> dict:
     with service.database.transaction() as repo:
         conn = repo.connection
-        require_access(conn, project, actor)
+        require_access(conn, project, actor, decision=True)
         active, tasks = service._active_context(conn, project)
         history = resource_history(conn, project, resource, 1, 0)
         if not history:

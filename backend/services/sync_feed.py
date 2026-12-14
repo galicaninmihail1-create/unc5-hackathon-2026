@@ -87,11 +87,13 @@ def _cursor_scope(conn, project, scope, now):
            ORDER BY h.rowid DESC LIMIT 1""",
         (project, member),
     ).fetchone()
-    if grant or last:
+    state = governance_policy.read(conn, project, now)
+    authority = state.version if state.coordinator == member else None
+    if grant or last or authority:
         return (
             member,
             role,
-            hashlib.sha256(f"{epoch}:{grant}:{last and last[0]}".encode()).hexdigest(),
+            hashlib.sha256(f"{epoch}:{grant}:{last and last[0]}:{authority}".encode()).hexdigest(),
         )
     return scope
 
@@ -322,10 +324,18 @@ DECISION_PATHS = {
 def decision_history(conn: Connection, project: str, actor: str, limit: int, offset: int) -> list:
     from datetime import UTC, datetime
 
-    _, role, _ = scope_for(conn, project, actor)
-    if role == "mentor":
+    mentor = governance_policy.mentor_scope(conn, project, actor)
+    if mentor and not mentor.team:
         raise DomainError("forbidden", "Журнал решений доступен рабочей команде.", 403)
-    markers = ",".join("?" for _ in DECISION_PATHS)
+    paths = DECISION_PATHS
+    if mentor:
+        paths = {
+            kind: path
+            for kind, path in paths.items()
+            if path not in {"/members", "/technical-workspace"}
+        }
+        paths.update(plan_approved="/plan", requirement_verification_recorded="/requirements")
+    markers = ",".join("?" for _ in paths)
     return [
         {
             "id": identifier,
@@ -333,7 +343,7 @@ def decision_history(conn: Connection, project: str, actor: str, limit: int, off
             "kind": kind,
             "occurred_at": datetime.fromtimestamp(at, UTC),
             "object_id": obj,
-            "source_path": f"/api/v1/projects/{project}{DECISION_PATHS[kind]}",
+            "source_path": f"/api/v1/projects/{project}{paths[kind]}",
         }
         for identifier, author, kind, at, obj in conn.execute(
             f"""SELECT id,actor_id,kind,occurred_at,coalesce(
@@ -342,6 +352,6 @@ def decision_history(conn: Connection, project: str, actor: str, limit: int, off
                     json_extract(details,'$.plan_id'),json_extract(details,'$.member_id'))
                 FROM membership_events WHERE project_id=? AND kind IN ({markers})
                 ORDER BY occurred_at DESC,rowid DESC LIMIT ? OFFSET ?""",
-            (project, *DECISION_PATHS, limit, offset),
+            (project, *paths, limit, offset),
         )
     ]

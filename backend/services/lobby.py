@@ -126,7 +126,9 @@ def _snapshot(
             "role": system_role,
             "avatar": _avatar(avatar),
             "skills_complete": (
-                None if system_role == "mentor" else _skill(skill, version, event)["complete"]
+                None
+                if "mentor" in (role, system_role)
+                else _skill(skill, version, event)["complete"]
             ),
         }
         for member, user, label, system_role, skill, version, avatar in _roster(conn, project_id)
@@ -166,7 +168,7 @@ def _snapshot(
         conditions.append("requirements_approval_required")
     ready_for_roles = status == "confirmed" and case_state["has_approved_requirements"]
     launch = launch_status(conn, project_id)
-    if include_launch_ai:
+    if include_launch_ai and role != "mentor":
         launch["ai_operations"] = launch_ai_state(conn, project_id, settings)
     conditions.extend(launch["missing_conditions"])
     return {
@@ -196,10 +198,15 @@ class LobbyService:
 
     def snapshot(self, project: str, user: str) -> dict:
         with self.database.transaction() as repo:
+            governance_policy.require_team_view(repo.connection, project, user)
             role = _role(repo.connection, project, user)
-            return _snapshot(
+            result = _snapshot(
                 repo.connection, require(repo, "projects", project), role, self.settings
             )
+            if role == "mentor":
+                result["case_analysis_job_id"] = None
+                result["has_case_proposals"] = False
+            return result
 
     def update_event(self, project: str, user: str, body: EventWrite) -> dict:
         with self.database.transaction(write=True) as repo:

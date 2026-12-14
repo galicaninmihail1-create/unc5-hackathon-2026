@@ -171,6 +171,7 @@ class ProjectService:
 
     def get_artifact(self, project_id: str, kind: ArtifactKind) -> dict:
         with self.database.transaction() as repo:
+            governance_policy.require_team_view(repo.connection, project_id)
             require(repo, "projects", project_id)
             artifact = repo.artifact(project_id, kind)
             if artifact is None:
@@ -240,7 +241,10 @@ class ProjectService:
 
     def list_tasks(self, project_id: str, status: TaskStatus | None = None) -> list[dict]:
         with self.database.transaction() as repo:
+            mentor = governance_policy.mentor_scope(repo.connection, project_id)
             require(repo, "projects", project_id)
+            if mentor and not mentor.team:
+                return []
             tasks = repo.legacy_tasks(project_id)
             links = assignments(repo.connection, project_id)
             priority = {"critical": 0, "high": 1, "medium": 2, "low": 3}
@@ -375,6 +379,7 @@ class ProjectService:
 
     def list_sprints(self, project_id: str) -> list[dict]:
         with self.database.transaction() as repo:
+            governance_policy.require_team_view(repo.connection, project_id)
             require(repo, "projects", project_id)
             return repo.list("sprints", project_id)
 
@@ -452,6 +457,7 @@ class ProjectService:
 
     def list_ceremonies(self, project_id: str, kind: CeremonyKind) -> list[dict]:
         with self.database.transaction() as repo:
+            governance_policy.require_team_view(repo.connection, project_id)
             require(repo, "projects", project_id)
             return [r for r in repo.list("ceremonies", project_id) if r["kind"] == kind]
 
@@ -490,6 +496,7 @@ class ProjectService:
 
     def progress(self, project_id: str) -> dict:
         with self.database.transaction() as repo:
+            governance_policy.require_team_view(repo.connection, project_id)
             require(repo, "projects", project_id)
             active_id = repo.active_sprint_id(project_id)
             return self._progress(
@@ -503,6 +510,7 @@ class ProjectService:
     def context(self, project_id: str) -> dict:
         """A consistent project snapshot for the AI module, without configuration/secrets."""
         with self.database.transaction() as repo:
+            governance_policy.require_team_view(repo.connection, project_id)
             project = require(repo, "projects", project_id)
             artifacts = repo.artifacts(project_id)
             tasks = repo.legacy_tasks(project_id)
