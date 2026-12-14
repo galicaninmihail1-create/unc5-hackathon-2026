@@ -42,15 +42,16 @@ def _server_proposal(conn: Connection, proposal: Row) -> bool:
     return _server_proposals_installed(conn) and bool(proposal["is_hako"])
 
 
-def _problem_recipients(conn: Connection, project: str, issue: str) -> set[str]:
+def _problem_recipients(conn: Connection, project: str, issue: str, now: int) -> set[str]:
     additional = ""
-    if conn.execute("PRAGMA user_version").fetchone()[0] >= 37:
+    assistance = conn.execute("PRAGMA user_version").fetchone()[0] >= 37
+    if assistance:
         additional = """ OR json_extract(t.data,'$.priority')='high'
             OR json_extract(t.data,'$.integration')=1 OR EXISTS (
                 SELECT 1 FROM work_support s
                 WHERE s.blocker_id=b.id AND s.closed_at IS NULL AND s.circumstance<>'blocker'
             )"""
-    return {
+    targets = {
         row[0]
         for row in conn.execute(
             f"""WITH blocker AS (
@@ -80,12 +81,18 @@ def _problem_recipients(conn: Connection, project: str, issue: str) -> set[str]:
             (project, issue, project, project),
         )
     }
+    if assistance and targets:
+        from backend.services.work_support import discussion_specialist
+
+        if specialist := discussion_specialist(conn, project, issue, now):
+            targets.add(specialist)
+    return targets
 
 
 def propose_critical_blocker(conn: Connection, project: str, actor: str, issue: str, now: int):
     if not _server_proposals_installed(conn):
         return
-    targets = _problem_recipients(conn, project, issue)
+    targets = _problem_recipients(conn, project, issue, now)
     member, _, epoch = _actor(conn, project, actor)
     if member not in targets or not 2 <= len(targets) <= 51:
         return
@@ -286,7 +293,7 @@ def _proposal(conn: Connection, project: str, proposal_id: str, member: str, epo
     if result["state"] == "pending" and len(audience) != len(ballots):
         result["state"] = "stale"
     server = _server_proposal(conn, row)
-    current = not server or audience == _problem_recipients(conn, project, row["issue_id"])
+    current = not server or audience == _problem_recipients(conn, project, row["issue_id"], now)
     current = current and discussion_basis.current(conn, row)
     if not current and result["state"] == "pending":
         result["state"] = "stale"
@@ -405,6 +412,25 @@ def propose(
         (project, issue),
     )
     discussion_basis.retire_changed(conn, project, issue)
+    # The specialist's permission can expire between scans without a task edit.
+    if not server and _server_proposals_installed(conn):
+        pending = conn.execute(
+            """SELECT id FROM discussion_proposals WHERE project_id=? AND issue_id=?
+               AND state='pending' AND is_hako=1 AND kind IN ('create','reopen')""",
+            (project, issue),
+        ).fetchone()
+        if pending:
+            previous = {
+                r[0]
+                for r in conn.execute(
+                    "SELECT member_id FROM discussion_ballots WHERE proposal_id=?",
+                    (pending[0],),
+                )
+            }
+            if previous != _problem_recipients(conn, project, issue, now):
+                conn.execute(
+                    "UPDATE discussion_proposals SET state='stale' WHERE id=?", (pending[0],)
+                )
     receipt = str(uuid4())
     _remember(
         conn, project, member, "server_propose" if server else "propose", key, digest, receipt
@@ -1522,6 +1548,9 @@ def revise_proposal(
         row["discussion_id"] and not _can_reopen(conn, row["discussion_id"], targets)
     ):
         raise DomainError("proposal_not_open", "Предложение больше не принимает решения.")
+    if before == targets and (view["decision"] == "accept") == join_self:
+        _remember(conn, project, member, "revise_proposal", key, digest, proposal_id)
+        return view
     conn.execute(
         "UPDATE discussion_proposals SET version=version+1 WHERE id=? AND version=?",
         (proposal_id, expected_version),

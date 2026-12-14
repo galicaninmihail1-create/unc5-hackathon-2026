@@ -431,3 +431,56 @@ def test_public_blocker_and_practice_schemas_remain_unambiguous(settings):
         assert cards(lead, path)[0]["fact"]["circumstance"] == "contradiction"
         assert command(lead, url, "observed", **item).status_code == 409
         assert require(command(lead, url, "legacy", **(item | {"expected_version": 2})), 200)
+
+
+@pytest.mark.parametrize("withdraw", [False, True])
+def test_specialist_outside_dependency_needs_a_separate_discussion_vote(settings, withdraw):
+    app = create_app(settings)
+    with browser(app) as lead, browser(app) as specialist:
+        register(lead, "lead")
+        register(specialist, "specialist")
+
+        def parallel_work(path, req, owner, plan):
+            assign_child(lead)(path, req, owner, plan)
+            plan["tasks"][1].update(direction=plan["tasks"][0]["direction"], depends_on=[])
+
+        path, _, (root, parallel) = materialize(lead, member=specialist, change=parallel_work)
+        problem(lead, route(path, root), "specialist_needed")
+        proposals = path + "/discussion-proposals"
+        (own,) = cards(lead, path)
+        assert own["private"]["candidate_id"] == parallel["assignee_membership_id"]
+        respond(lead, path, own, "request_specialist", until=instant())
+        assert require(specialist.get(proposals), 200) == []
+        (contact,) = cards(specialist, path)
+        respond(specialist, path, contact, "accept")
+        (invite,) = require(specialist.get(proposals), 200)
+        assert invite["origin"] == "hako" and invite["decision"] is None
+        assert "contact_state" not in str(invite) and "candidate_id" not in str(invite)
+        (other,) = require(lead.get(proposals), 200)
+        assert other["decision"] is None
+        ballots = proposals + "/" + invite["id"] + "/decisions"
+        yes = dict(semantic_version=invite["version"], expected_decision_version=0, action="accept")
+        assert require(command(lead, ballots, "first", **yes), 200)["state"] == "pending"
+        assert require(lead.get(path + "/discussions"), 200) == []
+        if withdraw:
+            respond(lead, path, cards(lead, path)[0], "withdraw")
+            assert require(specialist.get(proposals), 200)[0]["allowed_decisions"] == []
+            require(command(specialist, ballots, "late", **yes), 409)
+            assert require(specialist.get(path + "/discussions"), 200) == []
+            # An obsolete machine invitation must not consume the manual proposal slot.
+            require(
+                command(
+                    lead,
+                    proposals,
+                    "manual",
+                    problem_id=invite["problem"]["id"],
+                    invitee_ids=[parallel["assignee_membership_id"]],
+                ),
+                202,
+            )
+            assert require(specialist.get(proposals), 200)[0]["origin"] == "participant"
+        else:
+            assert (
+                require(command(specialist, ballots, "second", **yes), 200)["state"] == "accepted"
+            )
+            assert len(require(specialist.get(path + "/discussions"), 200)) == 1

@@ -44,7 +44,7 @@ def digest(value) -> str:
     return hashlib.sha256(encode(value).encode()).hexdigest()
 
 
-def _rows(conn, project):
+def _rows(conn, project, *, blocker=None):
     cur = conn.cursor()
     cur.row_factory = Row
     return cur.execute(
@@ -52,8 +52,9 @@ def _rows(conn, project):
                   q.state AS mini_state,q.snooze_until
            FROM work_support s JOIN task_blockers b ON b.id=s.blocker_id
            LEFT JOIN chat_mini_questions q ON q.question_id=s.question_id
-           WHERE s.project_id=? AND s.closed_at IS NULL ORDER BY s.rowid DESC""",
-        (project,),
+           WHERE s.project_id=? AND s.closed_at IS NULL AND (? IS NULL OR s.blocker_id=?)
+           ORDER BY s.rowid DESC""",
+        (project, blocker, blocker),
     ).fetchall()
 
 
@@ -260,6 +261,34 @@ class Work:
             allowed = self.managers(task, row["related_task_id"], include_mentors=False)
             return {k: v for k, v in allowed.items() if v in json.loads(row["audience"])}
         return {}
+
+
+def discussion_specialist(conn: Connection, project: str, blocker: str, now: int) -> str | None:
+    """A current, agreed contact can receive a separate voluntary invitation."""
+    for row in _rows(conn, project, blocker=blocker):
+        if row["circumstance"] != "specialist_needed" or row["contact_state"] not in {
+            "accepted",
+            "answered",
+        }:
+            continue
+        work = Work(conn, project, now)
+        if work.live(row) and work.status(row) in {"accepted", "answered"}:
+            member = json.loads(row["contact"])[0]
+            if work.people[member][1] in {"member", "teamlead"}:
+                return member
+    return None
+
+
+def _invite(work, member, blocker):
+    from backend.services import discussions
+
+    before = work.conn.row_factory
+    try:
+        discussions.propose_critical_blocker(
+            work.conn, work.project, work.people[member][0], blocker, work.now
+        )
+    finally:
+        work.conn.row_factory = before
 
 
 def _near(task, now):
@@ -491,13 +520,7 @@ def _start(work, task, blocker, circumstance, now):
         ),
     )
     if circumstance != "blocker" or task["priority"] in {"critical", "high"} or task["integration"]:
-        from backend.services import discussions
-
-        before = conn.row_factory
-        try:
-            discussions.propose_critical_blocker(conn, project, actor, blocker["id"], now)
-        finally:
-            conn.row_factory = before
+        _invite(work, member, blocker["id"])
 
 
 def _send(work, row, notices):
@@ -737,6 +760,8 @@ def act(
     )
     refresh(conn, project, now)
     row = next(r for r in _rows(conn, project) if r["id"] == identifier)
+    if body.action == "accept" and row["circumstance"] == "specialist_needed":
+        _invite(work, row["member_id"], row["blocker_id"])
     return _card(work, row, member)
 
 

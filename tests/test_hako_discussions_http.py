@@ -575,6 +575,14 @@ def test_revision_invalidates_previous_agreement_without_activating_group(settin
             require(write(member, address + "/decisions", "accept", **first), 200)["state"]
             == "pending"
         )
+        # A retry with an identical audience and intent is not a new election.
+        unchanged = lead.patch(
+            address,
+            headers={"Idempotency-Key": "same"},
+            json={"expected_version": 1, "invitee_ids": [target], "intent": "propose"},
+        )
+        assert require(unchanged, 200)["version"] == 1
+        assert require(member.get(address), 200)["decision"] == "accept"
         changed = lead.patch(
             address,
             headers={"Idempotency-Key": "revise"},
