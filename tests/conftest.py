@@ -67,7 +67,13 @@ def drop_group_dialogue(conn):
     ).fetchall()
     for (name,) in triggers:
         conn.execute(f'DROP TRIGGER "{name}"')
-    for table in ("retained_history_proofs", "privacy_revocations", "security_audit"):
+    for table in (
+        "mentor_overviews",
+        "mentor_question_aliases",
+        "retained_history_proofs",
+        "privacy_revocations",
+        "security_audit",
+    ):
         conn.execute(f"DROP TABLE IF EXISTS {table}")
     if any(row[1] == "external_seal" for row in conn.execute("PRAGMA table_info(ai_jobs)")):
         conn.execute("ALTER TABLE ai_jobs DROP COLUMN external_seal")

@@ -61,3 +61,33 @@ MENTOR_FEEDBACK_SCHEMA = (
         FOREIGN KEY(member_id,project_id) REFERENCES project_memberships(id,project_id)
     )""",
 )
+
+# New projections are independent of historical question rows and their exact byte contents.
+MENTOR_SCOPE_SCHEMA = (
+    """CREATE TABLE mentor_question_aliases (
+        project_id TEXT NOT NULL,
+        asker_id TEXT NOT NULL,
+        epoch INTEGER NOT NULL,
+        request_key TEXT NOT NULL,
+        digest TEXT NOT NULL,
+        question_id TEXT NOT NULL REFERENCES mentor_questions(id) ON DELETE CASCADE,
+        PRIMARY KEY(project_id,asker_id,epoch,request_key)
+    )""",
+    """CREATE TABLE mentor_overviews (
+        project_id TEXT NOT NULL,
+        member_id TEXT NOT NULL,
+        scope_id TEXT NOT NULL,
+        epoch INTEGER NOT NULL,
+        grant_id TEXT,
+        basis TEXT NOT NULL,
+        revision INTEGER NOT NULL CHECK(revision>0),
+        reason TEXT NOT NULL,
+        prepared_at INTEGER NOT NULL,
+        job_id TEXT UNIQUE REFERENCES ai_jobs(id) ON DELETE SET NULL,
+        advice TEXT,
+        generated_at INTEGER,
+        PRIMARY KEY(project_id,member_id,scope_id),
+        FOREIGN KEY(member_id,project_id) REFERENCES project_memberships(id,project_id)
+            ON DELETE CASCADE
+    )""",
+)

@@ -314,7 +314,7 @@ def test_v36_migration_keeps_previous_messages_and_rolls_back_both_metadata_colu
     database.initialize()
     with database.transaction() as repo:
         conn = repo.connection
-        assert conn.execute("PRAGMA user_version").fetchone() == (43,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (44,)
         assert conn.execute("SELECT id,body,is_hako FROM discussion_messages").fetchall() == [
             (message["id"], "Historical human message", 0)
         ]

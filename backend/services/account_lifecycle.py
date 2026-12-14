@@ -149,6 +149,7 @@ def _clear_private(conn: Connection, project: str, member: str, at: int) -> None
     # question and independent shared mentor feedback.
     conn.execute(
         """UPDATE mentor_questions SET answer=NULL,answer_key=NULL,answered_by=NULL,
+                  sources=json_remove(sources,'$.label','$.answered_at','$.affected'),
                   version=version+1 WHERE project_id=? AND answered_by=?""",
         params,
     )

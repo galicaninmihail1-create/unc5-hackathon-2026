@@ -62,7 +62,11 @@ from backend.database.launch import (
 from backend.database.learning import LEARNING_SCHEMA
 from backend.database.lobby import LOBBY_SCHEMA
 from backend.database.membership import MEMBERSHIP_SCHEMA, active_role, live_project_sql
-from backend.database.mentor import MENTOR_FEEDBACK_SCHEMA, MENTOR_QUESTIONS_SCHEMA
+from backend.database.mentor import (
+    MENTOR_FEEDBACK_SCHEMA,
+    MENTOR_QUESTIONS_SCHEMA,
+    MENTOR_SCOPE_SCHEMA,
+)
 from backend.database.personal_data import PERSONAL_DATA_SCHEMA
 from backend.database.planning import PLANNING_SCHEMA
 from backend.database.results import RESULT_SCHEMA
@@ -77,7 +81,7 @@ project_write_scope: ContextVar[tuple[str, str | None, bool] | None] = ContextVa
 )
 
 TABLES = frozenset({"projects", "tasks", "sprints", "ceremonies", "coach_replies"})
-SCHEMA_VERSION = 43
+SCHEMA_VERSION = 44
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS projects (
@@ -546,6 +550,9 @@ class Database:
                 migrate_projection_consents(connection)
             if version < 43 <= SCHEMA_VERSION:
                 for statement in RETENTION_SCHEMA:
+                    connection.execute(statement)
+            if version < 44 <= SCHEMA_VERSION:
+                for statement in MENTOR_SCOPE_SCHEMA:
                     connection.execute(statement)
             if version != SCHEMA_VERSION:
                 connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")

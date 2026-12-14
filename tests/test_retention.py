@@ -61,16 +61,16 @@ def test_v43_rollback_repeated_upgrade_preserves_all_existing_rows(settings, mon
         ).fetchall()
     assert before == snapshot(db)
     for _ in range(2):
-        db.initialize()
+        with monkeypatch.context() as v43:
+            v43.setattr(store, "SCHEMA_VERSION", 43)
+            db.initialize()
         current = snapshot(db)
         assert {k: current[k] for k in before} == before
         additions = current.keys() - before.keys()
         assert additions == {"retained_history_proofs", "security_audit", "privacy_revocations"}
         assert not any(current[name][1] for name in additions)
         with db.transaction() as repo:
-            assert repo.connection.execute("PRAGMA user_version").fetchone() == (
-                store.SCHEMA_VERSION,
-            )
+            assert repo.connection.execute("PRAGMA user_version").fetchone() == (43,)
             assert repo.connection.execute("PRAGMA quick_check").fetchall() == [("ok",)]
             assert not repo.connection.execute("PRAGMA foreign_key_check").fetchall()
 
