@@ -356,8 +356,19 @@ def append(
 ) -> dict:
     conn.row_factory = Row
     access = _access(conn, project, actor, thread_id)
-    task = _task(conn, access, body.task_id)
     parent = _parent(conn, access, body.reply_to)
+    private = access.thread.kind is ThreadKind.PRIVATE
+    question = None
+    if private and parent is not None and parent.author_kind is AuthorKind.HAKO:
+        from backend.services import hako_mini
+
+        question = hako_mini.reply_question(conn, access, str(parent.id))
+        if question is not None:
+            task_id = UUID(question["task_id"])
+            if body.task_id is not None and body.task_id != task_id:
+                raise DomainError("invalid_mini_task", "Ответ относится к другой задаче.", 422)
+            body = body.model_copy(update={"task_id": task_id})
+    task = _task(conn, access, body.task_id)
     member_id = str(access.member.membership_id)
     digest = hashlib.sha256(encode(body.model_dump(mode="json")).encode()).hexdigest()
     prior = conn.execute(
@@ -366,11 +377,18 @@ def append(
         (thread_id, member_id, key),
     ).fetchone()
     if prior:
+        if (
+            question is not None
+            and prior["task_id"] is None
+            and prior["id"] == question["answer_id"]
+        ):
+            # Before replies inherited the question's task, full-chat retries hashed a null task.
+            legacy = body.model_dump(mode="json") | {"task_id": None}
+            digest = hashlib.sha256(encode(legacy).encode()).hexdigest()
         if prior["request_hash"] != digest or prior["sequence"] <= access.floor:
             raise DomainError("idempotency_conflict", "Ключ связан с другим запросом.")
         return _public(conn, prior, access)
 
-    private = access.thread.kind is ThreadKind.PRIVATE
     if (
         private
         and conn.execute("PRAGMA user_version").fetchone()[0] >= 43
@@ -425,10 +443,8 @@ def append(
             digest,
         ),
     )
-    if private and parent is not None:
-        from backend.services import hako_mini
-
-        hako_mini.record_reply(conn, access, str(parent.id), str(message.id))
+    if question is not None:
+        hako_mini.record_reply(conn, access, question, str(message.id), now)
     sync_publish.publish(
         conn,
         project,

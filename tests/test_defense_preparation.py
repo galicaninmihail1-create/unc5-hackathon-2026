@@ -63,6 +63,12 @@ def test_format_question_is_scoped_deduplicated_and_never_acts_as_consent(settin
         initial = read(lead, path)
         q = initial["active_question_id"]
         assert q and initial["selection"]["status"] == "unknown"
+        prompt = next(
+            item
+            for item in require(lead.get(path + "/mini-dialogues"), 200)
+            if item["question_id"] == q
+        )
+        assert {o["option_id"] for o in prompt["options"]} == {"each", "single", "several", "help"}
         assert initial["candidates"] == [] and initial["allowed_actions"] == []
         assert read(member, path)["active_question_id"] is None
         assert visitor.get(path + "/defense/format").status_code == 404

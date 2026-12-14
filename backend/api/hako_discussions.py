@@ -145,6 +145,14 @@ class GroupHistory(LobbyModel):
     next_cursor: str | None
 
 
+MiniCommand = Literal["read", "snooze", "resume", "refuse", "cancel", "answer"]
+
+
+class MiniOption(LobbyModel):
+    option_id: str
+    text: str
+
+
 class MiniView(LobbyModel):
     question_id: UUID
     thread_id: UUID
@@ -162,6 +170,8 @@ class MiniView(LobbyModel):
     read_at: datetime | None
     snooze_until: datetime | None
     answer_id: UUID | None
+    allowed_actions: list[MiniCommand] = Field(default_factory=list)
+    options: list[MiniOption] = Field(default_factory=list)
 
 
 class MiniStart(LobbyModel):
@@ -181,8 +191,9 @@ class MiniPractice(MiniStart):
 
 
 class MiniAction(LobbyModel):
-    action: Literal["read", "snooze", "resume", "refuse", "cancel", "answer"]
+    action: MiniCommand
     expected_state_version: Version
+    option_id: Annotated[str, Field(min_length=1, max_length=32)] | None = None
     until: datetime | None = None
     body: str | None = None
 
@@ -610,10 +621,15 @@ def mini_action(
         question = str(question_id)
         if body.action == "answer":
             current = hako_mini.get(conn, project, user.id, question)
-            if body.body is None or body.until is not None:
-                raise DomainError("invalid_mini_answer", "Укажите текст ответа.", 422)
+            if (body.body is None) == (body.option_id is None) or body.until is not None:
+                raise DomainError("invalid_mini_answer", "Укажите ответ или один вариант.", 422)
+            text = (
+                hako_mini.option_text(current["scenario"], body.option_id)
+                if body.option_id is not None
+                else body.body
+            )
             try:
-                draft = ChatWrite(body=body.body, reply_to=question_id, task_id=current["task_id"])
+                draft = ChatWrite(body=text, reply_to=question_id, task_id=current["task_id"])
             except ValueError:
                 raise DomainError(
                     "invalid_mini_answer", "Укажите корректный текст ответа.", 422
@@ -623,8 +639,8 @@ def mini_action(
                 raise DomainError("version_conflict", "Состояние вопроса изменилось.")
             conversations.append(conn, project, user.id, current["thread_id"], draft, key)
             return hako_mini.get(conn, project, user.id, question)
-        if body.body is not None:
-            raise DomainError("invalid_mini_action", "Текст допустим для ответа.", 422)
+        if body.body is not None or body.option_id is not None:
+            raise DomainError("invalid_mini_action", "Текст или вариант допустимы для ответа.", 422)
         return hako_mini.act(
             conn,
             project,

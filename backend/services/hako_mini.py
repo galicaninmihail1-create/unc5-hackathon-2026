@@ -36,6 +36,26 @@ SCENARIOS = {
     ),
 }
 OPEN = ("pending", "snoozed")
+# Shortcuts are private answers, never a project decision, permission or work transition.
+OPTIONS = {
+    "defense_format": {
+        "each": "Каждый представит свою часть.",
+        "single": "Предлагаю одного выступающего.",
+        "several": "Предлагаю нескольких выступающих.",
+        "help": "Помоги выбрать формат защиты.",
+    },
+    "task_follow_up": {"help": "Нужна помощь по этой задаче.", "clear": "Сейчас препятствий нет."},
+    "critical_blocker": {"help": "Нужна помощь с критическим препятствием."},
+    "work_blocker": {"help": "Нужна помощь с препятствием."},
+    "diagnostic_retry": {"help": "Помоги выбрать следующую проверку."},
+}
+
+
+def option_text(scenario: str, option_id: str) -> str:
+    text = OPTIONS.get(scenario, {}).get(option_id)
+    if not text:
+        raise DomainError("invalid_mini_option", "Выберите вариант из этого вопроса.", 422)
+    return text
 
 
 def _notify(conn: Connection, scope: conversations.ChatAccess, now: datetime) -> None:
@@ -120,6 +140,16 @@ def _view(conn: Connection, scope: conversations.ChatAccess, row: Row) -> dict:
     }
     if item["state"] in OPEN and not _has_current_source(conn, scope, row):
         item["state"] = "stale"
+    item["allowed_actions"] = ["read"] if row["read_at"] is None else []
+    item["options"] = []
+    if item["state"] in OPEN:
+        item["allowed_actions"].extend(
+            ["answer", "snooze" if item["state"] == "pending" else "resume", "refuse", "cancel"]
+        )
+        item["options"] = [
+            {"option_id": option, "text": text}
+            for option, text in OPTIONS.get(row["scenario"], {}).items()
+        ]
     return item
 
 
@@ -322,39 +352,46 @@ def act(
         )
         _notify(conn, scope, now)
     conn.execute("INSERT INTO chat_mini_actions VALUES (?,?,?)", (question_id, key, digest))
-    if (
-        action != "read"
-        and "source_blocker_id" in question.keys()
-        and question["source_blocker_id"]
-    ):
+    if action != "read":
+        _refresh_source(conn, question, now)
+    return get(conn, project, actor, question_id)
+
+
+def _refresh_source(conn: Connection, question: Row, now: datetime) -> None:
+    if "source_blocker_id" in question.keys() and question["source_blocker_id"]:
         from backend.services import work_support
 
-        work_support.refresh(conn, project, int(now.timestamp()))
-    if action != "read" and question["scenario"] == "optional_practice":
+        work_support.refresh(conn, question["project_id"], int(now.timestamp()))
+    if question["scenario"] == "optional_practice":
         from backend.services import practice
 
-        practice.refresh(conn, project, int(now.timestamp()))
-    return get(conn, project, actor, question_id)
+        practice.refresh(conn, question["project_id"], int(now.timestamp()))
+
+
+def reply_question(conn: Connection, scope: conversations.ChatAccess, reply_to: str) -> Row | None:
+    if (
+        scope.thread.kind is not ThreadKind.PRIVATE
+        or conn.execute("PRAGMA user_version").fetchone()[0] < 19
+    ):
+        return None
+    return _question(conn, scope, reply_to)
 
 
 def record_reply(
     conn: Connection,
     scope: conversations.ChatAccess,
-    reply_to: str,
+    question: Row,
     answer_id: str,
+    now: datetime,
 ) -> None:
-    if scope.thread.kind is not ThreadKind.PRIVATE:
-        return
-    question = _question(conn, scope, reply_to)
-    if question is None:
-        return
     if question["state"] not in OPEN or not _has_current_source(conn, scope, question):
         raise DomainError("question_not_open", "Этот вопрос больше не ожидает ответа.")
     conn.execute(
         """UPDATE chat_mini_questions SET state='answered',version=version+1,
            answer_id=?,snooze_until=NULL WHERE question_id=?""",
-        (answer_id, reply_to),
+        (answer_id, question["question_id"]),
     )
+    _refresh_source(conn, question, now)
 
 
 def list_questions(conn: Connection, project: str, actor: str, limit: int, offset: int) -> list:
