@@ -159,7 +159,8 @@ def _read(conn, actor, package_id, data, now):
 
 
 def _read_package(project_id, package_id, user, token, auth) -> dict:
-    with auth.database.transaction() as repo:
+    # Do not let a WAL writer revoke this receipt between session and source checks.
+    with auth.database.transaction(write=True) as repo:
         conn = repo.connection
         sync_feed.authenticate(conn, user.id, token)
         data = _envelope(conn, str(project_id), package_id, user.id)

@@ -85,7 +85,7 @@ def download_package(
     token: CookieToken,
     auth: Auth,
 ):
-    with auth.database.transaction() as repo:
+    with auth.database.transaction(write=True) as repo:
         sync_feed.authenticate(repo.connection, user.id, token)
         snapshot = defense.preparation_package(
             repo.connection, str(project_id), user.id, scope, int(time())
@@ -155,7 +155,7 @@ def download_epilogue(
     token: CookieToken,
     auth: Auth,
 ):
-    with auth.database.transaction() as repo:
+    with auth.database.transaction(write=True) as repo:
         sync_feed.authenticate(repo.connection, user.id, token)
         content, media_type, extension = epilogue.download(
             repo.connection, str(project_id), user.id, int(time()), format, expected_basis

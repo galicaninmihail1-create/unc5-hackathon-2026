@@ -877,8 +877,9 @@ class PlanningService:
         *,
         task_id: str | None = None,
         revision_id: str | None = None,
+        download: bool = False,
     ) -> Iterator[tuple]:
-        with self.database.transaction() as repo:
+        with self.database.transaction(write=download) as repo:
             conn = repo.connection
             member, role = _acting_member(conn, project, actor)
             revision = (
@@ -950,8 +951,13 @@ class PlanningService:
         ):
             return task_results.evidence_views(conn, task, item, limit, offset)
 
-    def result_file(self, project: str, actor: str, revision_id: str, evidence_id: str) -> tuple:
-        with self.result_access(project, actor, revision_id=revision_id) as (conn, _, _, _, _):
+    def result_file(
+        self, project: str, actor: str, revision_id: str, evidence_id: str, token: str | None
+    ) -> tuple:
+        with self.result_access(project, actor, revision_id=revision_id, download=True) as scope:
+            conn = scope[0]
+            if user_for_session(conn, token).id != actor:
+                raise unauthenticated()
             row = conn.execute(
                 """SELECT material,content FROM task_result_evidence
                    WHERE project_id=? AND revision_id=? AND id=? AND content IS NOT NULL""",

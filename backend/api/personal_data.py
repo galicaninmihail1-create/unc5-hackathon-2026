@@ -122,7 +122,8 @@ def export(
 
 @router.get("/exports/{export_id}/download")
 def download(project_id: UUID, export_id: UUID, user: CurrentUser, token: CookieToken, auth: Auth):
-    with auth.database.transaction() as repo:
+    # Order the whole local authorization and projection against revocation, including in WAL.
+    with auth.database.transaction(write=True) as repo:
         sync_feed.authenticate(repo.connection, user.id, token)
         body, media_type, extension = personal_data.download(
             repo.connection, str(project_id), user.id, str(export_id), int(time())
