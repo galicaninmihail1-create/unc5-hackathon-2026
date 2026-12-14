@@ -4,6 +4,7 @@ from typing import Annotated, Literal
 from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Request, Response
+from pydantic import Field
 
 from backend.api.auth import (
     Auth,
@@ -174,11 +175,64 @@ class MentorSummarySource(LobbyModel):
     criterion_ids: list[UUID]
 
 
+class ReviewDirection(LobbyModel):
+    total: int
+    confirmed: int
+    blocked: int
+
+
+class ReviewWork(LobbyModel):
+    task_id: UUID
+    version: int
+    title: str
+    direction: str
+    status: str
+    priority: str
+    deadline: str | None
+    confirmed: bool
+    result_version: int | None
+    risks: list[str]
+    blockers: list[str]
+    help_needed: str | None
+
+
+class ReviewRequirement(LobbyModel):
+    requirement_id: UUID
+    description: str
+    mandatory: bool
+    state: str
+    version: int
+
+
+class MentorOverview(LobbyModel):
+    basis: str
+    revision: int
+    prepared_at: int
+    reason: Literal["requested", "changed", "critical", "scheduled"]
+    state: Literal["facts", "queued", "running", "available", "unavailable"]
+    work: list[ReviewWork]
+    directions: dict[str, ReviewDirection]
+    confirmed_tasks: int
+    requirements: list[ReviewRequirement] | None
+    confirmed_requirements: int | None
+    decision_versions: dict[str, int]
+    deadlines: dict[str, str]
+    remaining_seconds: dict[str, int]
+    advice: str | None
+    generated_at: int | None
+
+
+class MentorOverviewRequest(LobbyModel):
+    task_id: UUID | None = None
+    expected_basis: str = Field(pattern=r"^[a-f0-9]{64}$")
+
+
 class ScopedMentorSummary(LobbyModel):
     scope: Literal["task", "team"]
     items: list[MentorSummaryItem]
     source_refs: list[MentorSummarySource]
     allowed_actions: list[str]
+    overview: MentorOverview | None = None
 
 
 @router.get(
@@ -196,6 +250,33 @@ def mentor_summary(
 ) -> dict:
     response.headers["Cache-Control"] = "no-store"
     return service.mentor_summary(project_id, user.id, str(task_id) if task_id else None, token)
+
+
+@router.post(
+    "/mentor/summary",
+    response_model=ScopedMentorSummary,
+    dependencies=[Depends(require_project_member)],
+)
+def request_mentor_summary(
+    project_id: str,
+    service: Planning,
+    jobs: Jobs,
+    user: CurrentUser,
+    token: CookieToken,
+    key: Key,
+    body: MentorOverviewRequest,
+    response: Response,
+) -> dict:
+    response.headers["Cache-Control"] = "no-store"
+    return service.mentor_summary(
+        project_id,
+        user.id,
+        str(body.task_id) if body.task_id else None,
+        token,
+        jobs=jobs,
+        expected_basis=body.expected_basis,
+        key=key,
+    )
 
 
 @router.get(

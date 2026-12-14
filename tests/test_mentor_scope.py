@@ -47,7 +47,7 @@ def test_v44_upgrade_keeps_question_rows_and_rolls_back_both_tables(settings, mo
         assert not any(current[name][1] for name in delta)
         with db.transaction() as repo:
             conn = repo.connection
-            assert conn.execute("PRAGMA user_version").fetchone() == (44,)
+            assert conn.execute("PRAGMA user_version").fetchone() == (45,)
             assert conn.execute("PRAGMA quick_check").fetchall() == [("ok",)]
             assert not conn.execute("PRAGMA foreign_key_check").fetchall()
     with browser(create_app(settings)) as restored:

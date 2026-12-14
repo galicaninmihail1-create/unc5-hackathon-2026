@@ -4,6 +4,7 @@ import json
 from sqlite3 import Connection
 
 from backend.database.membership import live_project_sql
+from backend.database.mentor import review_source
 from backend.services.errors import DomainError, not_found
 from backend.services.sync_feed import decode_cursor, encode_cursor
 from backend.services.sync_publish import NOTIFICATION_KINDS, SCOPED_ALERTS, marker, stamp
@@ -70,23 +71,23 @@ VISIBLE = """
 """
 REGULAR_SCOPE = """
       (m.role<>'mentor' OR EXISTS (
-        SELECT 1 FROM tasks t JOIN plan_tasks p ON p.task_id=t.id AND p.project_id=t.project_id
-        WHERE t.id=n.task_id AND t.project_id=n.project_id
-          AND json_extract(t.data,'$.reviewer_membership_id')=m.id
+        SELECT 1 FROM {reviewers} r WHERE r.task_id=n.task_id AND r.project_id=n.project_id
+          AND r.member_id=m.id
       ))
 """
 
 
 def _scope(conn, actor: str, project: str | None) -> tuple[str, tuple]:
     live = VISIBLE.format(live=live_project_sql(conn, "n.project_id"))
-    visible = live + " AND " + REGULAR_SCOPE
+    regular = REGULAR_SCOPE.format(reviewers=review_source(conn))
+    visible = live + " AND " + regular
     if conn.execute("PRAGMA user_version").fetchone()[0] >= 37:
         # Apply the same live authorisation to pages, cursors, counts and acknowledgements.
         kinds = ",".join(f"'{kind}'" for kind in sorted(SCOPED_ALERTS))
         visible = (
             live
             + f"""
-        AND ((n.kind NOT IN ({kinds}) AND {REGULAR_SCOPE}) OR (n.kind IN ({kinds}) AND EXISTS (
+        AND ((n.kind NOT IN ({kinds}) AND {regular}) OR (n.kind IN ({kinds}) AND EXISTS (
             SELECT 1 FROM addressed_access a WHERE a.event_id=n.event_id
               AND a.project_id=n.project_id AND a.member_id=m.id AND a.required_role=m.role
               AND (a.until_at IS NULL OR a.until_at>unixepoch())

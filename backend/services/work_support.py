@@ -18,7 +18,7 @@ from backend.services import governance_policy as policy
 from backend.services import hako_mini, hako_tool_profile, sync_publish
 from backend.services.addressed import Addressed
 from backend.services.errors import DomainError, not_found
-from backend.services.mentor_questions import _grant
+from backend.services.governance_policy import mentor_grant
 from backend.services.planning import _review_tasks, confirmed_directions
 
 OPEN = {"requested", "deferred", "accepted"}
@@ -136,7 +136,7 @@ class Work:
                     continue
                 if task and candidate == task["reviewer_membership_id"]:
                     relation = "task"
-                elif grant := _grant(self.conn, self.project, candidate, epoch, self.now):
+                elif grant := mentor_grant(self.conn, self.project, candidate, epoch, self.now):
                     relation = "team"
                 else:
                     continue
@@ -206,7 +206,7 @@ class Work:
                     continue
                 if member == task["reviewer_membership_id"]:
                     targets[member] = [member, epoch, "task", None]
-                elif grant := _grant(self.conn, self.project, member, epoch, self.now):
+                elif grant := mentor_grant(self.conn, self.project, member, epoch, self.now):
                     targets[member] = [member, epoch, "team", grant]
         return targets
 

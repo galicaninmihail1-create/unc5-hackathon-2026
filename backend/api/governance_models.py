@@ -82,6 +82,14 @@ class GovernanceResponsibility(GovernanceRecipient):
     expected_version: Version
 
 
+class ReviewResponsibility(LobbyModel):
+    field: Literal["reviewer"]
+    task_id: UUID
+    expected_version: Version
+    reviewer_membership_id: UUID | None
+    reason: Reason
+
+
 class GovernanceReplan(GovernanceResponsibility):
     field: Literal["responsibility"] = "responsibility"
 

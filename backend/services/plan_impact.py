@@ -150,7 +150,9 @@ def _local_effects(conn, project: str, approved: dict, tasks: list[dict]) -> tup
                 for piece in card.work_intervals
             ):
                 affected.append({"code": "availability_changed"})
-        if task.get("reviewer_membership_id") and task["reviewer_membership_id"] not in reviewers:
+        if task.get("reviewer_unavailable") or (
+            task.get("reviewer_membership_id") and task["reviewer_membership_id"] not in reviewers
+        ):
             affected.append({"code": "reviewer_unavailable"})
 
         # A later horizon leaves a previously committed task deadline in force.
@@ -188,7 +190,7 @@ def _local_effects(conn, project: str, approved: dict, tasks: list[dict]) -> tup
 
 
 def task_impact(conn, project: str, approved: dict, tasks: list[dict], stale: bool) -> dict:
-    if stale:
+    if stale or any(task.get("reviewer_unavailable") for task in tasks):
         effects, reasons = _local_effects(conn, project, approved, tasks)
     else:
         effects, reasons = {task["id"]: ([], []) for task in tasks}, []
@@ -208,7 +210,7 @@ def task_impact(conn, project: str, approved: dict, tasks: list[dict], stale: bo
             "reasons": affected + unknown,
         }
     return {
-        "needs_review": stale,
+        "needs_review": stale or any(task.get("reviewer_unavailable") for task in tasks),
         "reasons": reasons,
         "affected_task_ids": [id_ for id_ in review if review[id_]["status"] == "affected"],
         "unknown_task_ids": [id_ for id_ in review if review[id_]["status"] == "unknown"],

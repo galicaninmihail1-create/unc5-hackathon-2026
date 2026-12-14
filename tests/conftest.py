@@ -62,6 +62,7 @@ def drop_problem_merges(conn):
 
 
 def drop_group_dialogue(conn):
+    conn.execute("DROP VIEW IF EXISTS current_task_reviewers")
     triggers = conn.execute(
         "SELECT name FROM sqlite_schema WHERE type='trigger' AND name GLOB 'privacy_*'"
     ).fetchall()

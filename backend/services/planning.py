@@ -25,6 +25,7 @@ from backend.database.execution import identity_table
 from backend.database.governance import own_project
 from backend.database.launch import candidate_case_id, effective_case_id, participants
 from backend.database.membership import active_role, record_event
+from backend.database.mentor import review_source
 from backend.database.planning import basis, decode_plan, plan_version
 from backend.database.store import Database, Repository, encode
 from backend.services import governance_policy, task_results
@@ -38,7 +39,7 @@ from backend.services.critical_review import (
     validate_signed,
 )
 from backend.services.errors import DomainError, not_found
-from backend.services.hako_jobs import operation_state
+from backend.services.hako_jobs import JobService, operation_state
 from backend.services.hako_public import public_error
 from backend.services.launch import check_version, requirements
 from backend.services.plan_calendar import utc_now
@@ -266,6 +267,13 @@ def _working_tasks(conn: Connection, project: str) -> list[dict]:
             ended_collaborators[task_id].append(member)
         else:
             collaborators[task_id].append(member)
+    reviewers = {
+        task: (member, rev)
+        for task, member, rev in conn.execute(
+            f"SELECT task_id,member_id,revision FROM {review_source(conn)} WHERE project_id=?",
+            (project,),
+        )
+    }
     tasks = []
     for raw, plan_id, local_id, point in conn.execute(
         """SELECT t.data,p.plan_id,p.local_id,p.milestone_id
@@ -274,6 +282,15 @@ def _working_tasks(conn: Connection, project: str) -> list[dict]:
         (project,),
     ):
         task = json.loads(raw)
+        reviewer, revision = reviewers.get(task["id"], (None, 0))
+        task["reviewer_unavailable"] = bool(
+            not reviewer
+            and (
+                task["reviewer_membership_id"]
+                or any(e["kind"] == "reviewer_changed" for e in task["history"])
+            )
+        )
+        task["reviewer_membership_id"], task["reviewer_revision"] = reviewer, revision
         task = assignment_view(task, links.get(task["id"])) | {
             "local_id": local_id,
             "plan_id": plan_id,
@@ -319,6 +336,8 @@ def _review_tasks(conn: Connection, project: str, approved: dict, current: dict 
 
 def _public_task(task: dict, restricted: bool = False) -> dict:
     internal = {
+        "reviewer_revision",
+        "reviewer_unavailable",
         "current_result",
         "team_size_for_review",
         "result_basis",
@@ -522,6 +541,47 @@ class PlanningService:
             )
             return approved
 
+    def change_reviewer(self, repo: Repository, project: str, actor: str, payload: dict) -> str:
+        conn = repo.connection
+        task_id, target = payload["task_id"], payload["reviewer_membership_id"]
+        task = _require_working_task(conn, project, task_id)
+        if task["version"] != payload["expected_version"]:
+            raise DomainError("version_conflict", "Обновите версию задачи.")
+        previous = task["reviewer_membership_id"]
+        if previous == target:
+            raise DomainError("version_conflict", "Назначение уже изменилось.")
+        if target and not task_results.independent_reviewer(
+            task | {"reviewer_membership_id": target}, target, task["current_result"]
+        ):
+            raise DomainError(
+                "independent_reviewer_required", "Проверяющий не должен быть исполнителем."
+            )
+        record = repo.get("tasks", task_id)
+        record["reviewer_membership_id"] = target
+        record_task_change(
+            repo,
+            record,
+            actor,
+            "reviewer_changed",
+            now(),
+            previous_work_status=record["status"],
+            reason=payload["reason"],
+            links=[{"kind": "membership", "id": m} for m in (previous, target) if m],
+        )
+        if previous:
+            conn.execute(
+                """DELETE FROM notifications WHERE project_id=? AND membership_id=?
+                   AND task_id=? AND kind='review_requested'""",
+                (project, previous, task_id),
+            )
+        conn.execute(
+            """UPDATE ai_jobs SET state='stale',error_code='context_changed',finished_at=?,
+               lease_until=NULL,attempt_token=NULL WHERE project_id=? AND operation='result_review'
+               AND json_extract(input,'$.task_id')=? AND state IN ('queued','running')""",
+            (time(), project, task_id),
+        )
+        return task_id
+
     def reassign(
         self, repo: Repository, project: str, actor: str, payload: dict, decision_id: str
     ) -> str:
@@ -679,6 +739,7 @@ class PlanningService:
             tasks, impact = (
                 _review_tasks(conn, project, approved, current) if approved else ([], None)
             )
+            needs_review = needs_review or bool(impact and impact["needs_review"])
             validation = visible["validation"] if visible else None
             if approved and current and not needs_review:
                 from backend.services import replanning
@@ -801,33 +862,38 @@ class PlanningService:
         actor: str,
         task_id: str | None,
         token: str,
+        *,
+        jobs: JobService | None = None,
+        expected_basis: str | None = None,
+        key: str | None = None,
     ) -> dict:
-        with self.database.transaction() as repo:
+        from backend.services import mentor_overview
+
+        with self.database.transaction(write=True) as repo:
             conn = repo.connection
             if user_for_session(conn, token).id != actor:
                 raise unauthenticated()
-            member, role, epoch = governance_policy.identity(conn, project, actor)
-            if role != "mentor":
-                raise not_found("Область ментора")
-            if task_id is None:
-                if not governance_policy.team_mentor(conn, project, member, epoch, int(time())):
-                    raise not_found("Область ментора")
-                plan = plan_version(conn, project, state="approved")
-                tasks, _ = (
-                    _review_tasks(conn, project, plan, basis(conn, project)) if plan else ([], [])
-                )
-                return self._mentor_projection(tasks, "team", [])
-            task = _require_working_task(conn, project, task_id)
-            if task["reviewer_membership_id"] != member:
-                raise not_found("Область ментора")
-            current = task["current_result"]
-            in_review = task["execution"]["work_status"] == "review" and current is not None
-            actions = [
-                action
-                for action in ("record_review", "record_critical_review")
-                if in_review and authorized_action(task, member, role, action)
-            ]
-            return self._mentor_projection([task], "task", actions)
+            review = mentor_overview.Review(conn, project, actor, task_id)
+            actions = []
+            if task_id is not None:
+                task = review.tasks[0]
+                if task["execution"]["work_status"] == "review" and task["current_result"]:
+                    actions = [
+                        action
+                        for action in ("record_review", "record_critical_review")
+                        if authorized_action(task, review.key[1], "mentor", action)
+                    ]
+            view = self._mentor_projection(review.tasks, "task" if task_id else "team", actions)
+            if project_completed(conn, project):
+                if jobs:
+                    raise DomainError("project_completed", "Рабочий этап проекта завершён.")
+                return view
+            if jobs and review.basis != expected_basis:
+                raise DomainError("context_changed", "Основание сводки изменилось.")
+            review.store("requested")
+            if jobs:
+                review.enqueue(jobs, key=key)
+            return view | {"overview": review.view()}
 
     @staticmethod
     def _mentor_projection(tasks: list[dict], scope: str, actions: list[str]) -> dict:

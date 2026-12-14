@@ -7,6 +7,7 @@ from sqlite3 import Connection
 from uuid import uuid4
 
 from backend.database.membership import live_project
+from backend.database.mentor import review_source
 
 RETAINED_EVENTS = 1000
 COMMON = {
@@ -239,10 +240,11 @@ def roster(conn: Connection, project: str) -> dict:
 def task_links(conn: Connection, project: str) -> dict:
     links = {}
     for task, reviewer, status, member, ended, point in conn.execute(
-        """SELECT t.id,json_extract(t.data,'$.reviewer_membership_id'),
+        f"""SELECT t.id,r.member_id,
                   json_extract(t.data,'$.status'),
                   a.membership_id,a.ended,p.milestone_id FROM plan_tasks p
            JOIN tasks t ON t.id=p.task_id AND t.project_id=p.project_id
+           LEFT JOIN {review_source(conn)} r ON r.task_id=p.task_id AND r.project_id=p.project_id
            LEFT JOIN task_assignments a ON a.task_id=p.task_id WHERE p.project_id=?""",
         (project,),
     ):
@@ -688,6 +690,7 @@ def flush(conn: Connection) -> None:
         ):
             from backend.services import (
                 mentor_feedback,
+                mentor_overview,
                 mentor_questions,
                 package_delivery,
                 practice,
@@ -699,3 +702,4 @@ def flush(conn: Connection) -> None:
             package_delivery.refresh(conn, project)
             mentor_feedback.refresh(conn, project)
             mentor_questions.refresh(conn, project)
+            mentor_overview.refresh(conn, project)

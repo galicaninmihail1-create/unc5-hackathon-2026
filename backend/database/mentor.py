@@ -1,5 +1,7 @@
 """Questions explicitly addressed to a human in the project."""
 
+from sqlite3 import Connection
+
 MENTOR_QUESTIONS_SCHEMA = (
     """CREATE TABLE mentor_questions (
         id TEXT PRIMARY KEY NOT NULL,
@@ -91,3 +93,37 @@ MENTOR_SCOPE_SCHEMA = (
             ON DELETE CASCADE
     )""",
 )
+
+# The v14 trigger used the entire membership epoch as an invalidation key.
+# A review change must not revoke unrelated team, discussion or personal grants.
+# rowid orders decisions in the same second. Never infer a renewed assignment
+# from an old plan after a departure, even when upgrading pre-existing projects.
+REVIEW_SCOPE_SCHEMA = (
+    "DROP TRIGGER IF EXISTS sync_reviewer_update",
+    """CREATE VIEW current_task_reviewers AS
+       SELECT p.project_id, p.task_id, m.id AS member_id,
+              coalesce(json_extract(h.details,'$.version'),0) AS revision
+       FROM plan_tasks p JOIN tasks t ON t.id=p.task_id AND t.project_id=p.project_id
+       JOIN project_memberships m ON m.project_id=p.project_id AND m.state='active'
+         AND m.id=json_extract(t.data,'$.reviewer_membership_id')
+       JOIN membership_events h ON h.rowid=(
+          SELECT max(e.rowid) FROM membership_events e WHERE e.project_id=p.project_id
+          AND ((e.kind='plan_approved' AND json_extract(e.details,'$.plan_id')=p.plan_id)
+           OR (e.kind='plan_task_reviewer_changed'
+               AND json_extract(e.details,'$.task_id')=p.task_id))
+       )
+       WHERE NOT EXISTS (
+          SELECT 1 FROM membership_events d WHERE d.project_id=p.project_id
+            AND d.kind IN ('membership_left','membership_removed') AND d.rowid>h.rowid
+            AND json_extract(d.details,'$.member_id')=m.id
+       )""",
+)
+
+
+def review_source(conn: Connection) -> str:
+    """An SQL relation, also used during old-schema initialization before v45."""
+    if conn.execute("PRAGMA user_version").fetchone()[0] >= 45:
+        return "current_task_reviewers"
+    return """(SELECT project_id,id AS task_id,
+              json_extract(data,'$.reviewer_membership_id') AS member_id,0 AS revision
+              FROM tasks WHERE json_extract(data,'$.reviewer_membership_id') IS NOT NULL)"""

@@ -73,7 +73,11 @@ def create_app(
         async def review_once():
             try:
                 await asyncio.to_thread(
-                    hako_proactive.scan, database, settings, now=int(planning_clock().timestamp())
+                    hako_proactive.scan,
+                    database,
+                    settings,
+                    now=int(planning_clock().timestamp()),
+                    jobs=app.state.hako_jobs,
                 )
             except sqlite3.OperationalError:
                 logger.warning("Project deadline review database unavailable")

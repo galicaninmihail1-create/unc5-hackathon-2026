@@ -153,14 +153,20 @@ def require_direct(conn: Connection, project: str, actor: str) -> None:
         raise DomainError("governance_required", "Используйте согласование проекта.", 403)
 
 
+def mentor_grant(
+    conn: Connection, project: str, member: str, epoch: int, now: int, identifier: str | None = None
+) -> str | None:
+    if not installed(conn):
+        return None
+    row = conn.execute(
+        """SELECT id FROM governance_delegations WHERE project_id=? AND recipient_id=?
+           AND membership_epoch=? AND scope='team_mentor' AND accepted_at IS NOT NULL
+           AND revoked_at IS NULL AND expires_at>? AND (? IS NULL OR id=?)
+           ORDER BY accepted_at DESC,id LIMIT 1""",
+        (project, member, epoch, now, identifier, identifier),
+    ).fetchone()
+    return row[0] if row else None
+
+
 def team_mentor(conn: Connection, project: str, member: str, epoch: int, now: int) -> bool:
-    return (
-        installed(conn)
-        and conn.execute(
-            """SELECT 1 FROM governance_delegations
-           WHERE project_id=? AND recipient_id=? AND membership_epoch=? AND scope='team_mentor'
-             AND accepted_at IS NOT NULL AND revoked_at IS NULL AND expires_at>?""",
-            (project, member, epoch, now),
-        ).fetchone()
-        is not None
-    )
+    return mentor_grant(conn, project, member, epoch, now) is not None

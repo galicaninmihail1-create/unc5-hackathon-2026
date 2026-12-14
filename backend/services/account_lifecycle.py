@@ -144,6 +144,13 @@ def _clear_private(conn: Connection, project: str, member: str, at: int) -> None
     conn.execute("DELETE FROM hako_diagnostic_attempts WHERE project_id=? AND member_id=?", params)
     conn.execute("DELETE FROM personal_data_exports WHERE project_id=? AND member_id=?", params)
     conn.execute("DELETE FROM personal_data_transfers WHERE project_id=? AND member_id=?", params)
+    if conn.execute("PRAGMA user_version").fetchone()[0] >= 44:
+        conn.execute("DELETE FROM mentor_overviews WHERE project_id=? AND member_id=?", params)
+        conn.execute(
+            """DELETE FROM ai_jobs WHERE project_id=? AND operation='conversation'
+               AND json_extract(input,'$.mentor_overview.member_id')=?""",
+            params,
+        )
     conn.execute("DELETE FROM mentor_questions WHERE project_id=? AND asker_id=?", params)
     # A private routed answer belongs to its respondent. Keep the asker's
     # question and independent shared mentor feedback.

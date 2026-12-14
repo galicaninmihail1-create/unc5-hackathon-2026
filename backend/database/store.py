@@ -66,6 +66,7 @@ from backend.database.mentor import (
     MENTOR_FEEDBACK_SCHEMA,
     MENTOR_QUESTIONS_SCHEMA,
     MENTOR_SCOPE_SCHEMA,
+    REVIEW_SCOPE_SCHEMA,
 )
 from backend.database.personal_data import PERSONAL_DATA_SCHEMA
 from backend.database.planning import PLANNING_SCHEMA
@@ -81,7 +82,7 @@ project_write_scope: ContextVar[tuple[str, str | None, bool] | None] = ContextVa
 )
 
 TABLES = frozenset({"projects", "tasks", "sprints", "ceremonies", "coach_replies"})
-SCHEMA_VERSION = 44
+SCHEMA_VERSION = 45
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS projects (
@@ -553,6 +554,9 @@ class Database:
                     connection.execute(statement)
             if version < 44 <= SCHEMA_VERSION:
                 for statement in MENTOR_SCOPE_SCHEMA:
+                    connection.execute(statement)
+            if version < 45 <= SCHEMA_VERSION:
+                for statement in REVIEW_SCOPE_SCHEMA:
                     connection.execute(statement)
             if version != SCHEMA_VERSION:
                 connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")

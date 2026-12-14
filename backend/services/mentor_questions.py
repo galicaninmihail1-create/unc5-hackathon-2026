@@ -21,17 +21,6 @@ def _task(conn, project, task_id):
     return _require_working_task(conn, project, task_id) if task_id else None
 
 
-def _grant(conn, project, member, epoch, now, identifier=None):
-    row = conn.execute(
-        """SELECT id FROM governance_delegations WHERE project_id=? AND recipient_id=?
-           AND membership_epoch=? AND scope='team_mentor' AND accepted_at IS NOT NULL
-           AND revoked_at IS NULL AND expires_at>? AND (? IS NULL OR id=?)
-           ORDER BY accepted_at DESC,id LIMIT 1""",
-        (project, member, epoch, now, identifier, identifier),
-    ).fetchone()
-    return row[0] if row else None
-
-
 def _routing(conn, project, task, asker, now):
     authority = governance_policy.read(conn, project, now)
     routed = []
@@ -45,8 +34,8 @@ def _routing(conn, project, task, asker, now):
             continue
         if role == "mentor":
             if task and task["reviewer_membership_id"] == member:
-                routed.append([member, epoch, "task", None])
-            elif identifier := _grant(conn, project, member, epoch, now):
+                routed.append([member, epoch, "task", task["reviewer_revision"]])
+            elif identifier := governance_policy.mentor_grant(conn, project, member, epoch, now):
                 routed.append([member, epoch, "team", identifier])
         elif member == authority.leader:
             routed.append([member, epoch, "lead", None])
@@ -65,7 +54,7 @@ def _authorized(conn, row, member, role, epoch, now):
         if (
             scope == "team"
             and role == "mentor"
-            and _grant(conn, project, member, epoch, now, grant)
+            and governance_policy.mentor_grant(conn, project, member, epoch, now, grant)
         ):
             return "receiver"
         if scope == "lead" and role == "teamlead":
@@ -76,7 +65,12 @@ def _authorized(conn, row, member, role, epoch, now):
                 task = _task(conn, project, row["task_id"])
             except DomainError:
                 return None
-            if scope == "task" and role == "mentor" and task["reviewer_membership_id"] == member:
+            if (
+                scope == "task"
+                and role == "mentor"
+                and task["reviewer_membership_id"] == member
+                and (grant or 0) == task["reviewer_revision"]
+            ):
                 return "receiver"
             if (
                 scope == "responsible"

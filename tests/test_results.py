@@ -406,7 +406,7 @@ def test_v10_rollback_and_repeated_initialization(settings, monkeypatch):
     for _ in range(2):
         db.initialize()
         with db.transaction() as repo:
-            assert repo.connection.execute("PRAGMA user_version").fetchone() == (44,)
+            assert repo.connection.execute("PRAGMA user_version").fetchone() == (45,)
             assert repo.connection.execute("PRAGMA foreign_key_check").fetchall() == []
             assert repo.connection.execute("PRAGMA quick_check").fetchall() == [("ok",)]
             check_legacy_data(repo.connection, upgraded=True)

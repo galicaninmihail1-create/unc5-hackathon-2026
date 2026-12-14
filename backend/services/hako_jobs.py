@@ -20,6 +20,7 @@ from backend.config import Settings
 from backend.database.defense import project_archived, project_completed
 from backend.database.hako import context_versions, daily_reserved_calls
 from backend.database.launch import operation_versions
+from backend.database.mentor import review_source
 from backend.database.planning import basis as planning_basis
 from backend.database.store import Database, encode, project_scope
 from backend.services import (
@@ -150,6 +151,14 @@ def fresh(conn: Connection, job: Row, settings: Settings, *, task: dict | None =
     ):
         return False
     if job["operation"] == "conversation":
+        if "mentor_overview" in payload:
+            from backend.services import mentor_overview
+
+            try:
+                versions = mentor_overview.versions(conn, job)
+            except (DomainError, KeyError, TypeError):
+                return False
+            return _versioned_input(versions, "conversation", settings) == payload
         if (payload.get("guide") or _group_period(payload)) and project_completed(
             conn, job["project_id"]
         ):
@@ -191,9 +200,8 @@ def visible_job(conn: Connection, job: Row) -> bool:
         return True
     return (
         conn.execute(
-            """SELECT 1 FROM tasks t JOIN project_memberships m ON m.project_id=t.project_id
-           WHERE t.id=? AND t.project_id=? AND m.user_id=? AND m.state='active'
-           AND m.id=json_extract(t.data,'$.reviewer_membership_id')""",
+            f"""SELECT 1 FROM {review_source(conn)} r JOIN project_memberships m ON m.id=r.member_id
+           WHERE r.task_id=? AND r.project_id=? AND m.user_id=? AND m.state='active'""",
             (json.loads(job["input"])["task_id"], job["project_id"], scope[1]),
         ).fetchone()
         is not None
@@ -624,6 +632,21 @@ class JobService:
             f"SELECT 1 FROM {table} WHERE thread_id=? AND source_id=?", (thread, source)
         ).fetchone():
             raise DomainError("answer_already_requested", "Ответ на это сообщение уже запрошен.")
+        job = self.queue_dialogue(conn, project, actor, versions, now)
+        conn.execute(
+            f"""INSERT INTO {table}
+               (job_id,project_id,thread_id,source_id,member_id,request_key)
+               VALUES (?,?,?,?,?,?)""",
+            (job, project, thread, source, member, key),
+        )
+        return self.dialogue_state(
+            conn, project, actor, thread, job, group=group_period is not None
+        )
+
+    def queue_dialogue(
+        self, conn: Connection, project: str, actor: str, versions: dict, now: float
+    ) -> str:
+        """Reserve capacity for an already authorized chat or scoped mentor projection."""
         state, error = "queued", None
         if not self.offline_dialogue or not self.settings.case_ai_available():
             state, error = "failed", "ai_unavailable"
@@ -656,15 +679,7 @@ class JobService:
                 error,
             ),
         )
-        conn.execute(
-            f"""INSERT INTO {table}
-               (job_id,project_id,thread_id,source_id,member_id,request_key)
-               VALUES (?,?,?,?,?,?)""",
-            (job, project, thread, source, member, key),
-        )
-        return self.dialogue_state(
-            conn, project, actor, thread, job, group=group_period is not None
-        )
+        return job
 
     def dialogue_state(
         self,
@@ -707,10 +722,6 @@ class JobService:
         if link is None or row is None or row["actor_id"] != actor:
             raise not_found("Задание")
         if cancel:
-            if scope := project_scope.get():
-                governance_policy.require_preparation(conn, project, scope[1])
-                if scope[2] != "teamlead" and scope[1] != row["actor_id"]:
-                    raise DomainError("forbidden", "Чужое задание отменить нельзя.", 403)
             if row["state"] in ACTIVE:
                 self._end(conn, job, "canceled", None, self.clock())
                 row = self._get(conn, job, project)
@@ -974,6 +985,10 @@ class JobService:
         project, actor, operation = row["project_id"], row["actor_id"], row["operation"]
         versions = json.loads(row["input"])
         if operation == "conversation":
+            if "mentor_overview" in versions:
+                from backend.services import mentor_overview
+
+                return mentor_overview.context(conn, row)
             _, text = _dialogue_projection(
                 conn,
                 project,
@@ -1046,7 +1061,7 @@ class JobService:
         if row["operation"] != "conversation":
             return None
         payload = json.loads(row["input"])
-        if _group_period(payload):
+        if _group_period(payload) or "mentor_overview" in payload:
             return None
         return payload["thread_id"], payload["source_id"]
 
@@ -1106,6 +1121,9 @@ class JobService:
                 and (prepared.scoped or external_processing.binding(conn, job))
             ):
                 self._end(conn, job, "stale", "context_changed", now)
+                row = None
+            if row is not None and not local and "mentor_overview" in json.loads(row["input"]):
+                self._end(conn, job, "failed", "ai_unavailable", now)
                 row = None
             if row is not None and not local:
                 try:
@@ -1329,7 +1347,12 @@ class JobService:
                 if row["operation"] == "conversation":
                     if result is None or prepared is None:
                         return False
-                    if _group_period(json.loads(row["input"])):
+                    payload = json.loads(row["input"])
+                    if "mentor_overview" in payload:
+                        from backend.services import mentor_overview
+
+                        mentor_overview.publish(conn, row, result)
+                    elif _group_period(payload):
                         discussion_dialogue.publish_answer(conn, row, result, now)
                     else:
                         hako_dialogue.publish_answer(conn, row, result, now)

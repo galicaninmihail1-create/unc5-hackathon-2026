@@ -31,6 +31,7 @@ from backend.api.governance_models import (
     GovernanceReviewer,
     GovernanceRevoke,
     GovernanceRouteReplan,
+    ReviewResponsibility,
 )
 from backend.api.launch_models import ConceptDecision, Decision
 from backend.api.lobby_models import ConfirmTeam
@@ -128,6 +129,8 @@ def _normalized(kind, payload):
             ):
                 raise ValueError
             model_type = ExternalOperationChoice
+        if kind == "responsibility" and field == "reviewer":
+            model_type = ReviewResponsibility
         if kind == "replan" and parameters.get("field") == "calendar":
             model_type = GovernanceCalendarReplan
         if kind == "replan" and parameters.get("field") == "route":
@@ -296,6 +299,12 @@ def _basis(conn, project, kind, payload, now):
     data["team"] = policy.participants(conn, project)
     data["eligible"] = _electorate(conn, project, kind, payload)
     data["source"] = _decision_source(conn, project, kind, payload)
+    if kind == "responsibility" and payload.get("reviewer_membership_id"):
+        data["reviewer"] = tuple(
+            _member(
+                conn, project, payload["reviewer_membership_id"], {"mentor", "member", "teamlead"}
+            )
+        )
     if kind in {"delegate", "ownership", "appoint_reviewer"}:
         roles = {"mentor"} if kind == "delegate" else {"member", "teamlead", "mentor"}
         data["recipient"] = tuple(_member(conn, project, payload["recipient_id"], roles))
@@ -330,6 +339,10 @@ def _consent_targets(conn, project, kind, payload):
         if row is None:
             raise not_found("Назначение задачи")
         return {row[0]}
+    if kind == "responsibility" and payload.get("field") == "reviewer":
+        # R-02 assigns review by the same human authority that approves the plan.
+        # This command never changes the executor's responsibility.
+        return set()
     if kind in {"responsibility", "replan", "ownership"}:
         return {payload["recipient_id"]}
     if kind == "mode" and payload["leader_id"]:
@@ -670,6 +683,13 @@ class GovernanceService:
                 raise DomainError("restore_unavailable", "Проверьте состояние архива и полномочия.")
             if kind == "mode" and payload["mode"] == "collective" and state.mode != "solo":
                 collective = True
+            if kind == "responsibility" and payload.get("field") == "reviewer":
+                if role == "mentor" and member == payload["reviewer_membership_id"]:
+                    raise DomainError(
+                        "governance_forbidden", "Нельзя расширить собственную область.", 403
+                    )
+                if state.mode == "delegated" and "responsibility" not in state.actions:
+                    collective = True
             if kind == "delegate" and payload["scope"] == "coordinator":
                 collective = True
             if kind == "ownership" and actor != state.owner:
@@ -1071,6 +1091,8 @@ class GovernanceService:
 
             replanning.record_existing(conn, project, row["id"], now)
             return result
+        if kind == "responsibility" and payload.get("field") == "reviewer":
+            return self.planning.change_reviewer(repo, project, actor, payload)
         if kind in {"responsibility", "replan"}:
             result = self.planning.reassign(repo, project, actor, payload, row["id"])
             from backend.services import replanning
@@ -1129,6 +1151,11 @@ class GovernanceService:
             "UPDATE governance_delegations SET revoked_at=?,version=version+1 WHERE id=?",
             (now, grant["id"]),
         )
+        if grant["scope"] == "team_mentor":
+            from backend.services import mentor_overview, mentor_questions
+
+            mentor_overview.refresh(conn, project)
+            mentor_questions.refresh(conn, project, now)
         if grant["recipient_id"] == state.coordinator and grant["scope"] == "coordinator":
             _state_change(conn, project, state, "collective")
 
@@ -1179,6 +1206,10 @@ class GovernanceService:
                     "UPDATE governance_delegations SET accepted_at=?,version=version+1 WHERE id=?",
                     (now, identifier),
                 )
+                if row["scope"] == "team_mentor":
+                    from backend.services import mentor_overview
+
+                    mentor_overview.refresh(conn, project)
             else:
                 self._revoke(conn, project, row, state, now)
             _remember(conn, project, actor, key, digest, identifier)

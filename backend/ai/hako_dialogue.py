@@ -117,6 +117,10 @@ def validate_dialogue(reply: AnalysisReply, context: dict | None = None) -> tupl
     try:
         validated = DialogueReply.model_validate(value).model_dump()
         context = context or {}
+        if (context.get("summary") or {}).get("purpose") == "mentor_summary" and any(
+            v is not None for k, v in validated.items() if k != "body"
+        ):
+            raise InvalidAnalysis("help_scope")
         policy = context.get("help_policy")
         validated = enforce_response(validated, policy or {}, context.get("decision_basis"))
         return defense_feedback(validated, context), []

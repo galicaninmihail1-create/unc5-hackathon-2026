@@ -64,6 +64,8 @@ def retire(conn, project, now, decision, *, archived=False):
                 sync_publish.stamp(),
             )
     schema = conn.execute("PRAGMA user_version").fetchone()[0]
+    if schema >= 44:
+        conn.execute("DELETE FROM mentor_overviews WHERE project_id=?", (project,))
     if schema >= 36:
         conn.execute(
             """UPDATE discussion_proposals SET state='stale',version=version+1

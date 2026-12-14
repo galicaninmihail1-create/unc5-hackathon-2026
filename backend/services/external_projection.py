@@ -276,12 +276,12 @@ def build(conn, row, as_of):
     from backend.services.hako_jobs import JobService
 
     operation = row["operation"]
-    if operation not in grants.PURPOSES:
+    versions = json.loads(row["input"])
+    if operation not in grants.PURPOSES or "mentor_overview" in versions:
         raise unavailable()
     # Do not accept client-composed payloads or persisted prompt copies.
     raw, validation = JobService._project_context(conn, row, as_of)
     context = json.loads(raw)
-    versions = json.loads(row["input"])
     sources = Sources(conn, row)
     if operation == "conversation":
         body = sources.dialogue(versions, context)
@@ -465,6 +465,8 @@ def choice(conn, jobs, project, actor, token, job_id, *, body=None, key=None):
         from backend.services import discussions
 
         versions = json.loads(row["input"])
+        if "mentor_overview" in versions:
+            raise not_found("Источник")
         basis = versions.get("group_basis")
         if basis is not None:
             period = discussions._periods(conn, project, versions["thread_id"]).get(member)

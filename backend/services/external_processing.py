@@ -629,6 +629,8 @@ def _for_job(conn, prepared, now):
     if prepared.operation != "conversation" and role != "teamlead":
         return None
     versions = json.loads(row["input"])
+    if "mentor_overview" in versions:
+        return None
     if prepared.operation == "conversation":
         from backend.services.hako_jobs import _dialogue_projection, _group_period
 

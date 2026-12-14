@@ -12,20 +12,28 @@ from backend.database.store import Database, encode
 from backend.services import (
     defense,
     defense_format,
+    mentor_overview,
     practice,
     sync_publish,
     work_review,
     work_support,
 )
 from backend.services.addressed import Addressed
+from backend.services.governance_policy import mentor_grant
+from backend.services.hako_jobs import JobService
 from backend.services.launch import event_data
-from backend.services.mentor_questions import _grant
 
 CRITICAL_WINDOW_SECONDS = 15 * 60
 FOLLOW_UP_SECONDS = 15 * 60
 
 
-def scan(database: Database, settings: Settings, *, now: int | None = None) -> None:
+def scan(
+    database: Database,
+    settings: Settings,
+    *,
+    now: int | None = None,
+    jobs: JobService | None = None,
+) -> None:
     tick = int(time()) if now is None else now
     lead = settings.hako_defense_audit_lead_seconds
     with database.transaction() as repo:
@@ -68,6 +76,7 @@ def scan(database: Database, settings: Settings, *, now: int | None = None) -> N
             work_support.refresh(conn, project, tick)
             practice.refresh(conn, project, tick)
             work_review.scan(conn, project, tick, settings)
+            mentor_overview.refresh(conn, project, scheduled=True, jobs=jobs)
             from backend.services.discussion_disputes import refresh_reminders
 
             refresh_reminders(conn, project, tick)
@@ -125,7 +134,9 @@ def _refresh_defense_notice(
                 recipients = dict.fromkeys(facilitators)
                 if critical:
                     for m, (_, role, epoch, *_) in people.items():
-                        if role == "mentor" and (grant := _grant(conn, project, m, epoch, now)):
+                        if role == "mentor" and (
+                            grant := mentor_grant(conn, project, m, epoch, now)
+                        ):
                             recipients[m] = grant
                 for member, grant in recipients.items():
                     delivery.send(

@@ -99,6 +99,12 @@ def _key(conn: Connection) -> bytes:
 
 def _fingerprint(conn, secret, name, row):
     basis = list(row)
+    if name == "review" and conn.execute("PRAGMA user_version").fetchone()[0] >= 45:
+        active = conn.execute(
+            "SELECT revision FROM current_task_reviewers WHERE task_id=?", (row[0],)
+        ).fetchone()
+        if not active or active[0]:
+            basis.append(active[0] if active else None)
     if name == "external":
         project, scope = row[:2]
         if scope == "case_source":
@@ -368,6 +374,9 @@ def reconcile(repo: Repository, registry: dict, now: int) -> None:
         for project in refresh:
             work_support.refresh(conn, project, now)
             practice.refresh(conn, project, now)
+        if conn.execute("PRAGMA user_version").fetchone()[0] >= 44:
+            # Don't retain a derived answer or queue pointer from a closed backup.
+            conn.execute("DELETE FROM mentor_overviews")
         hako_memory.clear_retired_text(conn)
         conn.execute("DELETE FROM sessions")
         _restore_usage(conn, key, registry["daily_usage"], now)

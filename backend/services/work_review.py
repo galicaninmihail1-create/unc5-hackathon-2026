@@ -25,13 +25,18 @@ def interval(event: dict, settings: Settings, now: int) -> int | None:
 
 
 def _issues(work):
-    for task in work.tasks.values():
+    return risks(work.tasks, work.now)
+
+
+def risks(tasks: dict, now: int):
+    """Use only dependencies visible in this working scope."""
+    for task in tasks.values():
         if task["status"] in {"done", "canceled", "deferred"}:
             continue
         reasons = set()
         deadline = task["deadline"]
         if deadline:
-            seconds = datetime.fromisoformat(deadline).timestamp() - work.now
+            seconds = datetime.fromisoformat(deadline).timestamp() - now
             if seconds <= 0:
                 reasons.add("overdue")
             elif seconds <= max(900, 60 * (task.get("estimate_minutes") or 0)):
@@ -46,7 +51,7 @@ def _issues(work):
             if b["kind"] == "technical_context":
                 reasons.add("technical_context")
             if b["kind"] == "dependency":
-                parent = work.tasks.get(b["related_task_id"])
+                parent = tasks.get(b["related_task_id"])
                 if parent and (
                     parent["status"] in {"blocked", "canceled", "deferred"}
                     or task["execution"]["work_status"] == "in_progress"
