@@ -11,6 +11,7 @@ from test_governance import command
 from test_hako_proactive import notices
 from test_planning import create_app, minute
 from test_results import move, reviewer_plan, verdict
+from test_sync import feed, snapshot
 from test_technical import approve, create_technical_context, draft, item, publish
 from test_verification import prepare, require
 
@@ -186,6 +187,7 @@ def test_six_actual_role_handoffs_are_lazy_addressed_and_versioned(
             )
             assert not incoming(other, path)
             assert not notices(other, project, {"package_outdated"})
+            assert require(other.get(path + "/work-packages"), 200) == []
             download(other, path, receipt, 409)
         else:
             assert contract["id"] in data["sources"]["technical_revision_ids"]
@@ -222,6 +224,11 @@ def test_confirmed_previous_context_yields_only_delta_and_fresh_ttl_and_revocati
         assert changed["continuation"]["blockers"] and changed["target"] == "cursor"
         assert incremental["expires_at"] <= first["expires_at"]
         assert download(client, path, incremental) == incremental
+        # Older clients omit the optional key. The same receipt must survive a reconnect.
+        unkeyed = args | choice | {"previous_context_confirmed": True}
+        restored = require(client.post(url, json=unkeyed), 200)
+        assert restored["manifest"] == incremental["manifest"]
+        assert require(client.post(url, json=unkeyed), 200) == restored
         foreign = command(
             member,
             url,
@@ -232,6 +239,8 @@ def test_confirmed_previous_context_yields_only_delta_and_fresh_ttl_and_revocati
         )
         assert foreign.status_code == 404
         assert client.delete(url + "/" + receipt).status_code == 204
+        assert [r["package_id"] for r in require(client.get(url), 200)] == [full["package_id"]]
+        download(client, path, restored, 404)
         download(client, path, incremental, 404)
         assert download(client, path, full) == full
         db = app.state.auth.database
@@ -254,6 +263,12 @@ def test_superseded_revision_withdraws_only_the_affected_delivery(settings):
         (offered,) = incoming(member, path)
         target = handoff(member, path, offered)
         other = require(lead.post(path + "/work-packages", json={"task_id": src["id"]}), 200)
+        receipts = path + "/work-packages"
+        before = snapshot(member, path)
+        team_cursor = snapshot(lead, path)["cursor"]
+        (current,) = require(member.get(receipts), 200)
+        assert current["package_id"] == target["package_id"] and current["status"] == "ready"
+        assert current["version"] == target["version"]
         revised = require(
             draft(
                 lead,
@@ -266,12 +281,35 @@ def test_superseded_revision_withdraws_only_the_affected_delivery(settings):
             201,
         )
         accepted = require(approve(lead, path, revised, "updated"), 200)
+        stream = feed(member, path, before["cursor"])
+        (signal,) = [e for e in stream["events"] if e["kind"] == "work_packages_changed"]
+        assert signal["visibility"] == "personal" and signal["object_id"] is None
+        assert target["package_id"] not in str(stream)
+        assert "work_packages_changed" not in str(feed(lead, path, team_cursor))
+        now = snapshot(member, path)
+        assert not feed(member, path, now["cursor"])["events"]
+        response = member.get(receipts)
+        assert "no-store" in response.headers["cache-control"]
+        (outdated,) = require(response, 200)
+        assert outdated == current | {
+            "status": "stale",
+            "version": None,
+            "allowed_actions": ["revoke"],
+        }
+        assert "manifest" not in outdated and "source_refs" not in outdated
+        (unrelated,) = require(lead.get(receipts), 200)
+        assert unrelated["package_id"] == other["package_id"] and unrelated["status"] == "ready"
         download(member, path, target, 409)
         assert download(lead, path, other) == other
         handoff(member, path, offered, key="stale", status=409)
         fresh = handoff(member, path, incoming(member, path)[0], key="current")
         assert accepted["id"] in fresh["source_refs"]["technical_revision_ids"]
         assert download(member, path, fresh) == fresh
+        assert (
+            require(member.get(receipts, params={"limit": 1}), 200)[0]["package_id"]
+            == fresh["package_id"]
+        )
+        assert require(member.get(receipts, params={"offset": 1}), 200) == [outdated]
 
 
 def test_tool_exhaustion_preserves_actual_progress_and_manual_or_new_agent_path(settings):
@@ -351,6 +389,7 @@ def test_reentry_does_not_restore_previous_handoff_or_receipt(settings):
         joined(lead, member, path)
         download(member, path, package, 404)
         assert offered not in incoming(member, path)
+        assert require(member.get(path + "/work-packages"), 200) == []
         assert not notices(member, path.split("/")[-1], {"handoff_offer", "package_outdated"})
 
 

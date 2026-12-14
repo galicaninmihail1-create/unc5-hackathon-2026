@@ -553,6 +553,7 @@ def test_http_task_package_is_private_and_expires(settings, monkeypatch):
         expired = lead.get(address)
         assert expired.status_code == 409
         assert expired.json()["error"]["code"] == "package_expired"
+        assert require(lead.get(endpoint), 200) == []
         assert member.get(download, params=version).status_code == 404
         assert lead.get(download, params=version).status_code == 409
 

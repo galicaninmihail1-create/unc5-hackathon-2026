@@ -62,6 +62,16 @@ class PackageWrite(LobbyModel):
     tool: Annotated[str, Field(min_length=1, max_length=80)] | None = None
 
 
+class PackageStatus(LobbyModel):
+    package_id: str
+    task_id: UUID
+    kind: PackageKind
+    status: Literal["ready", "stale"]
+    version: int | None
+    expires_at: int
+    allowed_actions: list[str]
+
+
 class PackageView(LobbyModel):
     package_id: str
     task_id: UUID
@@ -93,6 +103,21 @@ def _scope(conn, project: str, actor: str) -> str:
         conn, "private-package-recipient", [project, member, role, epoch]
     )
     return hashlib.sha256(encoded.encode()).hexdigest()
+
+
+@router.get("", response_model=list[PackageStatus])
+def issued_packages(
+    project_id: UUID,
+    user: CurrentUser,
+    token: CookieToken,
+    auth: Auth,
+    limit: Annotated[int, Query(ge=1, le=50)] = 30,
+    offset: Annotated[int, Query(ge=0, le=2**31 - 1)] = 0,
+) -> list[dict]:
+    with auth.database.transaction(write=True) as repo:
+        conn = repo.connection
+        sync_feed.authenticate(conn, user.id, token)
+        return package_delivery.listing(conn, str(project_id), user.id, int(time()), limit, offset)
 
 
 @router.get("/offers", response_model=list[PackageOffer], response_model_exclude_none=True)
