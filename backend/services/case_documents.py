@@ -3,14 +3,19 @@
 import io
 import json
 import logging
+import os
 import re
-import resource
+
+try:
+    import resource
+except ImportError:
+    resource = None
 import subprocess
 import sys
 import unicodedata
 import zipfile
 from dataclasses import asdict, dataclass, field
-from pathlib import PurePosixPath
+from pathlib import Path, PurePosixPath
 from xml.etree.ElementTree import ParseError
 
 from defusedxml.common import DefusedXmlException
@@ -188,6 +193,16 @@ def extract_bytes(source_type: str, data: bytes) -> Extraction:
         return Extraction("failed", error="invalid_document")
 
 
+def _subprocess_env() -> dict[str, str]:
+    if sys.platform == "win32":
+        env = {"PYTHONIOENCODING": "utf-8"}
+        for key in ("PATH", "SYSTEMROOT", "WINDIR", "TEMP", "TMP"):
+            if value := os.environ.get(key):
+                env[key] = value
+        return env
+    return {"PATH": "/usr/bin:/bin", "PYTHONIOENCODING": "utf-8"}
+
+
 def extract(source_type: str, data: bytes) -> Extraction:
     try:
         result = subprocess.run(
@@ -196,7 +211,8 @@ def extract(source_type: str, data: bytes) -> Extraction:
             stdout=subprocess.PIPE,
             stderr=subprocess.DEVNULL,
             timeout=8,
-            env={"PATH": "/usr/bin:/bin", "PYTHONIOENCODING": "utf-8"},
+            cwd=str(Path(__file__).resolve().parents[2]),
+            env=_subprocess_env(),
             check=False,
         )
         if result.returncode == 0:
@@ -214,10 +230,11 @@ def _block_external_effects(event: str, args: tuple) -> None:
 
 def _worker() -> None:
     sys.addaudithook(_block_external_effects)
-    resource.setrlimit(resource.RLIMIT_CPU, (4, 5))
-    if sys.platform.startswith("linux"):
-        cap = 384 * 1024**2
-        resource.setrlimit(resource.RLIMIT_AS, (cap, cap))
+    if resource is not None:
+        resource.setrlimit(resource.RLIMIT_CPU, (4, 5))
+        if sys.platform.startswith("linux"):
+            cap = 384 * 1024**2
+            resource.setrlimit(resource.RLIMIT_AS, (cap, cap))
     logging.disable(logging.CRITICAL)
     raw = sys.stdin.buffer.read(MAX_FILE + 1)
     if len(raw) > MAX_FILE:
