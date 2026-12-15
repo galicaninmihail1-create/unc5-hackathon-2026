@@ -189,7 +189,7 @@ class Sources:
         # At most the explicitly replied-to human entry, and only from the same
         # proven window. No prior model answer, system initiative or full history.
         data = select_fields(
-            context, ("request", "task", "problem", "help_policy", "decision_basis")
+            context, ("request", "task", "work_facts", "problem", "help_policy", "decision_basis")
         )
         history = []
         if parent and (group or team) and parent in (group or team)["source_ids"]:

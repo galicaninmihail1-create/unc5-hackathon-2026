@@ -57,7 +57,39 @@ def _summary_sources(conn, project, group, audience, guide):
     return shared
 
 
-def _proof(audience, sources, task, problem, guide, quotes):
+def _work_facts(conn: Connection, project: str, task_id: str) -> dict:
+    """Confirmed work facts, separate from chat messages and private profiles."""
+    from backend.services.planning import _require_working_task
+
+    task = _require_working_task(conn, project, task_id)
+    summary = task.get("result")
+    current = task.get("current_result")
+    confirmed_result = (
+        {"id": current["id"], "version": current["version"]}
+        if current and summary and summary.get("confirmation_current")
+        else None
+    )
+    approved_revisions = [
+        row[0]
+        for row in conn.execute(
+            """SELECT id FROM technical_revisions r
+               WHERE project_id=? AND state='approved' AND EXISTS (
+                   SELECT 1 FROM json_tree(r.data) WHERE atom=?)
+               ORDER BY id""",
+            (project, task_id),
+        )
+    ]
+    return {
+        "basis": "confirmed_work",
+        "task_status": task["status"],
+        "task_revision": task["version"],
+        "unmet_dependency_ids": sorted(task.get("unmet_dependency_ids", [])),
+        "confirmed_result": confirmed_result,
+        "approved_technical_revision_ids": approved_revisions,
+    }
+
+
+def _proof(audience, sources, task, problem, guide, quotes, work_facts=None):
     # Keep a version fingerprint and explicit source bindings. Never persist
     # another copy of a private quotation or the temporary provider prompt.
     return _digest(
@@ -68,6 +100,7 @@ def _proof(audience, sources, task, problem, guide, quotes):
             dict(problem),
             guide,
             quotes,
+            work_facts,
         ]
     )
 
@@ -148,11 +181,12 @@ def answer_visible(conn, group, period, message):
         return False
     try:
         task = _team_task(conn, project, problem["task_id"])
+        facts = _work_facts(conn, project, problem["task_id"])
         guide = payload.get("guide")
         quotes = _summary_sources(conn, project, group, audience, guide)
     except DomainError:
         return False
-    return basis["proof"] == _proof(audience, sources, task, problem, guide, quotes)
+    return basis["proof"] == _proof(audience, sources, task, problem, guide, quotes, facts)
 
 
 def accessible_message(conn: Connection, group: str, period: Row, message: str) -> Row | None:
@@ -230,6 +264,7 @@ def project_context(
     ).fetchall()
     history = rows[:6]
     task = _team_task(conn, project, problem["task_id"])
+    facts = _work_facts(conn, project, problem["task_id"])
     projected = {
         "request": source["body"],
         "history": [
@@ -237,7 +272,12 @@ def project_context(
         ],
         "history_truncated": len(rows) > len(history) or floor > 0,
         "task": task,
-        "problem": {"kind": problem["kind"], "description": problem["description"]},
+        "work_facts": facts,
+        "problem": {
+            "kind": problem["kind"],
+            "description": problem["description"],
+            "basis": "reported_blocker",
+        },
     }
     source_time = datetime.fromtimestamp(source["created_at"], UTC).isoformat()
     controls, signal = _help_controls(
@@ -272,7 +312,7 @@ def project_context(
             "period_ids": sorted(entry["id"] for entry in audience),
             "roster_version": discussion["roster_version"],
             "source_ids": [source_id, *(entry["id"] for entry in history)],
-            "proof": _proof(audience, [source, *history], task, problem, guide, quotes),
+            "proof": _proof(audience, [source, *history], task, problem, guide, quotes, facts),
         },
         **({"guide": guide} if guide else {}),
         **({"help_request": signal} if signal else {}),

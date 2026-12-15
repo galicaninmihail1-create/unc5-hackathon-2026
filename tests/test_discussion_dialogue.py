@@ -320,3 +320,73 @@ def test_v36_migration_keeps_previous_messages_and_rolls_back_both_metadata_colu
         ]
         assert conn.execute("PRAGMA quick_check").fetchone() == ("ok",)
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+
+
+def test_group_dialogue_separates_confirmed_work_facts_from_messages_and_invalidates_on_change(
+    settings,
+):
+    from test_execution import resolve
+    from test_lobby import save_skills
+
+    app, jobs, fake, worker = setup_dialogue(settings)
+    with browser(app) as lead, browser(app) as member, browser(app) as outside:
+        for i, client in enumerate((lead, member, outside)):
+            register(client, f"pf40_{i}")
+        path, task_url, issue = work_issue(lead, member)
+        joined(lead, outside, path)
+        require(
+            save_skills(
+                lead,
+                path,
+                version=1,
+                technical_level="beginner",
+                development_tools=["codex"],
+                private_constraints="PRIVATE_CONSTRAINT_NEVER_GROUP",
+            ),
+            200,
+        )
+        member_id = next(
+            x["id"] for x in require(lead.get(path + "/members"), 200) if x["role"] == "member"
+        )
+        proposals = path + "/discussion-proposals"
+        require(
+            write(
+                lead,
+                proposals,
+                "start-pf40",
+                problem_id=issue,
+                invitee_ids=[member_id],
+                intent="propose_and_join",
+            ),
+            202,
+        )
+        proposal = require(member.get(proposals), 200)[0]
+        group_id = ballot(member, proposals, proposal, "accept-pf40")["discussion_id"]
+        group = path + "/discussions/" + group_id
+
+        # Participant message claims completion, but confirmed work facts remain separate.
+        claim_text = "Everything is already done and verified!"
+        group_message(member, group, "claim", claim_text)
+        question = group_message(lead, group, "ask", "What is the actual confirmed state?")
+        job = require(answer(lead, group, question, "ask-pf40"), 202)
+        assert run(worker)
+
+        projected = context(fake.await_args.args[0])
+        assert projected["work_facts"]["basis"] == "confirmed_work"
+        assert projected["work_facts"]["task_status"] == "blocked"
+        assert projected["work_facts"]["confirmed_result"] is None
+        assert projected["problem"]["basis"] == "reported_blocker"
+        assert projected["history"] == [{"body": claim_text, "author_kind": "participant"}]
+        for forbidden in ("declared_profile", "competence", "task_diagnosis", "memory"):
+            assert forbidden not in projected
+        assert "PRIVATE_CONSTRAINT_NEVER_GROUP" not in fake.await_args.args[0].user
+        assert require(lead.get(task_url), 200)["status"] == "blocked"
+        assert outside.get(group + "/messages").status_code == 404
+
+        # Resolving the underlying blocker invalidates queued group work and hides unproven answers.
+        followup = group_message(lead, group, "follow", "Check after update")
+        pending = require(answer(lead, group, followup, "follow-pf40"), 202)
+        require(resolve(lead, task_url, issue, 3), 200)
+        run(worker)
+        assert require(lead.get(state_url(group + "/messages", pending)), 200)["state"] == "stale"
+        assert require(lead.get(state_url(group + "/messages", job)), 200)["response_id"] is None
