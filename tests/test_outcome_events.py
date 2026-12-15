@@ -162,9 +162,9 @@ def test_partial_completion_without_submission_can_record_only_a_later_human_def
         with ThreadPoolExecutor(max_workers=2) as pool:
             codes = list(
                 pool.map(
-                    lambda i: post(
-                        lead, path, "defense-" + str(i), "record_defense", data
-                    ).status_code,
+                    lambda i: (
+                        post(lead, path, "defense-" + str(i), "record_defense", data).status_code
+                    ),
                     [1, 2],
                 )
             )
