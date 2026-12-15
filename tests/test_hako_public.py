@@ -116,7 +116,8 @@ def test_historical_jobs_proposals_events_and_notifications_for_project_roles(se
                 (json.dumps({"template": PRIVATE_MARKER, "budget_threshold": 48871}),),
             )
 
-        for client, cursor in zip((lead, member, mentor), cursors, strict=True):
+        assert mentor.get(path + "/jobs/" + failed_job["id"]).status_code == 404
+        for client, cursor in zip((lead, member), cursors[:2], strict=True):
             failed = require(client.get(path + "/jobs/" + failed_job["id"]), 200)
             listing = require(client.get(path + "/jobs"), 200)
             assert failed == listing[0]
@@ -214,8 +215,18 @@ def test_capacity_http_error_and_safe_openapi(settings):
         "PlannedTask": {"deadline", "planned_end", "planned_start"},
         "TaskDetail": {"deadline", "planned_end", "planned_start"},
     }
+    result_report_additive = {
+        "goal",
+        "decisions",
+        "compatibility",
+        "branch_or_revision",
+        "next_actions",
+    }
     for name, model in baseline["components"]["schemas"].items():
         current = schema["components"]["schemas"][name]
+        if name in {"ResultReport", "ResultWrite"}:
+            for extra in result_report_additive:
+                current["properties"].pop(extra, None)
         for field in calendar_fields.get(name, set()):
             property_schema = current["properties"][field]
             variants = property_schema.pop("anyOf")

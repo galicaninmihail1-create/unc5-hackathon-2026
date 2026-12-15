@@ -132,6 +132,7 @@ def _base_launch_context(operation: str) -> tuple[dict, str, str, str]:
         "event": event,
         "requirements_revision_id": req_rev_id,
         "as_of": NOW,
+        "own": False,
         "operation": operation,
         "mentor_reviewer_ids": frozenset(),
     }
