@@ -119,7 +119,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          /tmp/gitleaks dir . --redact --no-banner
+          /tmp/gitleaks dir . -c .gitleaks.toml --redact -v --no-banner
 
       - name: Scan new push commits with Gitleaks (redacted)
         if: github.event_name == 'push'
@@ -128,9 +128,9 @@ jobs:
           set -euo pipefail
           ZERO_SHA="0000000000000000000000000000000000000000"
           if [ "${{ github.event.before }}" != "$ZERO_SHA" ]; then
-            /tmp/gitleaks git . --log-opts="${{ github.event.before }}..${{ github.sha }}" --redact --no-banner
+            /tmp/gitleaks git -c .gitleaks.toml . --log-opts="${{ github.event.before }}..${{ github.sha }}" --redact -v --no-banner
           else
-            /tmp/gitleaks git . --log-opts="-n 1 ${{ github.sha }}" --redact --no-banner
+            /tmp/gitleaks git -c .gitleaks.toml . --log-opts="-n 1 ${{ github.sha }}" --redact -v --no-banner
           fi
 
       - name: Scan PR commit diff with Gitleaks (redacted)
@@ -138,7 +138,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          /tmp/gitleaks git . --log-opts="${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}" --redact --no-banner
+          /tmp/gitleaks git -c .gitleaks.toml . --log-opts="${{ github.event.pull_request.base.sha }}..${{ github.event.pull_request.head.sha }}" --redact -v --no-banner
 
   openapi-contract:
     name: OpenAPI schema & backward compatibility
