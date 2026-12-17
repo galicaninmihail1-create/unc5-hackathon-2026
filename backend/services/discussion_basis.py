@@ -9,6 +9,27 @@ def installed(conn):
     return conn.execute("PRAGMA user_version").fetchone()[0] >= 41
 
 
+def technical_references(conn, project, *task_ids):
+    """Use approved structured links, including contracts assigned by a replan."""
+    from backend.services.replanning import latest
+    from backend.services.technical_state import current_resources
+
+    tasks = set(task_ids) - {None}
+    contracts = latest(conn, project)[1].get("contracts", {})
+    routed = {ref for task in tasks for ref in contracts.get(task, [])}
+    references = []
+    for revision in current_resources(conn, project):
+        data = revision["data"]
+        if (
+            tasks.intersection(data.get("task_ids", []))
+            or (data.get("proof") or {}).get("task_id") in tasks
+            or any(proof["task_id"] in tasks for proof in data.get("proofs", []))
+            or (revision["kind"] == "contract" and revision["id"] in routed)
+        ):
+            references.append(revision["id"])
+    return sorted(references)
+
+
 def _digest(conn, project, issue):
     source = conn.execute(
         """SELECT i.canonical_id,i.episode_id,b.plan_id,b.task_id,b.related_task_id,b.kind,
@@ -23,16 +44,7 @@ def _digest(conn, project, issue):
     ).fetchone()
     if not source or (source[4] and source[9] is None):
         return None
-    references = [
-        row[0]
-        for row in conn.execute(
-            """SELECT id FROM technical_revisions r
-           WHERE project_id=? AND state='approved' AND EXISTS (
-               SELECT 1 FROM json_tree(r.data) WHERE atom IN (?,?))
-           ORDER BY id""",
-            (project, source[3], source[4]),
-        )
-    ]
+    references = technical_references(conn, project, source[3], source[4])
     return hashlib.sha256(encode([list(source), references]).encode()).hexdigest()
 
 

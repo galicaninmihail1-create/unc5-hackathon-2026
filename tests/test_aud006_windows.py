@@ -15,8 +15,9 @@ def test_aud006_extract_subprocess_works_cross_platform() -> None:
 
 
 def test_aud006_iana_timezone_loads_on_windows() -> None:
-    tz = ZoneInfo("Asia/Yekaterinburg")
-    assert tz.key == "Asia/Yekaterinburg"
+    zone_name = "Asia/Yekaterinburg"
+    tz = ZoneInfo(zone_name)
+    assert tz.key == zone_name
 
 
 def test_aud006_hako_worker_module_imports_cleanly() -> None:
