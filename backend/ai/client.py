@@ -7,8 +7,14 @@ from typing import Any, TypeVar, get_args, get_origin
 
 import httpx
 from dotenv import load_dotenv
-from gigachat import GigaChat
-from gigachat.models import Chat, Messages, MessagesRole
+from openai import (
+    APIConnectionError,
+    APIStatusError,
+    APITimeoutError,
+    AsyncOpenAI,
+    AuthenticationError,
+    RateLimitError,
+)
 from pydantic import BaseModel, ValidationError
 
 from backend.ai.case_analysis import AnalysisReply
@@ -30,26 +36,26 @@ class AIClientError(Exception):
 
 
 class GigaChatClient:
-    """Асинхронный клиент для взаимодействия с GigaChat API."""
+    """Асинхронный клиент для взаимодействия с GigaChat API (OpenAI-совместимый формат)."""
 
-    def __init__(self, timeout: float = 45, model: str | None = None) -> None:
+    def __init__(self, timeout: float = 60, model: str | None = None) -> None:
         self.timeout = timeout
-        self.ca_bundle = (os.getenv("GIGACHAT_CA_BUNDLE_FILE") or "").strip()
-        self.credentials = (os.getenv("GIGACHAT_CREDENTIALS") or "").strip()
-        self.scope = (os.getenv("GIGACHAT_SCOPE") or "GIGACHAT_API_PERS").strip()
-        self.model = model or (os.getenv("GIGACHAT_MODEL") or "GigaChat-2").strip()
+        self.api_key = (
+            os.getenv("GIGACHAT_API_KEY") or os.getenv("GIGACHAT_CREDENTIALS") or ""
+        ).strip()
+        self.base_url = (
+            os.getenv("GIGACHAT_BASE_URL") or "https://api.aistudio.giga.chat/v1"
+        ).strip()
+        self.model = model or (os.getenv("GIGACHAT_MODEL") or "GigaChat-4").strip()
 
-        if not self.credentials:
+        if not self.api_key:
             raise AIClientError("GigaChat не настроен.", 503, "ai_not_configured")
 
-    def _get_sdk_client(self) -> GigaChat:
-        """Создает SDK с обязательной проверкой TLS."""
-        return GigaChat(
-            credentials=self.credentials,
-            scope=self.scope,
-            model=self.model,
-            verify_ssl_certs=True,
-            ca_bundle_file=self.ca_bundle or None,
+    def _get_sdk_client(self) -> AsyncOpenAI:
+        """Создает асинхронный клиент для GigaChat API."""
+        return AsyncOpenAI(
+            api_key=self.api_key,
+            base_url=self.base_url,
             timeout=self.timeout,
             max_retries=0,
         )
@@ -125,60 +131,65 @@ class GigaChatClient:
         max_chars: int = 100_000,
     ) -> AnalysisReply:
         """Возвращает текст ответа и реальный расход токенов SDK."""
-        payload = Chat(
-            model=self.model,
-            messages=[
-                Messages(role=MessagesRole.SYSTEM, content=system_prompt),
-                Messages(role=MessagesRole.USER, content=user_prompt),
-            ],
-            temperature=temperature,
-            max_tokens=2500,
-        )
-
         try:
             async with asyncio.timeout(self.timeout), self._get_sdk_client() as client:
-                response = await client.achat(payload)
+                response = await client.chat.completions.create(
+                    model=self.model,
+                    messages=[
+                        {"role": "system", "content": system_prompt},
+                        {"role": "user", "content": user_prompt},
+                    ],
+                    temperature=temperature,
+                    max_tokens=2500,
+                )
+
                 usage = getattr(response, "usage", None)
                 counts = []
                 for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
                     value = getattr(usage, key, None)
-                    counts.append(value if type(value) is int and 0 <= value <= 2**31 - 1 else None)
+                    counts.append(
+                        value if type(value) is int and 0 <= value <= 2**31 - 1 else None
+                    )
+
                 if not response.choices:
                     return AnalysisReply("", *counts, invalid=True)
+
                 choice = response.choices[0]
                 text = getattr(choice.message, "content", None)
-                reason = getattr(choice.finish_reason, "value", choice.finish_reason)
+                reason = choice.finish_reason
+
                 if reason not in (None, "stop") or (
                     not isinstance(text, str) or not text.strip() or len(text) > max_chars
                 ):
                     return AnalysisReply("", *counts, invalid=True)
+
                 return AnalysisReply(text, *counts)
+
         except AIClientError:
             raise
-        except (httpx.ConnectTimeout, httpx.PoolTimeout):
-            raise AIClientError("ИИ не ответил вовремя.", 504, "ai_preflight_timeout") from None
-        except httpx.ConnectError:
+        except (TimeoutError, APITimeoutError, httpx.TimeoutException):
+            raise AIClientError("ИИ не ответил вовремя.", 504, "ai_timeout") from None
+        except (APIConnectionError, httpx.ConnectError):
             raise AIClientError(
                 "Соединение с ИИ не установлено.", 503, "ai_connect_failed"
             ) from None
-        except (TimeoutError, httpx.TimeoutException):
-            raise AIClientError("ИИ не ответил вовремя.", 504, "ai_timeout") from None
-        except Exception as exc:
-            status = getattr(exc, "status_code", None)
-            if status is None:
-                status = getattr(getattr(exc, "response", None), "status_code", None)
-            if status in (401, 403):
+        except AuthenticationError:
+            raise AIClientError(
+                "Ошибка авторизации GigaChat.", 503, "ai_auth_failed"
+            ) from None
+        except RateLimitError:
+            raise AIClientError("Лимит ИИ исчерпан.", 429, "ai_rate_limited") from None
+        except APIStatusError as exc:
+            if exc.status_code in (401, 403):
                 raise AIClientError(
                     "Ошибка авторизации GigaChat.", 503, "ai_auth_failed"
                 ) from None
-            if status == 429:
+            if exc.status_code == 429:
                 raise AIClientError("Лимит ИИ исчерпан.", 429, "ai_rate_limited") from None
-            if status in (408, 504):
+            if exc.status_code in (408, 504):
                 raise AIClientError("ИИ не ответил вовремя.", 504, "ai_timeout") from None
-            if "CERTIFICATE_VERIFY_FAILED" in str(exc) or "SSL" in type(exc).__name__.upper():
-                raise AIClientError(
-                    "Ошибка проверки TLS-сертификата ИИ.", 503, "ai_connect_failed"
-                ) from None
+            raise AIClientError("ИИ-сервис временно недоступен.") from None
+        except Exception:
             raise AIClientError("ИИ-сервис временно недоступен.") from None
 
     @staticmethod
