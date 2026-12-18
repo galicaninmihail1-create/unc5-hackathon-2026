@@ -6,6 +6,9 @@ from datetime import UTC, datetime, timedelta
 from sqlite3 import Connection
 from uuid import uuid4
 
+from backend.database.membership import live_project
+from backend.database.mentor import review_source
+
 RETAINED_EVENTS = 1000
 COMMON = {
     "project_created",
@@ -57,9 +60,36 @@ PROJECT_ALERTS = {
     "hako_proposal_ready": ("hako_proposal_ready", "info"),
     "hako_failed": ("hako_failed", "warning"),
 }
+SCOPED_ALERTS = frozenset(
+    {
+        "mentor_feedback",
+        "mentor_question",
+        "mentor_answer",
+        "moderation_critical",
+        "moderation_reminder",
+        "defense_review_due",
+        "defense_critical_risk",
+        "starter_offer",
+        "handoff_offer",
+        "package_outdated",
+        "work_capacity_request",
+        "practice_changed",
+        "practice_return",
+        "work_help_request",
+        "work_help_changed",
+        "work_escalation",
+        "work_critical",
+        "work_deadline",
+        "work_replan",
+        "work_dependency",
+        "work_review",
+    }
+)
+SCHEDULED_ALERTS = SCOPED_ALERTS | {"critical_blocker_reminder"}
+
 NOTIFICATION_KINDS = frozenset(
     kind for kind, _ in (*TASK_ALERTS.values(), *PROJECT_ALERTS.values())
-)
+) | (SCHEDULED_ALERTS - {"defense_critical_risk", "work_critical", "moderation_critical"})
 GROUPABLE = {"task_completed", "task_started", "milestone_confirmed", "blocker_resolved"}
 REVIEW_EVENTS = {
     "assignment_changed",
@@ -120,6 +150,8 @@ def personal(membership: str) -> str:
 
 
 def areas(kind: str) -> list[str]:
+    if kind == "work_packages_changed":
+        return ["work", "hako"]
     if kind == "memory_changed":
         return ["memory"]
     if kind == "chat_changed":
@@ -210,10 +242,11 @@ def roster(conn: Connection, project: str) -> dict:
 def task_links(conn: Connection, project: str) -> dict:
     links = {}
     for task, reviewer, status, member, ended, point in conn.execute(
-        """SELECT t.id,json_extract(t.data,'$.reviewer_membership_id'),
+        f"""SELECT t.id,r.member_id,
                   json_extract(t.data,'$.status'),
                   a.membership_id,a.ended,p.milestone_id FROM plan_tasks p
            JOIN tasks t ON t.id=p.task_id AND t.project_id=p.project_id
+           LEFT JOIN {review_source(conn)} r ON r.task_id=p.task_id AND r.project_id=p.project_id
            LEFT JOIN task_assignments a ON a.task_id=p.task_id WHERE p.project_id=?""",
         (project,),
     ):
@@ -233,7 +266,19 @@ def task_links(conn: Connection, project: str) -> dict:
 
 
 def _notify(
-    conn, project, target, info, event_id, activity, kind, severity, object_id, task_id, at
+    conn,
+    project,
+    target,
+    info,
+    event_id,
+    activity,
+    kind,
+    severity,
+    object_id,
+    task_id,
+    at,
+    *,
+    affected=(),
 ):
     user, _, epoch, disabled, frequency = info
     if severity != "critical" and kind in disabled:
@@ -253,8 +298,8 @@ def _notify(
         else None
     )
     basis = {"template": kind}
-    if task_id:
-        basis["affected_task_ids"] = [task_id]
+    if task_id or affected:
+        basis["affected_task_ids"] = list(affected) or [task_id]
     recent = None
     if group:
         recent = conn.execute(
@@ -298,6 +343,37 @@ def _notify(
     )
 
 
+def addressed_notice(
+    conn: Connection,
+    project: str,
+    member: str,
+    recipient,
+    event_id: str,
+    kind: str,
+    severity: str,
+    at: str,
+    *,
+    task_id: str | None = None,
+    affected=(),
+) -> None:
+    if kind not in SCHEDULED_ALERTS:
+        raise ValueError("Unregistered scheduled notification")
+    _notify(
+        conn,
+        project,
+        member,
+        recipient,
+        event_id,
+        0,
+        kind,
+        severity,
+        task_id or project,
+        task_id,
+        at,
+        affected=affected,
+    )
+
+
 def _observe(conn: Connection, project: str) -> dict:
     from backend.config import Settings
     from backend.database.planning import basis, plan_version
@@ -313,9 +389,7 @@ def _observe(conn: Connection, project: str) -> dict:
     from backend.services.work_chapters import chapters_view
     from backend.services.work_state import _basis, _points
 
-    if not conn.execute(
-        "SELECT 1 FROM project_memberships WHERE project_id=? AND role='teamlead'", (project,)
-    ).fetchone():
+    if not live_project(conn, project):
         return {}
     lobby = _snapshot(
         conn,
@@ -482,7 +556,14 @@ def _emit(conn, project, change, people, links, dependents):
             publish(conn, project, personal(reviewer), kind, obj, None, None, event_id, at)
         return
     if kind in LEAD_ONLY:
-        audience.update(personal(ref) for ref in lead)
+        admins = lead
+        if not admins and live_project(conn, project):
+            from backend.services.governance_policy import explicit
+
+            state = explicit(conn, project)
+            if state:
+                admins = {ref for ref, (user, *_) in people.items() if user == state[0]}
+        audience.update(personal(ref) for ref in admins)
     elif kind == "notifications_changed":
         audience.add(personal(subject))
     else:
@@ -593,3 +674,34 @@ def flush(conn: Connection) -> None:
             changes.extend(_transitions(conn, project))
         for change in changes:
             _emit(conn, project, change, people, links, dependents)
+        if any(
+            kind in OBSERVE
+            or kind.startswith(
+                (
+                    "membership_",
+                    "technical_",
+                    "governance_",
+                    "plan_approved",
+                    "plan_task_",
+                    "assignment_",
+                    "ownership_",
+                    "project_",
+                )
+            )
+            for kind, *_ in changes
+        ):
+            from backend.services import (
+                mentor_feedback,
+                mentor_overview,
+                mentor_questions,
+                package_delivery,
+                practice,
+                work_support,
+            )
+
+            work_support.refresh(conn, project)
+            practice.refresh(conn, project)
+            package_delivery.refresh(conn, project)
+            mentor_feedback.refresh(conn, project)
+            mentor_questions.refresh(conn, project)
+            mentor_overview.refresh(conn, project)

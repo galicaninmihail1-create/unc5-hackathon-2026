@@ -30,6 +30,15 @@ def test_mentor_snapshot_and_feed_only_disclose_assigned_scope(settings):
             )
 
         path, _, (root, child) = materialize(lead, member=member, mentor=mentor, change=edit)
+        endpoint = path + "/mentor/summary"
+        detail = mentor.get(endpoint, params={"task_id": child["id"]})
+        summary = require(detail, 200)
+        assert detail.headers["cache-control"] == "no-store"
+        assert summary["scope"] == "task"
+        assert summary["items"][0]["task_id"] == child["id"]
+        assert root["id"] not in json.dumps(summary)
+        assert mentor.get(endpoint, params={"task_id": root["id"]}).status_code == 404
+        assert member.get(endpoint, params={"task_id": child["id"]}).status_code == 404
         baseline = snapshot(mentor, path)
         assert list(cards(baseline)) == [child["id"]]
         assert [p["membership_id"] for p in baseline["work"]["world"]["participants"]] == [

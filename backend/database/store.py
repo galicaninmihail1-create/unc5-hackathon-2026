@@ -10,12 +10,47 @@ from contextvars import ContextVar
 from pathlib import Path
 from typing import Any
 
+from backend.database.account_lifecycle import ACCOUNT_LIFECYCLE_SCHEMA, RETENTION_SCHEMA
 from backend.database.cases import CASE_SCHEMA
 from backend.database.conversations import CHAT_SCHEMA
-from backend.database.execution import EXECUTION_SCHEMA
-from backend.database.hako import HAKO_SCHEMA
-from backend.database.hako_dialogue import migrate_dialogue
+from backend.database.coordination import COORDINATION_SCHEMA
+from backend.database.defense import (
+    DEFENSE_SCHEMA,
+    OUTCOME_SCHEMA,
+    PROJECT_ARCHIVE_SCHEMA,
+    project_archived,
+    project_completed,
+)
+from backend.database.delivery import DELIVERY_SCHEMA
+from backend.database.discussions import (
+    DISCUSSION_ANSWER_SCHEMA,
+    DISCUSSION_SAFETY_SCHEMA,
+    DISCUSSION_SCHEMA,
+)
+from backend.database.disputes import DISPUTE_CONTINUATION_SCHEMA, DISPUTE_SCHEMA
+from backend.database.execution import (
+    EXECUTION_SCHEMA,
+    PROBLEM_EPISODE_SCHEMA,
+    PROBLEM_MERGE_SCHEMA,
+)
+from backend.database.external_processing import (
+    EXTERNAL_PROCESSING_SCHEMA,
+    migrate_dialogue_consents,
+    migrate_projection_consents,
+)
+from backend.database.governance import GOVERNANCE_SCHEMA
+from backend.database.guests import GUEST_SCHEMA
+from backend.database.hako import (
+    ACTOR_TURNS_SCHEMA,
+    HAKO_SCHEMA,
+    QUEUE_TURNS_SCHEMA,
+    SCOPED_USAGE_SCHEMA,
+)
+from backend.database.hako_diagnostics import DIAGNOSTIC_SCHEMA
+from backend.database.hako_dialogue import TEAM_ANSWER_BASIS_SCHEMA, migrate_dialogue
 from backend.database.hako_memory import migrate_memory
+from backend.database.hako_mini import MINI_SCHEMA
+from backend.database.hako_tools import TOOL_PROFILE_SCHEMA
 from backend.database.identity import IDENTITY_SCHEMA
 from backend.database.launch import (
     LAUNCH_SCHEMA,
@@ -24,8 +59,16 @@ from backend.database.launch import (
     migrate_hako,
     migrate_planning_jobs,
 )
+from backend.database.learning import LEARNING_SCHEMA
 from backend.database.lobby import LOBBY_SCHEMA
-from backend.database.membership import MEMBERSHIP_SCHEMA, active_role
+from backend.database.membership import MEMBERSHIP_SCHEMA, active_role, live_project_sql
+from backend.database.mentor import (
+    MENTOR_FEEDBACK_SCHEMA,
+    MENTOR_QUESTIONS_SCHEMA,
+    MENTOR_SCOPE_SCHEMA,
+    REVIEW_SCOPE_SCHEMA,
+)
+from backend.database.personal_data import PERSONAL_DATA_SCHEMA
 from backend.database.planning import PLANNING_SCHEMA
 from backend.database.results import RESULT_SCHEMA
 from backend.database.sync import MARKERS, SYNC_SCHEMA
@@ -34,9 +77,12 @@ from backend.database.verification import VERIFICATION_SCHEMA
 from backend.services.errors import DomainError, not_found
 
 project_scope: ContextVar[tuple[str, str, str] | None] = ContextVar("project_scope", default=None)
+project_write_scope: ContextVar[tuple[str, str | None, bool] | None] = ContextVar(
+    "project_write_scope", default=None
+)
 
 TABLES = frozenset({"projects", "tasks", "sprints", "ceremonies", "coach_replies"})
-SCHEMA_VERSION = 17
+SCHEMA_VERSION = 45
 
 SCHEMA = (
     """CREATE TABLE IF NOT EXISTS projects (
@@ -116,11 +162,9 @@ class Repository:
         if offset > 2**63 - 1:
             return []
         rows = self.connection.execute(
-            """SELECT p.data FROM projects p
+            f"""SELECT p.data FROM projects p
                JOIN project_memberships m ON m.project_id = p.id AND m.user_id = ?
-               WHERE m.state = 'active' AND EXISTS (SELECT 1 FROM project_memberships lead
-                             WHERE lead.project_id = p.id AND lead.role = 'teamlead'
-                               AND lead.state = 'active')
+               WHERE m.state = 'active' AND {live_project_sql(self.connection, "p.id")}
                ORDER BY p.rowid LIMIT ? OFFSET ?""",
             (user_id, limit, offset),
         )
@@ -384,6 +428,136 @@ class Database:
                 migrate_memory(connection)
                 if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
                     raise RuntimeError("Personal memory migration left broken foreign keys")
+            if version < 18 <= SCHEMA_VERSION:
+                connection.execute(TEAM_ANSWER_BASIS_SCHEMA)
+                if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                    raise RuntimeError("Team answer migration left broken foreign keys")
+            if version < 19 <= SCHEMA_VERSION:
+                for statement in (*MINI_SCHEMA, *DISCUSSION_SCHEMA):
+                    connection.execute(statement)
+                if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                    raise RuntimeError(
+                        "Discussion and mini-dialogue migration left broken foreign keys"
+                    )
+            if version < 20 <= SCHEMA_VERSION:
+                for statement in DIAGNOSTIC_SCHEMA:
+                    connection.execute(statement)
+                if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                    raise RuntimeError("Hako diagnostics migration left broken foreign keys")
+            if version < 21 <= SCHEMA_VERSION:
+                for statement in DISPUTE_SCHEMA:
+                    connection.execute(statement)
+                if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                    raise RuntimeError("Moderation migration left broken foreign keys")
+            if version < 22 <= SCHEMA_VERSION:
+                for statement in (*DISPUTE_CONTINUATION_SCHEMA, *PROBLEM_EPISODE_SCHEMA):
+                    connection.execute(statement)
+                if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                    raise RuntimeError("Problem and dispute migration left broken foreign keys")
+            if version < 23 <= SCHEMA_VERSION:
+                for statement in GOVERNANCE_SCHEMA:
+                    connection.execute(statement)
+                if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                    raise RuntimeError("Governance migration left broken foreign keys")
+            if version < 24 <= SCHEMA_VERSION:
+                for statement in EXTERNAL_PROCESSING_SCHEMA:
+                    connection.execute(statement)
+                if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                    raise RuntimeError("External processing migration left broken foreign keys")
+            if version < 25 <= SCHEMA_VERSION:
+                for statement in (
+                    "ALTER TABLE governance_proposals ADD COLUMN urgency_reason TEXT",
+                    *TOOL_PROFILE_SCHEMA,
+                    QUEUE_TURNS_SCHEMA,
+                    *MENTOR_QUESTIONS_SCHEMA,
+                    *DEFENSE_SCHEMA,
+                    *PERSONAL_DATA_SCHEMA,
+                ):
+                    connection.execute(statement)
+                if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                    raise RuntimeError("Tool profile migration left broken foreign keys")
+            if version < 26 <= SCHEMA_VERSION:
+                connection.execute(ACTOR_TURNS_SCHEMA)
+                if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                    raise RuntimeError("Hako queue migration left broken foreign keys")
+            if version < 27 <= SCHEMA_VERSION:
+                for statement in ACCOUNT_LIFECYCLE_SCHEMA:
+                    connection.execute(statement)
+                if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                    raise RuntimeError("Account lifecycle migration left broken foreign keys")
+            if version < 28 <= SCHEMA_VERSION:
+                connection.execute(GUEST_SCHEMA)
+                if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                    raise RuntimeError("Guest migration left broken foreign keys")
+            if version < 29 <= SCHEMA_VERSION:
+                connection.execute(OUTCOME_SCHEMA)
+                connection.execute(
+                    "ALTER TABLE chat_mini_questions ADD COLUMN source_blocker_id TEXT"
+                )
+                if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                    raise RuntimeError("Project outcome migration left broken foreign keys")
+            if version < 30 <= SCHEMA_VERSION:
+                connection.execute(
+                    "ALTER TABLE discussion_moderation ADD COLUMN context TEXT "
+                    "CHECK(context IS NULL OR json_valid(context))"
+                )
+            if version < 31 <= SCHEMA_VERSION:
+                connection.execute(
+                    "ALTER TABLE personal_data_exports ADD COLUMN sections TEXT NOT NULL "
+                    "DEFAULT '[\"profile\"]' CHECK(json_valid(sections))"
+                )
+            if version < 32 <= SCHEMA_VERSION:
+                migrate_dialogue_consents(connection)
+                if connection.execute("PRAGMA foreign_key_check").fetchone() is not None:
+                    raise RuntimeError("Dialogue consent migration left broken foreign keys")
+            if version < 33 <= SCHEMA_VERSION:
+                for statement in SCOPED_USAGE_SCHEMA:
+                    connection.execute(statement)
+            if version < 34 <= SCHEMA_VERSION:
+                for statement in PROJECT_ARCHIVE_SCHEMA:
+                    connection.execute(statement)
+                connection.execute(
+                    "ALTER TABLE discussion_ballots ADD COLUMN expressed_dissent INTEGER NOT NULL "
+                    "DEFAULT 0 CHECK(expressed_dissent IN (0,1))"
+                )
+                connection.execute(
+                    """UPDATE discussion_ballots SET expressed_dissent=1 WHERE decision='refuse'
+                       AND proposal_id IN (
+                           SELECT id FROM discussion_proposals WHERE kind='close'
+                       )"""
+                )
+            if version < 35 <= SCHEMA_VERSION:
+                for statement in PROBLEM_MERGE_SCHEMA:
+                    connection.execute(statement)
+            if version < 36 <= SCHEMA_VERSION:
+                for statement in DISCUSSION_ANSWER_SCHEMA:
+                    connection.execute(statement)
+            if version < 37 <= SCHEMA_VERSION:
+                for statement in COORDINATION_SCHEMA:
+                    connection.execute(statement)
+            if version < 38 <= SCHEMA_VERSION:
+                for statement in LEARNING_SCHEMA:
+                    connection.execute(statement)
+            if version < 39 <= SCHEMA_VERSION:
+                for statement in DELIVERY_SCHEMA:
+                    connection.execute(statement)
+            if version < 40 <= SCHEMA_VERSION:
+                for statement in MENTOR_FEEDBACK_SCHEMA:
+                    connection.execute(statement)
+            if version < 41 <= SCHEMA_VERSION:
+                for statement in DISCUSSION_SAFETY_SCHEMA:
+                    connection.execute(statement)
+            if version < 42 <= SCHEMA_VERSION:
+                migrate_projection_consents(connection)
+            if version < 43 <= SCHEMA_VERSION:
+                for statement in RETENTION_SCHEMA:
+                    connection.execute(statement)
+            if version < 44 <= SCHEMA_VERSION:
+                for statement in MENTOR_SCOPE_SCHEMA:
+                    connection.execute(statement)
+            if version < 45 <= SCHEMA_VERSION:
+                for statement in REVIEW_SCOPE_SCHEMA:
+                    connection.execute(statement)
             if version != SCHEMA_VERSION:
                 connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
 
@@ -399,6 +573,18 @@ class Database:
                     raise not_found("Проект")
                 if role != expected_role:
                     raise DomainError("forbidden", "Полномочия изменились.", 403)
+            if write and (mutation := project_write_scope.get()):
+                project, token, active_work = mutation
+                archived = project_archived(connection, project)
+                if archived or (active_work and project_completed(connection, project)):
+                    from backend.services.auth import user_for_session
+
+                    actor = user_for_session(connection, token)
+                    if active_role(connection, project, actor.id) is None:
+                        raise not_found("Проект")
+                    if archived:
+                        raise DomainError("project_archived", "Проект доступен только для чтения.")
+                    raise DomainError("project_completed", "Рабочий этап проекта завершён.")
             yield Repository(connection)
             if write and connection.execute("PRAGMA user_version").fetchone()[0] >= 14:
                 from backend.services.sync_publish import flush

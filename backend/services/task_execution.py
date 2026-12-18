@@ -5,7 +5,8 @@ from graphlib import TopologicalSorter
 from sqlite3 import Connection
 from uuid import NAMESPACE_URL, uuid4, uuid5
 
-from backend.api.execution_models import Action, BlockerWrite
+from backend.api.execution_models import Action, BlockerWrite, ProblemObservation
+from backend.database.execution import identity_table
 from backend.database.membership import record_event
 from backend.database.store import Repository
 from backend.services.critical_review import signed_is_current
@@ -122,6 +123,14 @@ def project_execution(
 
     revisions = latest_revisions(conn, project)
     technical_contracts, bindings = task_technical_basis(conn, project)
+    live_contracts = {
+        row[0]
+        for row in conn.execute(
+            "SELECT id FROM technical_revisions WHERE project_id=? "
+            "AND kind='contract' AND state='approved'",
+            (project,),
+        )
+    }
     people = conn.execute(
         """SELECT count(*) FROM project_memberships
            WHERE project_id=? AND state='active' AND role IN ('teamlead','member')""",
@@ -166,7 +175,15 @@ def project_execution(
             )
             for parent in sorted(unmet)
         ]
-        if (result := revisions.get(id_)) and not result["closed_at"]:
+        if not technical_contracts.get(id_, set()) <= live_contracts:
+            blockers.append(
+                _server_blocker(
+                    id_,
+                    "technical_context",
+                    "Пересмотрите редакцию технической зависимости рабочего плана.",
+                )
+            )
+        elif (result := revisions.get(id_)) and not result["closed_at"]:
             bound, current = bindings.get(result["id"], ({}, True))
             required = technical_contracts.get(id_, set())
             if not current or not required <= set(bound.get("contract_revisions", [])):
@@ -377,6 +394,8 @@ def resolve_blocker(
         (actor, at, reason, task["project_id"], task["id"], blocker_id),
     ).fetchone()
     if changed:
+        if conn.execute("PRAGMA user_version").fetchone()[0] >= 22:
+            _invalidate_resolved_discussion_proposals(conn, task["project_id"], blocker_id)
         return
     if conn.execute(
         "SELECT 1 FROM task_blockers WHERE project_id=? AND task_id=? AND id=?",
@@ -384,6 +403,87 @@ def resolve_blocker(
     ).fetchone():
         raise DomainError("blocker_not_active", "Блокировка уже устранена.")
     raise not_found("Причина блокировки")
+
+
+def _invalidate_resolved_discussion_proposals(conn: Connection, project: str, blocker: str) -> None:
+    identity = identity_table(conn, project)
+    conn.execute(
+        f"""UPDATE discussion_proposals SET state='stale',version=version+1
+            WHERE project_id=? AND kind IN ('create','reopen') AND state='pending'
+              AND issue_id IN (
+                  SELECT i.id FROM {identity} i JOIN {identity} root
+                  ON root.project_id=i.project_id AND root.episode_id=i.episode_id
+                  WHERE root.id=? AND NOT EXISTS (
+                      SELECT 1 FROM {identity} siblings JOIN task_blockers b ON b.id=siblings.id
+                      WHERE siblings.episode_id=i.episode_id AND siblings.project_id=i.project_id
+                        AND b.resolved_at IS NULL
+                  )
+              )""",
+        (project, blocker),
+    )
+
+
+def observe_problem(
+    conn: Connection,
+    task: dict,
+    episode: str,
+    command: ProblemObservation,
+    actor: str,
+    at: str,
+) -> tuple[str, str]:
+    project = task["project_id"]
+    identity = identity_table(conn, project)
+    prior = conn.execute(
+        f"""SELECT b.kind,b.related_task_id,i.canonical_id,i.episode_id
+           FROM task_blockers b JOIN {identity} i ON i.id=b.id
+           WHERE b.id=? AND b.project_id=? AND b.task_id=? AND b.plan_id=?""",
+        (episode, project, task["id"], task["plan_id"]),
+    ).fetchone()
+    if prior is None:
+        raise not_found("Рабочая проблема")
+    kind, related, canonical, effective_episode = prior
+    active = conn.execute(
+        f"""SELECT DISTINCT i.episode_id FROM {identity} i
+            JOIN task_blockers b ON b.id=i.id
+            WHERE i.project_id=? AND i.canonical_id=? AND b.resolved_at IS NULL""",
+        (project, canonical),
+    ).fetchall()
+    if command.relationship == "same_episode":
+        if not any(row[0] == effective_episode for row in active):
+            raise DomainError("blocker_not_active", "Эпизод уже устранён.")
+        return "blocker_observed", episode
+    if active:
+        raise DomainError("episode_still_open", "Эта проблема ещё не устранена.")
+    if conn.execute(
+        f"""SELECT 1 FROM problem_recurrences r JOIN {identity} i ON i.id=r.previous_id
+            WHERE i.project_id=? AND i.episode_id=?""",
+        (project, effective_episode),
+    ).fetchone():
+        raise DomainError("episode_superseded", "Для проблемы уже зарегистрирован новый эпизод.")
+    if command.relationship == "corrected_resolution":
+        conn.execute(
+            """UPDATE task_blockers SET resolved_by=NULL,resolved_at=NULL,resolution=NULL
+               WHERE project_id=? AND id=?""",
+            (project, episode),
+        )
+        return "blocker_reopened", episode
+    next_episode = add_blocker(
+        conn,
+        task,
+        BlockerWrite(
+            expected_version=command.expected_version,
+            kind=kind,
+            description=command.observation,
+            related_task_id=related,
+        ),
+        actor,
+        at,
+    )
+    conn.execute(
+        "INSERT INTO problem_recurrences VALUES (?,?,?)",
+        (next_episode, canonical, effective_episode),
+    )
+    return "blocker_recurred", next_episode
 
 
 def record_task_change(

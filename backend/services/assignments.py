@@ -46,6 +46,8 @@ def assign(
     task: str,
     member_id: str | None,
     expected_version: int,
+    *,
+    governance_decision: str | None = None,
 ) -> Assignment:
     previous, ended, version = assignment_for(conn, task) or (None, 0, 0)
     if version != expected_version:
@@ -75,6 +77,7 @@ def assign(
         task_id=task,
         previous_membership_id=previous,
         membership_id=member_id,
+        **({"governance_decision_id": governance_decision} if governance_decision else {}),
     )
     return member_id, 0, version + 1
 

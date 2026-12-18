@@ -1,6 +1,7 @@
 """Project settings, personal profiles and a consistent lobby snapshot."""
 
 import json
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from sqlite3 import Connection
 
@@ -16,7 +17,8 @@ from backend.api.lobby_models import (
 from backend.config import Settings
 from backend.database.lobby import bump_lobby, lobby_revision
 from backend.database.membership import active_role, record_event
-from backend.database.store import Database, encode
+from backend.database.store import Database, Repository, encode
+from backend.services import governance_policy
 from backend.services.auth import forbidden
 from backend.services.cases import case_lobby_state
 from backend.services.errors import DomainError, not_found
@@ -124,7 +126,9 @@ def _snapshot(
             "role": system_role,
             "avatar": _avatar(avatar),
             "skills_complete": (
-                None if system_role == "mentor" else _skill(skill, version, event)["complete"]
+                None
+                if "mentor" in (role, system_role)
+                else _skill(skill, version, event)["complete"]
             ),
         }
         for member, user, label, system_role, skill, version, avatar in _roster(conn, project_id)
@@ -144,8 +148,11 @@ def _snapshot(
                WHERE project_id = ? AND state = 'pending'""",
             (project_id,),
         ).fetchone()[0]
-    missing = event.missing_fields()
+    personal = project.get("project_kind") == "own"
+    missing = [] if personal else event.missing_fields()
     composition = _composition_conditions(event, roster)
+    if personal:
+        composition = [item for item in composition if item != "expected_participants_missing"]
     conditions = [*(f"event.{field}" for field in missing)]
     if status != "confirmed":
         conditions.extend(composition)
@@ -161,7 +168,7 @@ def _snapshot(
         conditions.append("requirements_approval_required")
     ready_for_roles = status == "confirmed" and case_state["has_approved_requirements"]
     launch = launch_status(conn, project_id)
-    if include_launch_ai:
+    if include_launch_ai and role != "mentor":
         launch["ai_operations"] = launch_ai_state(conn, project_id, settings)
     conditions.extend(launch["missing_conditions"])
     return {
@@ -191,15 +198,20 @@ class LobbyService:
 
     def snapshot(self, project: str, user: str) -> dict:
         with self.database.transaction() as repo:
+            governance_policy.require_team_view(repo.connection, project, user)
             role = _role(repo.connection, project, user)
-            return _snapshot(
+            result = _snapshot(
                 repo.connection, require(repo, "projects", project), role, self.settings
             )
+            if role == "mentor":
+                result["case_analysis_job_id"] = None
+                result["has_case_proposals"] = False
+            return result
 
     def update_event(self, project: str, user: str, body: EventWrite) -> dict:
         with self.database.transaction(write=True) as repo:
             conn = repo.connection
-            _role(conn, project, user, lead=True)
+            governance_policy.require_input_admin(conn, project, user)
             data = require(repo, "projects", project)
             version = data.get("event_version", 0)
             _check_version(body.expected_version, version)
@@ -243,12 +255,35 @@ class LobbyService:
                 updated_at=now(),
             )
             bump_lobby(conn, project)
-            return repo.save("projects", data)
+            changed = repo.save("projects", data)
+            if conn.execute("PRAGMA user_version").fetchone()[0] >= 37:
+                from backend.services import defense_format, sync_publish
+                from backend.services.addressed import Addressed
 
-    def confirm(self, project: str, user: str, body: ConfirmTeam) -> dict:
-        with self.database.transaction(write=True) as repo:
+                people = sync_publish.roster(conn, project)
+                when = int(datetime.now(UTC).timestamp())
+                Addressed(conn, project, "defense", when, people).finish()
+                defense_format.retire(conn, project, people, when, ended=True)
+            return changed
+
+    def confirm(
+        self,
+        project: str,
+        user: str,
+        body: ConfirmTeam,
+        *,
+        governance_repo: Repository | None = None,
+    ) -> dict:
+        transaction = (
+            nullcontext(governance_repo)
+            if governance_repo
+            else self.database.transaction(write=True)
+        )
+        with transaction as repo:
             conn = repo.connection
-            _role(conn, project, user, lead=True)
+            if governance_repo is None:
+                _role(conn, project, user, lead=True)
+                governance_policy.require_direct(conn, project, user)
             data = require(repo, "projects", project)
             snapshot = _snapshot(conn, data, "teamlead", self.settings)
             _check_version(body.expected_version, snapshot["lobby_version"])
@@ -288,8 +323,18 @@ class LobbyService:
             _, raw, version = _own_skill(repo.connection, project, user)
             return _skill(raw, version, _event(require(repo, "projects", project)))
 
-    def save_skills(self, project: str, user: str, body: SkillWrite) -> dict:
-        with self.database.transaction(write=True) as repo:
+    def save_skills(
+        self,
+        project: str,
+        user: str,
+        body: SkillWrite,
+        *,
+        repository: Repository | None = None,
+    ) -> dict:
+        transaction = (
+            nullcontext(repository) if repository else self.database.transaction(write=True)
+        )
+        with transaction as repo:
             conn = repo.connection
             member, raw, version = _own_skill(conn, project, user)
             event = _event(require(repo, "projects", project))

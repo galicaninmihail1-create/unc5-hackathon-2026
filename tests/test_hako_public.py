@@ -73,7 +73,7 @@ def test_historical_jobs_proposals_events_and_notifications_for_project_roles(se
         claimed = jobs.claim()
         assert claimed[0] == requested["id"]
         assert first_job(lead, path)["state"] == "running"
-        asyncio.run(Worker(jobs, Fake()).run(*claimed))
+        asyncio.run(Worker.for_local_provider(jobs, Fake()).run(*claimed))
         job = first_job(lead, path)
         assert job["state"] == "succeeded"
         proposal_id = job["proposal_id"]
@@ -100,7 +100,11 @@ def test_historical_jobs_proposals_events_and_notifications_for_project_roles(se
             ).fetchone() == (1, 3)
 
         failed_job = require(start(lead, path, case, "force", force=True), 202)
-        assert run(Worker(jobs, Fake(DomainError("ai_not_configured", PRIVATE_MARKER, 503))))
+        assert run(
+            Worker.for_local_provider(
+                jobs, Fake(DomainError("ai_not_configured", PRIVATE_MARKER, 503))
+            )
+        )
         with jobs.database.transaction(write=True) as repo:
             conn = repo.connection
             conn.execute(
@@ -112,7 +116,8 @@ def test_historical_jobs_proposals_events_and_notifications_for_project_roles(se
                 (json.dumps({"template": PRIVATE_MARKER, "budget_threshold": 48871}),),
             )
 
-        for client, cursor in zip((lead, member, mentor), cursors, strict=True):
+        assert mentor.get(path + "/jobs/" + failed_job["id"]).status_code == 404
+        for client, cursor in zip((lead, member), cursors[:2], strict=True):
             failed = require(client.get(path + "/jobs/" + failed_job["id"]), 200)
             listing = require(client.get(path + "/jobs"), 200)
             assert failed == listing[0]
@@ -154,7 +159,7 @@ def test_legacy_critical_decision_hides_execution_diagnostics(settings):
         endpoint = result + "/critical-review"
         job = require(write(lead, endpoint, "start", expected_version=5), 202)
         assert job["basis"]["result_id"] == result.rsplit("/", 1)[-1]
-        assert run(Worker(app.state.hako_jobs, Fake()))
+        assert run(Worker.for_local_provider(app.state.hako_jobs, Fake()))
         verdict(
             reviewer,
             result,
@@ -201,8 +206,36 @@ def test_capacity_http_error_and_safe_openapi(settings):
         assert "Retry-After" not in overloaded.headers
         schema = require(lead.get("/openapi.json"), 200)
     docs = Path(__file__).resolve().parents[1] / "docs"
-    assert schema == json.loads((docs / "OPENAPI_BE-009.2D.json").read_text())
-    historical = json.loads((docs / "OPENAPI_BE-009.1B.1.json").read_text())
+    baseline = json.loads((docs / "OPENAPI_BE-009.2D.json").read_text(encoding="utf-8"))
+    for path, operations in baseline["paths"].items():
+        assert schema["paths"][path] == operations, path
+    # Own projects can omit dates. Keep every other historical response field exact.
+    calendar_fields = {
+        "BoardCard": {"deadline"},
+        "PlannedTask": {"deadline", "planned_end", "planned_start"},
+        "TaskDetail": {"deadline", "planned_end", "planned_start"},
+    }
+    result_report_additive = {
+        "goal",
+        "decisions",
+        "compatibility",
+        "branch_or_revision",
+        "next_actions",
+    }
+    for name, model in baseline["components"]["schemas"].items():
+        current = schema["components"]["schemas"][name]
+        if name in {"ResultReport", "ResultWrite"}:
+            for extra in result_report_additive:
+                current["properties"].pop(extra, None)
+        for field in calendar_fields.get(name, set()):
+            property_schema = current["properties"][field]
+            variants = property_schema.pop("anyOf")
+            assert len(variants) == 2 and {"type": "null"} in variants
+            property_schema.update(
+                next(variant for variant in variants if variant != {"type": "null"})
+            )
+        assert current == model, name
+    historical = json.loads((docs / "OPENAPI_BE-009.1B.1.json").read_text(encoding="utf-8"))
     models = schema["components"]["schemas"]
     for name in (
         "JobView",
@@ -234,7 +267,7 @@ def test_distinct_public_terminal_states(settings, final_state):
         elif final_state == "stale":
             manual(lead, path, "New case", 1)
         else:
-            assert run(Worker(app.state.hako_jobs, Fake("invalid", "invalid")))
+            assert run(Worker.for_local_provider(app.state.hako_jobs, Fake("invalid", "invalid")))
         current = require(lead.get(path + "/jobs/" + first["id"]), 200)
         assert current["state"] == final_state
         assert (

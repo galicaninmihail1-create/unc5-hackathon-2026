@@ -13,6 +13,7 @@ from backend.database.hako import authority_version, daily_reserved_calls
 from backend.database.membership import active_role
 from backend.database.store import encode
 from backend.services.errors import DomainError
+from backend.services.governance_policy import can_prepare
 from backend.services.task_results import (
     allowed,
     current_positive,
@@ -59,7 +60,7 @@ def input_for(
     from backend.services.planning import _require_working_task
     from backend.services.task_results import revision_for
 
-    if active_role(conn, project, actor) != "teamlead":
+    if not can_prepare(conn, project, actor):
         return None
     try:
         revision = revision_for(conn, project, result)
@@ -146,6 +147,7 @@ def lookup_state(
     *,
     task: dict | None = None,
 ) -> dict:
+    from backend.services.external_processing import current_receipt
     from backend.services.hako_jobs import ACTIVE, fresh
 
     cursor = conn.execute(
@@ -157,6 +159,10 @@ def lookup_state(
     )
     row = cursor.fetchone()
     job = dict(zip([column[0] for column in cursor.description], row, strict=True)) if row else None
+    if job and not current_receipt(conn, job["id"]):
+        # A refused external assessment is no longer available. A fresh documented
+        # human check can still proceed without reauthorizing the provider.
+        return {"state": "unavailable", "error_code": "ai_unavailable"}
     base = (
         {}
         if not job
@@ -243,13 +249,25 @@ def signed_review(conn: Connection, project: str, revision: str) -> dict | None:
     row = cursor.fetchone()
     if row is None:
         return None
-    id_, actor, member, at, decision = row
+    id_, actor, member, at, raw = row
+    decision = json.loads(raw)
+    if decision.get("independent_ai_review"):
+        from backend.services.external_processing import current_receipt
+
+        job = conn.execute(
+            """SELECT j.id FROM ai_proposals p JOIN ai_jobs j ON j.id=p.job_id
+               WHERE p.project_id=? AND p.id=? AND j.project_id=p.project_id
+               AND j.operation='result_review' AND json_extract(j.input,'$.result_id')=?""",
+            (project, decision.get("proposal_id"), revision),
+        ).fetchone()
+        if not job or not current_receipt(conn, job[0]):
+            return None
     return {
         "id": id_,
         "actor_id": actor,
         "membership_id": member,
         "created_at": at,
-        "decision": json.loads(decision),
+        "decision": decision,
     }
 
 
@@ -283,7 +301,7 @@ def signed_is_current(conn: Connection, task: dict, revision: str) -> bool:
            WHERE p.project_id=? AND p.id=? AND j.state='succeeded'""",
         (task["project_id"], decision["proposal_id"]),
     ).fetchone()
-    return bool(initiator and active_role(conn, task["project_id"], initiator[0]) == "teamlead")
+    return bool(initiator and can_prepare(conn, task["project_id"], initiator[0]))
 
 
 def sign_review(

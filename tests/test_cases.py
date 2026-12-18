@@ -174,6 +174,7 @@ def test_upload_content_and_boundaries(client, project, name, raw, text, kind):
             "invalid_document",
         ),
     ],
+    ids=lambda val: f"bytes_{len(val)}" if isinstance(val, bytes) else str(val),
 )
 def test_extraction_failure_explicit_and_manual_retry(client, project, name, raw, error):
     path = ROOT + "/projects/" + project["id"]
@@ -340,6 +341,11 @@ def test_permissions_lobby_readiness_and_restart(settings):
         assert approve(lead, path, pending).status_code == 200
         invited = accept(mentor, invite(lead, path, "mentor")).json()
         assert approve(lead, path, invited).status_code == 200
+        from test_shared_feedback import grant_team
+
+        assert mentor.get(path + "/case").status_code == 404
+        assert mentor.get(path + "/requirements").status_code == 404
+        grant_team(lead, mentor, path)
         assert mentor.get(path + "/case").json() == case
         assert mentor.get(path + "/requirements").json()["draft"] is None
         assert member.get(path + "/requirements").json()["draft"]
@@ -433,7 +439,7 @@ def test_v6_migration_preserves_v5_and_rolls_back(settings, monkeypatch):
     db.initialize()
     with db.transaction() as repo:
         conn = repo.connection
-        assert conn.execute("PRAGMA user_version").fetchone() == (17,)
+        assert conn.execute("PRAGMA user_version").fetchone() == (45,)
         assert conn.execute("SELECT data FROM projects").fetchone() == ('{"name":"old"}',)
         assert conn.execute("SELECT count(*) FROM case_versions").fetchone() == (0,)
         assert conn.execute("PRAGMA foreign_key_check").fetchall() == []

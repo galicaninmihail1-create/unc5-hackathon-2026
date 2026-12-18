@@ -18,8 +18,10 @@ from backend.api.models import (
     TaskStatus,
     TaskUpdate,
 )
+from backend.database.guests import is_guest
 from backend.database.lobby import bump_lobby
 from backend.database.store import Database, Repository
+from backend.services import governance_policy
 from backend.services.assignments import assign, assignment_for, assignment_view, assignments
 from backend.services.errors import DomainError, not_found
 
@@ -91,10 +93,21 @@ class ProjectService:
     def __init__(self, database: Database) -> None:
         self.database = database
 
-    def create_project(self, data: ProjectCreate, user_id: str) -> dict:
+    def create_project(
+        self, data: ProjectCreate, user_id: str, token: str | None, *, own: bool = False
+    ) -> dict:
+        from backend.services.auth import unauthenticated, user_for_session
+
         project = new_record(data.model_dump(mode="json"))
+        if own:
+            project["project_kind"] = "own"
         validate_team(project)
         with self.database.transaction(write=True) as repo:
+            conn = repo.connection
+            if user_for_session(conn, token).id != user_id:
+                raise unauthenticated()
+            if is_guest(conn, user_id):
+                raise DomainError("registered_account_required", "Создайте аккаунт.", 403)
             repo.save("projects", project)
             repo.connection.execute(
                 """INSERT INTO project_memberships (id, project_id, user_id, role)
@@ -111,8 +124,15 @@ class ProjectService:
         with self.database.transaction() as repo:
             return require(repo, "projects", project_id)
 
-    def update_project(self, project_id: str, data: ProjectUpdate) -> dict:
+    def update_project(
+        self,
+        project_id: str,
+        actor: str,
+        token: str | None,
+        data: ProjectUpdate,
+    ) -> dict:
         with self.database.transaction(write=True) as repo:
+            self._require_admin(repo.connection, project_id, actor, token)
             project = require(repo, "projects", project_id)
             previous_name = project["name"]
             project.update(data.model_dump(mode="json", exclude_unset=True))
@@ -127,13 +147,31 @@ class ProjectService:
             project["updated_at"] = now()
             return repo.save("projects", project)
 
-    def delete_project(self, project_id: str) -> None:
+    def require_admin(self, project_id: str, actor: str, token: str | None) -> None:
+        with self.database.transaction() as repo:
+            self._require_admin(repo.connection, project_id, actor, token)
+
+    @staticmethod
+    def _require_admin(conn, project_id: str, actor: str, token: str | None) -> None:
+        from backend.services.auth import unauthenticated, user_for_session
+
+        if user_for_session(conn, token).id != actor:
+            raise unauthenticated()
+        _, role, _ = governance_policy.identity(conn, project_id, actor)
+        authority = governance_policy.explicit(conn, project_id)
+        if (authority is not None and authority[0] != actor) or (
+            authority is None and role != "teamlead"
+        ):
+            raise DomainError("forbidden", "Требуются полномочия владельца проекта.", 403)
+
+    def delete_project(self, project_id: str, actor: str, token: str | None) -> None:
         with self.database.transaction(write=True) as repo:
-            require(repo, "projects", project_id)
+            self._require_admin(repo.connection, project_id, actor, token)
             repo.delete("projects", project_id)
 
     def get_artifact(self, project_id: str, kind: ArtifactKind) -> dict:
         with self.database.transaction() as repo:
+            governance_policy.require_team_view(repo.connection, project_id)
             require(repo, "projects", project_id)
             artifact = repo.artifact(project_id, kind)
             if artifact is None:
@@ -203,7 +241,10 @@ class ProjectService:
 
     def list_tasks(self, project_id: str, status: TaskStatus | None = None) -> list[dict]:
         with self.database.transaction() as repo:
+            mentor = governance_policy.mentor_scope(repo.connection, project_id)
             require(repo, "projects", project_id)
+            if mentor and not mentor.team:
+                return []
             tasks = repo.legacy_tasks(project_id)
             links = assignments(repo.connection, project_id)
             priority = {"critical": 0, "high": 1, "medium": 2, "low": 3}
@@ -246,6 +287,7 @@ class ProjectService:
         with self.database.transaction(write=True) as repo:
             task = require(repo, "tasks", task_id, project_id)
             require_legacy_task(repo, task_id)
+            governance_policy.require_direct(repo.connection, project_id, actor)
             row = assign(
                 repo.connection,
                 project_id,
@@ -337,6 +379,7 @@ class ProjectService:
 
     def list_sprints(self, project_id: str) -> list[dict]:
         with self.database.transaction() as repo:
+            governance_policy.require_team_view(repo.connection, project_id)
             require(repo, "projects", project_id)
             return repo.list("sprints", project_id)
 
@@ -414,6 +457,7 @@ class ProjectService:
 
     def list_ceremonies(self, project_id: str, kind: CeremonyKind) -> list[dict]:
         with self.database.transaction() as repo:
+            governance_policy.require_team_view(repo.connection, project_id)
             require(repo, "projects", project_id)
             return [r for r in repo.list("ceremonies", project_id) if r["kind"] == kind]
 
@@ -452,6 +496,7 @@ class ProjectService:
 
     def progress(self, project_id: str) -> dict:
         with self.database.transaction() as repo:
+            governance_policy.require_team_view(repo.connection, project_id)
             require(repo, "projects", project_id)
             active_id = repo.active_sprint_id(project_id)
             return self._progress(
@@ -465,6 +510,7 @@ class ProjectService:
     def context(self, project_id: str) -> dict:
         """A consistent project snapshot for the AI module, without configuration/secrets."""
         with self.database.transaction() as repo:
+            governance_policy.require_team_view(repo.connection, project_id)
             project = require(repo, "projects", project_id)
             artifacts = repo.artifacts(project_id)
             tasks = repo.legacy_tasks(project_id)

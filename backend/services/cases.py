@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+from contextlib import nullcontext
 from dataclasses import asdict
 from sqlite3 import Connection, Row
 from time import time
@@ -11,8 +12,8 @@ from uuid import uuid4
 
 from backend.api.case_models import ApproveRequirements, DraftWrite, ManualCase, RequirementInput
 from backend.database.hako import stale_jobs
-from backend.database.store import Database, encode
-from backend.services import case_documents
+from backend.database.store import Database, Repository, encode
+from backend.services import case_documents, governance_policy
 from backend.services.auth import ProjectRole, unauthenticated, user_for_session
 from backend.services.case_sources import validated_evidence
 from backend.services.errors import DomainError, not_found
@@ -178,8 +179,13 @@ class CaseService:
     def __init__(self, database: Database, jobs: "JobService") -> None:
         self.database, self.jobs = database, jobs
 
+    def require_case_access(self, project: str, actor: str) -> None:
+        with self.database.transaction() as repo:
+            governance_policy.require_input_admin(repo.connection, project, actor)
+
     def get_case(self, project: str, version_id: str | None = None) -> dict:
         with self.database.transaction() as repo:
+            governance_policy.require_team_view(repo.connection, project)
             conn = repo.connection
             conn.row_factory = Row
             row = _current_case(conn, project, version_id)
@@ -189,6 +195,7 @@ class CaseService:
 
     def case_history(self, project: str, limit: int, offset: int) -> list[dict]:
         with self.database.transaction() as repo:
+            governance_policy.require_team_view(repo.connection, project)
             conn = repo.connection
             conn.row_factory = Row
             rows = conn.execute(
@@ -214,6 +221,7 @@ class CaseService:
     ) -> dict:
         with self.database.transaction(write=True) as repo:
             conn = repo.connection
+            governance_policy.require_input_admin(conn, project, actor)
             if source_type != "manual" and user_for_session(conn, token).id != actor:
                 raise unauthenticated()
             _version(expected, _case_version(conn, project))
@@ -282,12 +290,16 @@ class CaseService:
     def state(self, project: str, role: ProjectRole) -> dict:
         with self.database.transaction() as repo:
             conn = repo.connection
+            mentor = governance_policy.mentor_scope(conn, project)
+            can_decide = mentor and "requirements" in mentor.actions
+            if mentor and not (mentor.team or can_decide):
+                raise not_found("Рабочая область")
             conn.row_factory = Row
             case, latest_draft, latest_approval = _latest_case_and_requirements(conn, project)
             approved = _latest(conn, project, "approved")
             draft = (
                 _latest(conn, project, "draft")
-                if role != ProjectRole.MENTOR
+                if (role != ProjectRole.MENTOR or can_decide)
                 and latest_draft
                 and (not latest_approval or latest_draft[1] > latest_approval[1])
                 else None
@@ -315,6 +327,7 @@ class CaseService:
 
     def history(self, project: str, role: ProjectRole, limit: int, offset: int) -> list[dict]:
         with self.database.transaction() as repo:
+            governance_policy.require_team_view(repo.connection, project)
             conn = repo.connection
             conn.row_factory = Row
             rows = conn.execute(
@@ -327,6 +340,7 @@ class CaseService:
 
     def get_revision(self, project: str, role: ProjectRole, version_id: str) -> dict:
         with self.database.transaction() as repo:
+            governance_policy.require_team_view(repo.connection, project)
             conn = repo.connection
             conn.row_factory = Row
             row = conn.execute(
@@ -381,6 +395,7 @@ class CaseService:
         with self.database.transaction(write=True) as repo:
             conn = repo.connection
             conn.row_factory = Row
+            governance_policy.require_preparation(conn, project, actor)
             case = self._source_case(conn, project, str(body.case_version_id))
             latest = _latest(conn, project, "draft")
             version = latest["draft_version"] if latest else 0
@@ -431,9 +446,24 @@ class CaseService:
             )
         return items
 
-    def approve(self, project: str, actor: str, key: str, body: ApproveRequirements) -> dict:
-        with self.database.transaction(write=True) as repo:
+    def approve(
+        self,
+        project: str,
+        actor: str,
+        key: str,
+        body: ApproveRequirements,
+        *,
+        governance_repo: Repository | None = None,
+    ) -> dict:
+        transaction = (
+            nullcontext(governance_repo)
+            if governance_repo
+            else self.database.transaction(write=True)
+        )
+        with transaction as repo:
             conn = repo.connection
+            if governance_repo is None:
+                governance_policy.require_direct(conn, project, actor)
             conn.row_factory = Row
             case_id, reason = str(body.case_version_id), body.reason
             replay = conn.execute(

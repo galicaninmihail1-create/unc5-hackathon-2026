@@ -11,13 +11,14 @@ from backend.ai.case_analysis import (
     MAX_RESPONSE,
     AnalysisReply,
     InvalidAnalysis,
-    _unique_pairs,
 )
 from backend.ai.hako_context import select_fields
+from backend.ai.json_normalize import decode_structured_json
 from backend.api.launch_models import Assignment, Concept, ConceptsProposal, Criterion, RolesContent
 from backend.api.lobby_models import EventDetails
 from backend.api.plan_models import PlanContent
 from backend.api.verification_models import HakoResultReview
+from backend.database.governance import own_project
 from backend.database.launch import participants, stages
 from backend.services.errors import DomainError
 from backend.services.hako_public import public_basis
@@ -123,6 +124,8 @@ def build_launch_context(
     if operation == "plan_generation":
         context["earliest_work_at"] = as_of.isoformat()
         context["mentor_reviewer_ids"] = versions["mentor_reviewer_ids"]
+        if own_project(conn, project):
+            context["project_kind"] = "own"
         data = passport["data"]
         roles = data["working_roles"]
         context["passport"] = {
@@ -149,6 +152,7 @@ def build_launch_context(
         "event": event,
         "requirements_revision_id": versions["requirements_id"],
         "as_of": as_of,
+        "own": context.get("project_kind") == "own",
         "operation": operation,
         "mentor_reviewer_ids": frozenset(context.get("mentor_reviewer_ids", [])),
     }
@@ -158,8 +162,7 @@ def validate_launch(reply: AnalysisReply, context: dict) -> tuple[dict, list[str
     if reply.invalid or not reply.text or len(reply.text) > MAX_RESPONSE:
         raise InvalidAnalysis("response_size_or_format")
     try:
-        value = json.loads(reply.text, object_pairs_hook=_unique_pairs)
-        json.dumps(value, ensure_ascii=False, allow_nan=False).encode("utf-8")
+        value = decode_structured_json(reply.text)
     except (ValueError, RecursionError):
         raise InvalidAnalysis("invalid_json") from None
     operation = context["operation"]
@@ -201,6 +204,7 @@ def validate_launch(reply: AnalysisReply, context: dict) -> tuple[dict, list[str
                 mentor_reviewers=context["mentor_reviewer_ids"],
                 requirements_revision_id=context["requirements_revision_id"],
                 as_of=context["as_of"],
+                own=context["own"],
             )
             if validation["errors"]:
                 raise InvalidAnalysis(validation["errors"][0]["code"])

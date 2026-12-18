@@ -5,7 +5,7 @@ from uuid import UUID
 
 from fastapi import APIRouter, Depends, Query, Request
 
-from backend.api.auth import Auth, CurrentUser, project_access, require_csrf
+from backend.api.auth import Auth, CurrentUser, project_access, project_membership, require_csrf
 from backend.api.hako import JOB_UNAVAILABLE_RESPONSE, Jobs, JobView, Key, Start
 from backend.api.launch_models import (
     ConceptDecision,
@@ -78,7 +78,7 @@ def roles_version(project_id: str, version: int, user: CurrentUser, service: Ser
     return service.history(project_id, "roles", version, 1, 0, actor=user.id)
 
 
-@protected.put("/working-roles/draft")
+@router.put("/working-roles/draft", dependencies=[Depends(project_membership)])
 def roles_draft(project_id: str, user: CurrentUser, body: RolesWrite, service: Service) -> dict:
     return service.save_roles(project_id, user.id, body)
 
@@ -97,8 +97,9 @@ def reconfirm_roles(
     return service.reconfirm(project_id, user.id, key, body)
 
 
-@protected.post(
+@router.post(
     "/working-roles/generate",
+    dependencies=[Depends(project_membership)],
     status_code=202,
     response_model=JobView,
     response_model_exclude_unset=True,
@@ -112,8 +113,9 @@ def generate_roles(
     )
 
 
-@protected.post(
+@router.post(
     "/working-roles/refine",
+    dependencies=[Depends(project_membership)],
     status_code=202,
     response_model=JobView,
     response_model_exclude_unset=True,
@@ -130,15 +132,16 @@ def concepts(project_id: str, user: CurrentUser, service: Service) -> dict:
     return service.state(project_id, "concepts", user.id)
 
 
-@protected.put("/concepts")
+@router.put("/concepts", dependencies=[Depends(project_membership)])
 def write_concepts(
     project_id: str, user: CurrentUser, body: ConceptsWrite, service: Service
 ) -> dict:
     return service.save_concepts(project_id, user.id, body)
 
 
-@protected.post(
+@router.post(
     "/concepts/generate",
+    dependencies=[Depends(project_membership)],
     status_code=202,
     response_model=JobView,
     response_model_exclude_unset=True,
@@ -206,7 +209,7 @@ def passport_version(project_id: str, version: int, service: Service) -> dict:
     return service.history(project_id, "passport", version, 1, 0)
 
 
-@protected.put("/passport/draft")
+@router.put("/passport/draft", dependencies=[Depends(project_membership)])
 def write_passport(
     project_id: str, user: CurrentUser, body: PassportWrite, service: Service
 ) -> dict:
