@@ -68,6 +68,12 @@ def task_technical_basis(conn: Connection, project: str) -> tuple[dict, dict]:
                 item["data"],
                 version_links_current(item["data"], by_id),
             )
+    if conn.execute("PRAGMA user_version").fetchone()[0] >= 37:
+        from backend.services.replanning import latest
+
+        _, route = latest(conn, project)
+        for task, required in route.get("contracts", {}).items():
+            contracts.setdefault(task, set()).update(required)
     return contracts, bindings
 
 

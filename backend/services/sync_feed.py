@@ -6,9 +6,11 @@ import hashlib
 import hmac
 import json
 from sqlite3 import Connection
+from time import time
 
 from backend.api.work_models import BoardFilter
 from backend.database.store import Repository
+from backend.services import governance_policy
 from backend.services.auth import unauthenticated, user_for_session
 from backend.services.errors import DomainError, not_found
 from backend.services.planning import _acting_member, _require_working_task
@@ -69,6 +71,33 @@ def _positions(conn: Connection, project: str, channels: tuple[str, str]) -> lis
     return [heads.get(channel, 0) for channel in channels]
 
 
+def _cursor_scope(conn, project, scope, now):
+    member, role, epoch = scope
+    # Stay on the mentor channel. A grant changes the map, never chat visibility.
+    if role != "mentor":
+        return scope
+    grant = governance_policy.mentor_grant(conn, project, member, epoch, now)
+    # Include the latest withdrawal too: a cursor preceding a temporary assignment
+    # must not replay personal review events after that assignment has ended.
+    last = conn.execute(
+        """SELECT h.id FROM membership_events h WHERE h.project_id=?
+           AND h.kind='plan_task_reviewer_changed' AND EXISTS (
+             SELECT 1 FROM json_each(h.details,'$.links')
+             WHERE json_extract(value,'$.id')=?)
+           ORDER BY h.rowid DESC LIMIT 1""",
+        (project, member),
+    ).fetchone()
+    state = governance_policy.read(conn, project, now)
+    authority = state.version if state.coordinator == member else None
+    if grant or last or authority:
+        return (
+            member,
+            role,
+            hashlib.sha256(f"{epoch}:{grant}:{last and last[0]}:{authority}".encode()).hexdigest(),
+        )
+    return scope
+
+
 def _feed_cursor(conn, project, scope, positions):
     return encode_cursor(
         conn, "project-events", [2 if scope[1] == "mentor" else 1, project, *scope, *positions]
@@ -76,7 +105,7 @@ def _feed_cursor(conn, project, scope, positions):
 
 
 def feed(conn: Connection, project: str, actor: str, after: str | None, limit: int) -> dict:
-    scope = scope_for(conn, project, actor)
+    scope = _cursor_scope(conn, project, scope_for(conn, project, actor), int(time()))
     channels = _channels(*scope[:2])
     if not after:
         return _resync("snapshot_required")
@@ -151,18 +180,22 @@ def snapshot(repo: Repository, settings, project: str, actor: str) -> dict:
 
     conn = repo.connection
     member, role, epoch = scope_for(conn, project, actor)
-    work = project_work_state(repo, settings, project, actor, BoardFilter())
+    now = int(time())
+    work = project_work_state(repo, settings, project, actor, BoardFilter(), now)
     basis = work["basis"]
+
+    admin = governance_policy.admission_admin(conn, project, actor, role)
+    state = governance_policy.explicit(conn, project)
     pending = (
         conn.execute(
             "SELECT count(*) FROM project_memberships WHERE project_id=? AND state='pending'",
             (project,),
         ).fetchone()[0]
-        if role == "teamlead"
+        if admin
         else None
     )
     req_summary = technical = None
-    if role != "mentor":
+    if work["scope"] == "team":
         revision, reqs = requirements_for_verification(conn, project)
         metric = work["progress"]["mandatory_requirements"]
         req_summary = {
@@ -172,22 +205,25 @@ def snapshot(repo: Repository, settings, project: str, actor: str) -> dict:
             "confirmed_mandatory": metric["numerator"],
         }
         technical = {"approved": {}, "draft": {}}
-        for kind, state, count in conn.execute(
+        for kind, approval, count in conn.execute(
             """SELECT kind,state,count(*) FROM technical_revisions
                WHERE project_id=? AND state IN ('approved','draft') GROUP BY kind,state""",
             (project,),
         ):
-            technical[state][kind] = count
+            technical[approval][kind] = count
     return {
         "project_id": project,
         "server_time": stamp(),
         "cursor": _feed_cursor(
-            conn, project, (member, role, epoch), _positions(conn, project, _channels(member, role))
+            conn,
+            project,
+            _cursor_scope(conn, project, (member, role, epoch), now),
+            _positions(conn, project, _channels(member, role)),
         ),
         "access": {
             "membership_id": member,
             "role": role,
-            "can_manage_project": role == "teamlead",
+            "can_manage_project": (state[0] == actor) if state else role == "teamlead",
             "can_publish_focus": role != "mentor",
         },
         "lobby": {
@@ -288,10 +324,18 @@ DECISION_PATHS = {
 def decision_history(conn: Connection, project: str, actor: str, limit: int, offset: int) -> list:
     from datetime import UTC, datetime
 
-    _, role, _ = scope_for(conn, project, actor)
-    if role == "mentor":
+    mentor = governance_policy.mentor_scope(conn, project, actor)
+    if mentor and not mentor.team:
         raise DomainError("forbidden", "Журнал решений доступен рабочей команде.", 403)
-    markers = ",".join("?" for _ in DECISION_PATHS)
+    paths = DECISION_PATHS
+    if mentor:
+        paths = {
+            kind: path
+            for kind, path in paths.items()
+            if path not in {"/members", "/technical-workspace"}
+        }
+        paths.update(plan_approved="/plan", requirement_verification_recorded="/requirements")
+    markers = ",".join("?" for _ in paths)
     return [
         {
             "id": identifier,
@@ -299,7 +343,7 @@ def decision_history(conn: Connection, project: str, actor: str, limit: int, off
             "kind": kind,
             "occurred_at": datetime.fromtimestamp(at, UTC),
             "object_id": obj,
-            "source_path": f"/api/v1/projects/{project}{DECISION_PATHS[kind]}",
+            "source_path": f"/api/v1/projects/{project}{paths[kind]}",
         }
         for identifier, author, kind, at, obj in conn.execute(
             f"""SELECT id,actor_id,kind,occurred_at,coalesce(
@@ -308,6 +352,6 @@ def decision_history(conn: Connection, project: str, actor: str, limit: int, off
                     json_extract(details,'$.plan_id'),json_extract(details,'$.member_id'))
                 FROM membership_events WHERE project_id=? AND kind IN ({markers})
                 ORDER BY occurred_at DESC,rowid DESC LIMIT ? OFFSET ?""",
-            (project, *DECISION_PATHS, limit, offset),
+            (project, *paths, limit, offset),
         )
     ]

@@ -10,6 +10,7 @@ from backend.api.verification_models import RequirementDecisionWrite
 from backend.database.membership import record_event
 from backend.database.planning import basis, plan_version
 from backend.database.store import Database, encode
+from backend.services import governance_policy
 from backend.services.auth import unauthenticated, user_for_session
 from backend.services.errors import DomainError, not_found
 from backend.services.launch import requirements
@@ -261,6 +262,8 @@ class VerificationService:
         member, role = _acting_member(conn, project, actor)
         if role == "mentor" or (write and role != "teamlead"):
             raise DomainError("forbidden", "Недостаточно полномочий для проверки требований.", 403)
+        if write:
+            governance_policy.require_direct(conn, project, actor)
         return member
 
 

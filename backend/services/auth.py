@@ -13,6 +13,7 @@ from uuid import uuid4
 from argon2 import PasswordHasher
 from argon2.exceptions import VerificationError
 
+from backend.database.guests import is_guest
 from backend.database.membership import active_role
 from backend.database.store import Database
 from backend.services.errors import DomainError
@@ -118,6 +119,15 @@ class AuthService:
         user = User(str(uuid4()), username, display_name)
         with self.database.transaction(write=True) as repo:
             conn = repo.connection
+            try:
+                current = user_for_session(conn, previous)
+            except DomainError:
+                current = None
+            if current is not None and is_guest(conn, current.id):
+                raise DomainError(
+                    "guest_upgrade_required",
+                    "Привяжите аккаунт с подтверждением гостевого доступа.",
+                )
             created = conn.execute(
                 """INSERT INTO users (id, username, display_name, password_hash)
                    VALUES (?, ?, ?, ?) ON CONFLICT(username) DO NOTHING""",
@@ -131,7 +141,8 @@ class AuthService:
         self._reserve_attempt((f"login:ip:{ip}", 30), (f"login:account:{username}", 5))
         with self.database.transaction() as repo:
             row = repo.connection.execute(
-                "SELECT id, username, display_name, password_hash FROM users WHERE username = ?",
+                """SELECT id,username,display_name,password_hash FROM users
+                   WHERE username=? AND password_hash<>''""",
                 (username,),
             ).fetchone()
         with self.hash_slots:
@@ -142,7 +153,49 @@ class AuthService:
         if row is None:
             raise DomainError("invalid_credentials", "Неверное имя пользователя или пароль.", 401)
         with self.database.transaction(write=True) as repo:
+            if not repo.connection.execute(
+                "SELECT 1 FROM users WHERE id=? AND password_hash=?",
+                (row[0], row[3]),
+            ).fetchone():
+                raise unauthenticated()
             return self._new_session(repo.connection, User(*row[:3]), previous)
+
+    def deletion_impact(self, actor: str, token: str | None) -> list[dict]:
+        from backend.services.account_lifecycle import transfer_impact
+
+        with self.database.transaction() as repo:
+            if user_for_session(repo.connection, token).id != actor:
+                raise unauthenticated()
+            return transfer_impact(repo.connection, actor)
+
+    def delete_account(self, actor: str, token: str | None, password: str) -> None:
+        from backend.services.account_lifecycle import erase
+
+        self._reserve_attempt((f"delete-account:{actor}", 5))
+        with self.database.transaction() as repo:
+            conn = repo.connection
+            if user_for_session(conn, token).id != actor:
+                raise unauthenticated()
+            prior = conn.execute("SELECT password_hash FROM users WHERE id=?", (actor,)).fetchone()
+        if not prior[0]:
+            raise DomainError(
+                "guest_recovery_required", "Используйте секрет гостевого доступа.", 403
+            )
+        with self.hash_slots:
+            try:
+                self.hasher.verify(prior[0], password)
+            except VerificationError:
+                raise DomainError("invalid_credentials", "Неверный пароль.", 401) from None
+        with self.database.transaction(write=True) as repo:
+            conn = repo.connection
+            if (
+                user_for_session(conn, token).id != actor
+                or not conn.execute(
+                    "SELECT 1 FROM users WHERE id=? AND password_hash=?", (actor, prior[0])
+                ).fetchone()
+            ):
+                raise unauthenticated()
+            erase(repo, actor, int(time()))
 
     def current_user(self, token: str | None) -> User:
         with self.database.transaction() as repo:

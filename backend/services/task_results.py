@@ -67,7 +67,8 @@ def independent_reviewer(task: dict, member: str, revision: dict | None) -> bool
 
 def approved_solo(task: dict) -> bool:
     return (
-        task.get("approved_team_size") == 1
+        not task.get("reviewer_unavailable")
+        and task.get("approved_team_size") == 1
         and task["team_size_for_review"] == 1
         and task["confirmation_policy"] == "evidence"
         and bool(task["review_limitation"])
@@ -95,6 +96,8 @@ def allowed(task: dict, member: str, role: str, action: str) -> bool:
         return True
     if action == "add_evidence":
         return assigned or role == "teamlead" or reviewer
+    if task.get("reviewer_unavailable") and action != "reopen":
+        return False
     if (
         action == "complete"
         and role == "teamlead"
@@ -175,6 +178,8 @@ def context_fingerprint(task: dict, parents: list[tuple], requirement_basis: lis
         requirement_basis,
         parents,
     )
+    if revision := task.get("reviewer_revision"):
+        fields += (revision,)
     return sha256(json.dumps(fields, sort_keys=True).encode()).hexdigest()
 
 
@@ -240,7 +245,7 @@ def create_revision(
 ) -> str:
     if task["execution"]["work_status"] != "in_progress":
         raise DomainError("invalid_transition", "Черновик доступен для задачи в работе.")
-    report = body.model_dump(mode="json", exclude={"expected_version"})
+    report = body.model_dump(mode="json", exclude={"expected_version"}, exclude_none=True)
     check_criteria(task, report["claimed_criterion_ids"])
     revision = task["current_result"]
     if revision and not revision["closed_at"]:

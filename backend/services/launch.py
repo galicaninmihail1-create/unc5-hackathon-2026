@@ -1,6 +1,7 @@
 """Versioned human decisions for roles, concepts and the project passport."""
 
 import json
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from sqlite3 import Connection, Row
 from uuid import uuid4
@@ -16,9 +17,11 @@ from backend.api.launch_models import (
     RolesWrite,
 )
 from backend.api.lobby_models import EventDetails
+from backend.database.governance import own_project
 from backend.database.launch import SKILL_FIELDS, latest, participants, stage_basis, stages
 from backend.database.membership import active_role, record_event
-from backend.database.store import Database, encode
+from backend.database.store import Database, Repository, encode
+from backend.services import governance_policy
 from backend.services.auth import forbidden
 from backend.services.coverage import accept_gaps, assess_gaps
 from backend.services.errors import DomainError, not_found
@@ -320,6 +323,20 @@ def launch_status(conn: Connection, project: str) -> dict:
     }
 
 
+def _mentor_decision(row: dict) -> dict:
+    """Shared decisions or explicitly delegated drafts, without individual diagnostics."""
+    data = row["data"]
+    if row["kind"] in {"roles", "passport"}:
+        roles = data if row["kind"] == "roles" else data["working_roles"]
+        roles.pop("diagnostics", None)
+        for person in roles["assignments"]:
+            for key in ("evidence_fields", "rationale", "risks"):
+                person.pop(key, None)
+    if row["kind"] == "concepts" and row["state"] == "approved":
+        data["concepts"] = [c for c in data["concepts"] if c["id"] == data.get("selected_id")]
+    return row
+
+
 class LaunchService:
     def __init__(self, database: Database) -> None:
         self.database = database
@@ -327,8 +344,22 @@ class LaunchService:
     def state(self, project: str, kind: str, actor: str) -> dict:
         with self.database.transaction() as repo:
             conn = repo.connection
-            head = latest(conn, project, kind)
+            mentor = governance_policy.mentor_scope(conn, project, actor)
+            preparing = bool(
+                mentor
+                and (
+                    ("concept" if kind == "concepts" else kind) in mentor.actions
+                    or (kind == "roles" and "roles_reconfirm" in mentor.actions)
+                )
+            )
+            if mentor and not mentor.team and not preparing:
+                raise not_found("Рабочая область")
             active = latest(conn, project, kind, state="approved")
+            if mentor and active:
+                active = _mentor_decision(active)
+            head = active if mentor and not preparing else latest(conn, project, kind)
+            if mentor and head:
+                head = _mentor_decision(head)
             basis = stage_basis(conn, project, kind, active["phase"] if active else None)
             state = {
                 "version": head["version"] if head else 0,
@@ -343,7 +374,9 @@ class LaunchService:
             }
             if kind == "roles":
                 state["feedback"] = (
-                    _visible_feedback(conn, project, head["id"], actor) if head else []
+                    _visible_feedback(conn, project, head["id"], actor)
+                    if head and not mentor
+                    else []
                 )
             return state
 
@@ -358,10 +391,15 @@ class LaunchService:
     ):
         with self.database.transaction() as repo:
             conn = repo.connection
+            mentor = governance_policy.mentor_scope(conn, project, actor)
+            if mentor and not mentor.team:
+                raise not_found("Рабочая область")
             if version is not None:
                 row = latest(conn, project, kind, version=version)
-                if not row:
+                if not row or (mentor and row["state"] != "approved"):
                     raise not_found("Редакция")
+                if mentor:
+                    return _mentor_decision(row)
                 if actor and kind == "roles":
                     row["feedback"] = _visible_feedback(conn, project, row["id"], actor)
                 return row
@@ -371,8 +409,9 @@ class LaunchService:
                 for row in conn.execute(
                     """SELECT id,version,state,phase,author_id,created_at,reason
                    FROM launch_versions
-                   WHERE project_id=? AND kind=? ORDER BY version DESC LIMIT ? OFFSET ?""",
-                    (project, kind, limit, offset),
+                   WHERE project_id=? AND kind=? AND (NOT ? OR state='approved')
+                   ORDER BY version DESC LIMIT ? OFFSET ?""",
+                    (project, kind, bool(mentor), limit, offset),
                 )
             ]
 
@@ -387,6 +426,7 @@ class LaunchService:
     def save_roles(self, project: str, actor: str, body: RolesWrite) -> dict:
         with self.database.transaction(write=True) as repo:
             conn = repo.connection
+            governance_policy.require_preparation(conn, project, actor)
             check_version(body.expected_version, head_version(conn, project, "roles"))
             basis = need_basis(conn, project, "roles", body.phase)
             content = RolesContent.model_validate(
@@ -432,6 +472,7 @@ class LaunchService:
     def save_concepts(self, project: str, actor: str, body: ConceptsWrite) -> dict:
         with self.database.transaction(write=True) as repo:
             conn = repo.connection
+            governance_policy.require_preparation(conn, project, actor)
             check_version(body.expected_version, head_version(conn, project, "concepts"))
             basis = need_basis(conn, project, "concepts")
             ids = set()
@@ -503,6 +544,7 @@ class LaunchService:
     def save_passport(self, project: str, actor: str, body: PassportWrite) -> dict:
         with self.database.transaction(write=True) as repo:
             conn = repo.connection
+            governance_policy.require_preparation(conn, project, actor)
             check_version(body.expected_version, head_version(conn, project, "passport"))
             basis = need_basis(conn, project, "passport")
             detail = body.model_dump(mode="json", exclude={"expected_version"})
@@ -523,13 +565,22 @@ class LaunchService:
         key: str,
         body: Decision | ConceptDecision,
         concept_id: str | None = None,
+        *,
+        governance_repo: Repository | None = None,
     ) -> dict:
         parameters = body.model_dump(mode="json")
         if not parameters.get("accepted_gap_ids"):
             parameters.pop("accepted_gap_ids", None)
         payload = encode({"kind": kind, "concept_id": concept_id} | parameters)
-        with self.database.transaction(write=True) as repo:
+        transaction = (
+            nullcontext(governance_repo)
+            if governance_repo
+            else self.database.transaction(write=True)
+        )
+        with transaction as repo:
             conn = repo.connection
+            if governance_repo is None:
+                governance_policy.require_direct(conn, project, actor)
             replay = _replay(conn, project, key, payload)
             if replay is not None:
                 return replay
@@ -567,6 +618,7 @@ class LaunchService:
                 }
             if (
                 kind == "passport"
+                and not own_project(conn, project)
                 and EventDetails.model_validate(event_data(conn, project)).missing_fields()
             ):
                 raise DomainError("event_incomplete", "Заполните параметры мероприятия.", 422)
@@ -584,10 +636,25 @@ class LaunchService:
             _remember(conn, project, key, payload, result)
             return result
 
-    def reconfirm(self, project: str, actor: str, key: str, body: Decision) -> dict:
+    def reconfirm(
+        self,
+        project: str,
+        actor: str,
+        key: str,
+        body: Decision,
+        *,
+        governance_repo: Repository | None = None,
+    ) -> dict:
         payload = encode({"action": "reconfirm"} | body.model_dump())
-        with self.database.transaction(write=True) as repo:
+        transaction = (
+            nullcontext(governance_repo)
+            if governance_repo
+            else self.database.transaction(write=True)
+        )
+        with transaction as repo:
             conn = repo.connection
+            if governance_repo is None:
+                governance_policy.require_direct(conn, project, actor)
             replay = _replay(conn, project, key, payload)
             if replay is not None:
                 return replay

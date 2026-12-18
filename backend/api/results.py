@@ -209,8 +209,9 @@ def download(
     evidence_id: UUID,
     service: Planning,
     user: CurrentUser,
+    token: CookieToken,
 ) -> Response:
-    meta, data = service.result_file(project_id, user.id, str(revision_id), str(evidence_id))
+    meta, data = service.result_file(project_id, user.id, str(revision_id), str(evidence_id), token)
     return Response(
         data,
         media_type="application/octet-stream",

@@ -184,18 +184,25 @@ def test_mini_dialogue_keeps_question_identity_and_only_reply_answers(owner):
 
 def test_group_explicit_create_archive_and_message_scoped_grants(owner):
     group = Thread(owner.project_id, ThreadKind.GROUP, uuid4())
-    members = frozenset({owner})
+    one = frozenset({owner})
+    members = one | {Member(owner.project_id, uuid4())}
     with pytest.raises(PermissionError):
         GroupDiscussion.from_hako(group, members, None)
+    with pytest.raises(PermissionError):
+        GroupDiscussion.from_hako(group, one, GroupApproval(group, GroupAction.CREATE, 0, one))
+    with pytest.raises(PermissionError):
+        GroupDiscussion.from_hako(group, members, GroupApproval(group, GroupAction.CREATE, 0, one))
     discussion = GroupDiscussion.from_hako(
-        group, members, GroupApproval(group, GroupAction.CREATE, 0)
+        group, members, GroupApproval(group, GroupAction.CREATE, 0, members)
     )
     discussion = replace(discussion, issue_id=uuid4(), task_id=uuid4())
     with pytest.raises(PermissionError):
         discussion.archive(None)
     with pytest.raises(PermissionError):
-        discussion.archive(GroupApproval(group, GroupAction.ARCHIVE, 0))
-    archived = discussion.archive(GroupApproval(group, GroupAction.ARCHIVE, 1))
+        discussion.archive(GroupApproval(group, GroupAction.ARCHIVE, 0, members))
+    with pytest.raises(PermissionError):
+        discussion.archive(GroupApproval(group, GroupAction.ARCHIVE, 1, one))
+    archived = discussion.archive(GroupApproval(group, GroupAction.ARCHIVE, 1, members))
     assert archived.state is GroupState.ARCHIVED
     assert (archived.issue_id, archived.task_id) == (discussion.issue_id, discussion.task_id)
     posted = message(group, owner)

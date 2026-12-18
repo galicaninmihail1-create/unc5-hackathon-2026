@@ -5,12 +5,12 @@ from typing import Annotated, Literal
 from fastapi import APIRouter, Depends, Request
 from pydantic import Field
 
-from backend.api.auth import CurrentUser, project_access, require_csrf
+from backend.api.auth import CookieToken, CurrentUser, project_membership, require_csrf
 from backend.api.models import Model
 from backend.services.memberships import MembershipService
 
 router = APIRouter(dependencies=[Depends(require_csrf)], tags=["memberships"])
-team = APIRouter(prefix="/projects/{project_id}", dependencies=[Depends(project_access)])
+team = APIRouter(prefix="/projects/{project_id}", dependencies=[Depends(project_membership)])
 
 
 class InvitationCreate(Model):
@@ -85,8 +85,10 @@ def revoke_invitation(
 
 
 @router.post("/invitations/accept", response_model=Membership)
-def accept_invitation(user: CurrentUser, body: AcceptInvitation, service: Service) -> dict:
-    return service.accept(user.id, body.token)
+def accept_invitation(
+    user: CurrentUser, token: CookieToken, body: AcceptInvitation, service: Service
+) -> dict:
+    return service.accept(user.id, body.token, token)
 
 
 @team.get("/members", response_model=list[Membership])

@@ -1,0 +1,11 @@
+title = "HAKAI Gitleaks config"
+
+[extend]
+useDefault = true
+
+[allowlist]
+description = "Exact IANA timezone literal in AUD-006 Windows test"
+regexTarget = "secret"
+regexes = [
+  '''^Asia/Yekaterinburg$'''
+]

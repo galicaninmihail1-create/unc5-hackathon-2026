@@ -7,9 +7,11 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Query
 from pydantic import Field, field_validator
 
+from backend.ai.hako_assistance import HelpMode, HelpPurpose
 from backend.ai.hako_conversation import MessageInput
 from backend.api.auth import Auth, CookieToken, CurrentUser, require_csrf
 from backend.api.hako import Jobs, Key
+from backend.api.hako_packages import PackageKind
 from backend.api.lobby_models import LobbyModel
 from backend.api.models import ErrorResponse
 from backend.api.planning import ERRORS, require_project_member
@@ -141,6 +143,49 @@ def request_answer(
         sync_feed.authenticate(repo.connection, user.id, token)
         return jobs.request_dialogue(
             repo.connection, str(project_id), user.id, str(thread_id), str(message_id), key
+        )
+
+
+class GuidedAnswerWrite(LobbyModel):
+    purpose: HelpPurpose
+    mode: HelpMode = "explain"
+    task_id: UUID | None = None
+    tool: Annotated[str, Field(min_length=1, max_length=80)] | None = None
+    package_kind: PackageKind | None = None
+    practice_id: UUID | None = None
+    question_index: Annotated[int, Field(ge=0, le=19)] | None = None
+
+
+@router.post(
+    "/{thread_id}/messages/{message_id}/guided-answer",
+    response_model=DialogueJob,
+    status_code=202,
+    dependencies=[Depends(require_csrf)],
+)
+def request_guided_answer(
+    project_id: UUID,
+    thread_id: UUID,
+    message_id: UUID,
+    user: CurrentUser,
+    token: CookieToken,
+    auth: Auth,
+    jobs: Jobs,
+    key: Key,
+    body: GuidedAnswerWrite,
+) -> dict:
+    with auth.database.transaction(write=True) as repo:
+        sync_feed.authenticate(repo.connection, user.id, token)
+        guide = body.model_dump(
+            mode="json", exclude={"package_kind"} if body.package_kind is None else None
+        )
+        return jobs.request_dialogue(
+            repo.connection,
+            str(project_id),
+            user.id,
+            str(thread_id),
+            str(message_id),
+            key,
+            guide,
         )
 
 

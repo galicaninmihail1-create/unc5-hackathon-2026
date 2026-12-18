@@ -1,5 +1,6 @@
 """Run from the repository root: python -m uvicorn backend.main:app --reload."""
 
+import asyncio
 import logging
 import sqlite3
 from collections.abc import Callable
@@ -7,7 +8,7 @@ from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 
-from fastapi import FastAPI, Request
+from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.openapi.docs import get_swagger_ui_html, get_swagger_ui_oauth2_redirect_html
@@ -16,13 +17,16 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import ValidationError
 from starlette.exceptions import HTTPException
 
+from backend.api.archive_policy import require_project_write_scope
 from backend.api.routes import router
 from backend.config import Settings
 from backend.database.store import Database
+from backend.services import hako_proactive
 from backend.services.auth import AuthService
 from backend.services.cases import CaseService
 from backend.services.coach import CoachService
 from backend.services.errors import DomainError
+from backend.services.governance import GovernanceService
 from backend.services.hako_jobs import JobService
 from backend.services.hako_proposals import ProposalService
 from backend.services.hako_public import UNAVAILABLE, UNAVAILABLE_MESSAGE
@@ -54,12 +58,54 @@ def create_app(
     @asynccontextmanager
     async def lifespan(app: FastAPI):
         database.initialize()
-        yield
+        stop = asyncio.Event()
+
+        async def finalize_governance():
+            while not stop.is_set():
+                try:
+                    await asyncio.wait_for(stop.wait(), timeout=2)
+                except TimeoutError:
+                    try:
+                        await asyncio.to_thread(app.state.governance.finish_due)
+                    except sqlite3.OperationalError:
+                        logger.warning("Governance queue database unavailable")
+
+        async def review_once():
+            try:
+                await asyncio.to_thread(
+                    hako_proactive.scan,
+                    database,
+                    settings,
+                    now=int(planning_clock().timestamp()),
+                    jobs=app.state.hako_jobs,
+                )
+            except sqlite3.OperationalError:
+                logger.warning("Project deadline review database unavailable")
+
+        async def review_project_deadlines():
+            while not stop.is_set():
+                try:
+                    await asyncio.wait_for(
+                        stop.wait(), timeout=settings.hako_review_interval_seconds
+                    )
+                except TimeoutError:
+                    await review_once()
+
+        # Recover missed deadlines before the first snapshot is available to clients.
+        await review_once()
+        async with asyncio.TaskGroup() as tasks:
+            tasks.create_task(finalize_governance())
+            tasks.create_task(review_project_deadlines())
+            try:
+                yield
+            finally:
+                stop.set()
 
     app = FastAPI(
         title="hakai. — API",
         version="1.0.0",
         lifespan=lifespan,
+        dependencies=[Depends(require_project_write_scope)],
         docs_url=None,
         redoc_url=None,
     )
@@ -116,6 +162,15 @@ def create_app(
     app.state.planning = PlanningService(database, planning_clock, settings=settings)
     app.state.cases = CaseService(database, app.state.hako_jobs)
     app.state.coach = CoachService(projects)
+    app.state.governance = GovernanceService(
+        database,
+        app.state.cases,
+        app.state.launch,
+        app.state.planning,
+        app.state.technical,
+        app.state.lobby,
+        app.state.milestone_verification,
+    )
 
     @app.exception_handler(DomainError)
     async def domain_error(request: Request, exc: DomainError) -> JSONResponse:

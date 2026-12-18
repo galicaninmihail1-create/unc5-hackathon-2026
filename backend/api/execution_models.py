@@ -42,9 +42,39 @@ class BlockerWrite(LobbyModel):
     related_task_id: UUID | None = None
 
 
+class WorkObstacleWrite(BlockerWrite):
+    circumstance: Literal[
+        "contradiction",
+        "repeated_failure",
+        "missing_information",
+        "specialist_needed",
+        "dependency_change",
+        "requirement_risk",
+        "deadline_risk",
+        "integration_risk",
+        "tool_exhausted",
+        "service_unavailable",
+        "person_unavailable",
+        "security_risk",
+    ]
+
+
 class ResolveBlocker(LobbyModel):
     expected_version: Version
     reason: Reason
+
+
+class ProblemObservation(LobbyModel):
+    expected_version: Version
+    observation: Reason
+    relationship: Literal["same_episode", "confirmed_recurrence", "corrected_resolution"]
+
+
+class ProblemEpisode(LobbyModel):
+    episode_id: UUID
+    canonical_id: UUID
+    previous_id: UUID | None
+    resolved: bool
 
 
 class TaskBlocker(LobbyModel):

@@ -23,6 +23,15 @@ DIALOGUE_SCHEMA = """CREATE TABLE chat_answer_jobs (
     FOREIGN KEY(member_id,project_id) REFERENCES project_memberships(id,project_id)
 )"""
 
+TEAM_ANSWER_BASIS_SCHEMA = """CREATE TABLE chat_team_answer_basis (
+    thread_id TEXT NOT NULL,
+    response_id TEXT NOT NULL,
+    first_sequence INTEGER NOT NULL CHECK(first_sequence > 0),
+    source_ids TEXT NOT NULL CHECK(json_valid(source_ids) AND json_type(source_ids)='array'),
+    PRIMARY KEY(thread_id,response_id),
+    FOREIGN KEY(thread_id,response_id) REFERENCES chat_messages(thread_id,id) ON DELETE CASCADE
+)"""
+
 _TRIGGER_NAMES = ("job_insert", "job_update", "proposal_insert", "proposal_update")
 
 

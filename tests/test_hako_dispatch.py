@@ -33,6 +33,18 @@ def usage_rows(jobs):
         ).fetchall()
 
 
+def permit_case_adapter(client, path, case):
+    from test_external_processing import authorize_case, authorize_project
+
+    assert authorize_project(client, path)["status"] == "accepted"
+    authorize_case(client, path, case)
+
+
+def admit_synthetic(_conn, _prepared):
+    # The injected transport is an AsyncMock and only receives synthetic fixtures.
+    return True
+
+
 def test_case_analysis_e2e_secure_prompt_usage_and_human_confirmation(settings):
     app, config = enabled(settings, hako_model="synthetic-internal-model")
     client = AsyncMock()
@@ -43,13 +55,16 @@ def test_case_analysis_e2e_secure_prompt_usage_and_human_confirmation(settings):
         path = create(lead)
         joined(lead, mentor, path, "mentor")
         case = manual(lead, path, SOURCE + "\n" + INJECTION)
+        permit_case_adapter(lead, path, case)
         job = require(start(lead, path, case), 202)
         manual(outsider, create(outsider), OTHER_PROJECT)
         assert start(mentor, path, case, "mentor").status_code == 403
         assert outsider.get(path + "/jobs/" + job["id"]).status_code == 404
 
         jobs = app.state.hako_jobs
-        assert run(Worker(jobs, GigaChatProvider(config, client)))
+        assert run(
+            Worker(jobs, GigaChatProvider(config, client), external_admission=admit_synthetic)
+        )
         system, user = client.generate_reply.call_args.args
         material = json.loads(json.loads(user)["untrusted_context"])
         assert system.startswith(PERSONA)
@@ -126,7 +141,7 @@ def test_dispatch_boundary_with_concurrent_changes(
         case = manual(lead, path)
         job = first_job(lead, path)
         with ThreadPoolExecutor(max_workers=1) as pool:
-            result = pool.submit(run, Worker(jobs, provider))
+            result = pool.submit(run, Worker.for_local_provider(jobs, provider))
             try:
                 assert waiting.wait(5)
                 if change == "transfer":
@@ -176,7 +191,7 @@ def test_revoked_after_creation_never_reaches_reserve(settings):
         manual(lead, path)
         original = first_job(lead, path)
         lead.post(path + "/transfer-ownership", json={"member_id": member["id"]}).raise_for_status()
-        assert not run(Worker(app.state.hako_jobs, Fake()))
+        assert not run(Worker.for_local_provider(app.state.hako_jobs, Fake()))
         assert require(successor.get(path + "/jobs/" + original["id"]), 200)["state"] == "stale"
         assert usage_rows(app.state.hako_jobs) == []
 
@@ -198,7 +213,7 @@ def test_repair_uses_independent_authorization_and_canceled_reserve(settings, mo
             return call
 
         monkeypatch.setattr(jobs, "reserve", cancel_on_repair)
-        assert run(Worker(jobs, provider))
+        assert run(Worker.for_local_provider(jobs, provider))
         assert len(provider.calls) == 1
         assert usage_rows(jobs) == [
             ("generate", "invalid_json", 31, 1),
@@ -221,7 +236,7 @@ def test_dispatch_grant_cannot_be_replayed_or_reused_for_repair(settings):
 
         def contend(_):
             barrier.wait(timeout=5)
-            return jobs.authorize_dispatch(job, token, reserved, prepared, repair=False)
+            return jobs.authorize_dispatch(job, token, reserved, prepared, repair=False, local=True)
 
         with ThreadPoolExecutor(max_workers=2) as pool:
             assert sorted(pool.map(contend, range(2))) == [False, True]
@@ -239,12 +254,12 @@ def test_prompt_change_versions_prevent_reuse_without_rewriting_accepted_result(
         path = create(lead)
         case = manual(lead, path)
         initial = require(start(lead, path, case, "initial"), 202)["id"]
-        assert run(Worker(jobs, Fake()))
+        assert run(Worker.for_local_provider(jobs, Fake()))
         assert require(start(lead, path, case, "same-version"), 202)["id"] == initial
         monkeypatch.setattr(hako_core, "COMPOSITION_VERSION", "test-new-version")
         assert require(start(lead, path, case, "initial"), 202)["state"] == "stale"
         assert require(start(lead, path, case, "new-version"), 202)["id"] != initial
-        assert run(Worker(jobs, Fake()))
+        assert run(Worker.for_local_provider(jobs, Fake()))
         result = first_job(lead, path)
         proposal = require(lead.get(path + "/proposals/" + result["proposal_id"]), 200)
         assert require(review(lead, path, proposal), 200)["review_status"] == "accepted"
@@ -264,7 +279,7 @@ def test_flagged_case_material_is_not_reserved_or_sent(settings):
         path = create(lead)
         manual(lead, path, SOURCE + "\npassword: synthetic-secret-value")
         fake = Fake()
-        assert run(Worker(jobs, fake))
+        assert run(Worker.for_local_provider(jobs, fake))
         assert not fake.calls and usage_rows(jobs) == []
         result = first_job(lead, path)
         assert result["error_code"] == "ai_failed" and result["state"] == "failed"
@@ -278,8 +293,8 @@ def test_ambiguous_provider_failure_is_charged_without_retry(settings):
         register(lead, "lead")
         manual(lead, create(lead))
         provider = Fake(DomainError("ai_timeout", "synthetic diagnostic", 504))
-        assert run(Worker(jobs, provider))
-        assert not run(Worker(jobs, provider))
+        assert run(Worker.for_local_provider(jobs, provider))
+        assert not run(Worker.for_local_provider(jobs, provider))
         assert len(provider.calls) == 1
         assert usage_rows(jobs) == [("generate", "ai_timeout", None, 1)]
 
@@ -294,8 +309,14 @@ def test_repair_through_adapter_keeps_reason_separate_and_counts_both_calls(sett
     with browser(app) as lead:
         register(lead, "lead")
         path = create(lead)
-        manual(lead, path)
-        assert run(Worker(app.state.hako_jobs, GigaChatProvider(config, client)))
+        permit_case_adapter(lead, path, manual(lead, path))
+        assert run(
+            Worker(
+                app.state.hako_jobs,
+                GigaChatProvider(config, client),
+                external_admission=admit_synthetic,
+            )
+        )
         assert first_job(lead, path)["state"] == "succeeded"
         normal, repair = [call.args for call in client.generate_reply.call_args_list]
         assert "repair_reason" not in json.loads(normal[1])
@@ -336,10 +357,10 @@ def test_known_unsent_reserve_preserves_capacity_for_other_project(
 
         with monkeypatch.context() as patch:
             patch.setattr(jobs, "reserve", invalidate_first)
-            assert run(Worker(jobs, fake))
+            assert run(Worker.for_local_provider(jobs, fake))
         assert not fake.calls
         assert usage_rows(jobs) == [("generate", "not_sent", None, 1)]
-        assert run(Worker(jobs, fake))
+        assert run(Worker.for_local_provider(jobs, fake))
         assert first_job(lead, later)["state"] == "succeeded"
         assert usage_rows(jobs) == [
             ("generate", "not_sent", None, 1),
@@ -380,8 +401,8 @@ def test_adapter_prepares_before_grant_and_sends_same_prompt(settings, monkeypat
     with browser(app) as lead:
         register(lead, "lead")
         path = create(lead)
-        manual(lead, path)
-        assert run(Worker(jobs, adapter))
+        permit_case_adapter(lead, path, manual(lead, path))
+        assert run(Worker(jobs, adapter, external_admission=admit_synthetic))
         assert order == ["compose", "authorize", "send"]
         assert client.generate_reply.call_args.args == (prompts[0].system, prompts[0].user)
 
@@ -406,7 +427,7 @@ def test_failed_repair_does_not_publish_proposal_for_changed_projection(settings
         register(lead, "lead")
         path = create(lead)
         case = manual(lead, path)
-        assert run(Worker(jobs, ChangesDuringRepair()))
+        assert run(Worker.for_local_provider(jobs, ChangesDuringRepair()))
         assert first_job(lead, path)["state"] == "stale"
         assert require(lead.get(path + "/proposals"), 200) == []
         assert usage_rows(jobs) == [
@@ -435,8 +456,97 @@ def test_exhausted_repair_does_not_publish_for_changed_projection(settings):
         path = create(lead)
         case = manual(lead, path)
         provider = ChangesBeforeRepair("not JSON")
-        assert run(Worker(jobs, provider))
+        assert run(Worker.for_local_provider(jobs, provider))
         assert len(provider.calls) == 1
         assert usage_rows(jobs) == [("generate", "invalid_json", 31, 1)]
         assert require(lead.get(path + "/proposals"), 200) == []
         assert first_job(lead, path)["state"] == "stale"
+
+
+@pytest.mark.parametrize("adapter_type", ["gigachat", "alternate"])
+def test_real_transport_adapter_defaults_to_no_external_admission(settings, adapter_type):
+    app, config = enabled(settings)
+    jobs = app.state.hako_jobs
+    transport = AsyncMock()
+    alternate = Fake()
+    provider = GigaChatProvider(config, transport) if adapter_type == "gigachat" else alternate
+    with browser(app) as lead:
+        register(lead, "lead")
+        path = create(lead)
+        manual(lead, path)
+        assert run(Worker(jobs, provider))
+        transport.generate_reply.assert_not_awaited()
+        assert alternate.calls == []
+        assert first_job(lead, path)["state"] == "failed"
+        assert usage_rows(jobs) == [("generate", "not_sent", None, 1)]
+
+
+@pytest.mark.parametrize(
+    "operation",
+    [
+        "role_suggestion",
+        "concept_generation",
+        "role_refinement",
+        "plan_generation",
+        "result_review",
+    ],
+)
+def test_alternate_transport_requires_admission_for_each_launch_operation(settings, operation):
+    from test_execution import materialize
+    from test_launch import initialize, preliminary, select, start_launch
+    from test_planning import enabled as planning_enabled
+    from test_planning import setup
+    from test_verification import critical_plan, prepare, write
+
+    app, _ = planning_enabled(settings)
+    jobs = app.state.hako_jobs
+    with browser(app) as lead, browser(app) as reviewer:
+        register(lead, "lead")
+        if operation == "result_review":
+            verifier = register(reviewer, "reviewer").json()["id"]
+            path, _, (task, _) = materialize(
+                lead, member=reviewer, change=critical_plan(lead, verifier)
+            )
+            _, result, _, _ = prepare(lead, path, task)
+            response = write(lead, result + "/critical-review", "launch", expected_version=5)
+        else:
+            if operation == "plan_generation":
+                path, case, *_ = setup(lead)
+                endpoint = "/plan/generate"
+            else:
+                path, case, req, members = initialize(lead)
+                if operation != "role_suggestion":
+                    preliminary(lead, path, req, members)
+                if operation == "role_refinement":
+                    select(lead, path, req)
+                endpoint = {
+                    "role_suggestion": "/working-roles/generate",
+                    "concept_generation": "/concepts/generate",
+                    "role_refinement": "/working-roles/refine",
+                }[operation]
+            response = start_launch(lead, path, case, endpoint)
+        job = require(response, 202)
+        transport = Fake()
+        assert run(Worker(jobs, transport))
+        assert not transport.calls
+        assert usage_rows(jobs) == [("generate", "not_sent", None, 1)]
+        state = require(lead.get(path + "/jobs/" + job["id"]), 200)
+        assert (state["operation"], state["state"]) == (operation, "failed")
+
+
+def test_ready_projects_take_turns_without_breaking_project_order(settings):
+    app, _ = enabled(settings)
+    jobs = app.state.hako_jobs
+    with browser(app) as lead:
+        register(lead, "lead")
+        busy = create(lead, "Busy project")
+        quiet = create(lead, "One request")
+        busy_case, quiet_case = manual(lead, busy), manual(lead, quiet)
+        assert run(Worker.for_local_provider(jobs, Fake()))
+        next_busy = require(start(lead, busy, busy_case, "busy-second", force=True), 202)
+        next_quiet = require(start(lead, quiet, quiet_case, "quiet-first"), 202)
+        assert run(Worker.for_local_provider(jobs, Fake()))
+        assert require(lead.get(quiet + "/jobs/" + next_quiet["id"]), 200)["state"] == "succeeded"
+        assert require(lead.get(busy + "/jobs/" + next_busy["id"]), 200)["state"] == "queued"
+        assert run(Worker.for_local_provider(jobs, Fake()))
+        assert require(lead.get(busy + "/jobs/" + next_busy["id"]), 200)["state"] == "succeeded"

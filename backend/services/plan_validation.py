@@ -128,8 +128,10 @@ def _check_calendar(
     errors: list[dict],
     warnings: list[dict],
     outside_code: str,
+    *,
+    own: bool = False,
 ) -> None:
-    if not horizon_deadline(event, horizon):
+    if not own and not horizon_deadline(event, horizon):
         errors.append({"code": "horizon_unavailable", **identity})
     if outside_event(start, end, event, horizon):
         errors.append({"code": outside_code, **identity})
@@ -143,10 +145,15 @@ def _check_calendar(
 
 
 def schedule_report(
-    plan: PlanContent, people: dict, event: EventDetails, as_of: datetime | None = None
+    plan: PlanContent,
+    people: dict,
+    event: EventDetails,
+    as_of: datetime | None = None,
+    *,
+    own: bool = False,
 ) -> tuple[list[dict], list[dict], list[dict]]:
     errors, warnings = [], []
-    if not event.starts_at or not event.submission_deadline:
+    if not own and (not event.starts_at or not event.submission_deadline):
         errors.append({"code": "event_window_missing"})
     assigned = defaultdict(list)
     reservations = defaultdict(list)
@@ -176,12 +183,14 @@ def schedule_report(
         if task.estimate_minutes is None:
             warnings.append({"code": "missing_estimate", "task_id": task_id})
         if task.deadline is None:
-            errors.append({"code": "deadline_missing", "task_id": task_id})
+            if not own:
+                errors.append({"code": "deadline_missing", "task_id": task_id})
         elif outside_event(task.deadline, task.deadline, event, task.horizon):
             errors.append({"code": "deadline_outside_event", "task_id": task_id})
         intervals = sorted(_window(part) for part in task.work_intervals)
         if not intervals:
-            errors.append({"code": "unscheduled_task", "task_id": task_id})
+            if not own or task.planned_start is not None or task.planned_end is not None:
+                errors.append({"code": "unscheduled_task", "task_id": task_id})
             continue
         first, last = intervals[0][0], max(end for _, end in intervals)
         start, end = task.planned_start or first, task.planned_end or last
@@ -202,6 +211,7 @@ def schedule_report(
             errors,
             warnings,
             "interval_outside_event",
+            own=own,
         )
         windows[task_id] = start, end
         if task.deadline is not None and end > task.deadline:
@@ -221,8 +231,9 @@ def schedule_report(
         required_reservations.add("demo_preparation")
     elif "demo_preparation" in kinds:
         errors.append({"code": "demo_reservation_conflicting_applicability"})
-    for kind in sorted(required_reservations - kinds):
-        errors.append({"code": "reservation_missing", "kind": kind})
+    if not own:
+        for kind in sorted(required_reservations - kinds):
+            errors.append({"code": "reservation_missing", "kind": kind})
     for index, reservation in enumerate(plan.reservations):
         membership = str(reservation.membership_id)
         if membership not in people:
@@ -242,6 +253,7 @@ def schedule_report(
             errors,
             warnings,
             "interval_outside_event",
+            own=own,
         )
         reservations[membership].append((start, end))
         usage[membership].append((start, end, "reservation", str(index)))
@@ -264,7 +276,7 @@ def schedule_report(
         remaining_availability = availability(profile, event, as_of)
         tasks = assigned[membership]
         records = sorted(usage[membership])
-        if available is None and (tasks or records):
+        if available is None and (records or (tasks and not own)):
             errors.append({"code": "availability_unknown", "membership_id": membership})
         latest_end, latest_ref = None, None
         for start, end, kind, ref in records:
@@ -303,7 +315,11 @@ def schedule_report(
         remaining_capacity = (
             _minutes(remaining_availability) if remaining_availability is not None else None
         )
-        remaining = remaining_capacity - demand if remaining_capacity is not None else None
+        remaining = (
+            remaining_capacity - demand
+            if remaining_capacity is not None and (records or not own)
+            else None
+        )
         if remaining is not None and remaining < 0:
             errors.append({"code": "capacity_exceeded", "membership_id": membership})
         workload.append(
@@ -341,9 +357,10 @@ def validate_plan(
     mentor_reviewers: frozenset[str] = frozenset(),
     requirements_revision_id: str | None = None,
     as_of: datetime | None = None,
+    own: bool = False,
 ) -> dict:
     graph, errors = graph_report(plan.tasks)
-    workload, schedule_errors, warnings = schedule_report(plan, people, event, as_of)
+    workload, schedule_errors, warnings = schedule_report(plan, people, event, as_of, own=own)
     backward, calendar_errors = backward_report(plan, graph, event, as_of)
     schedule_errors.extend(calendar_errors)
     if not plan.tasks:
@@ -441,6 +458,7 @@ def validate_plan(
             schedule_errors,
             warnings,
             "milestone_outside_event",
+            own=own,
         )
         for task in linked:
             if (task.deadline and task.deadline > point.due_at) or any(
@@ -512,10 +530,11 @@ def validate_plan(
         or any(error["code"] == "critical_path_exceeds_event" for error in errors)
         or graph["status"] == "invalid_graph"
     )
+    schedule_uncertain = graph["status"] == "missing_estimates" or (
+        own and any(not task.work_intervals for task in plan.tasks)
+    )
     schedule_status = (
-        "infeasible"
-        if schedule_infeasible
-        else ("uncertain" if graph["status"] == "missing_estimates" else "feasible")
+        "infeasible" if schedule_infeasible else ("uncertain" if schedule_uncertain else "feasible")
     )
     return {
         "status": "invalid" if errors else "valid",

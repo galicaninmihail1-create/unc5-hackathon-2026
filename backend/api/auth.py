@@ -2,13 +2,14 @@
 
 from collections.abc import AsyncIterator
 from typing import Annotated
+from uuid import UUID
 
 from fastapi import APIRouter, Depends, Header, Request, Response
 from fastapi.security import APIKeyCookie
 from pydantic import Field, SecretStr, StringConstraints
 from starlette.concurrency import run_in_threadpool
 
-from backend.api.models import ErrorResponse, Model, Title
+from backend.api.models import ErrorResponse, ExplicitConfirmation, Model, Title
 from backend.database.store import project_scope
 from backend.services.auth import (
     SESSION_SECONDS,
@@ -82,17 +83,23 @@ def require_csrf(
         raise DomainError("csrf_rejected", "Запрос не прошёл проверку CSRF.", 403)
 
 
-async def project_access(
-    request: Request, project_id: str, user: CurrentUser, auth: Auth
+async def project_membership(
+    project_id: str, user: CurrentUser, auth: Auth
 ) -> AsyncIterator[ProjectRole]:
     role = await run_in_threadpool(auth.project_role, user.id, project_id)
-    if request.method not in {"GET", "HEAD"} and role != ProjectRole.TEAMLEAD:
-        raise forbidden()
     scope = project_scope.set((project_id, user.id, role))
     try:
         yield role
     finally:
         project_scope.reset(scope)
+
+
+def project_access(
+    request: Request, role: Annotated[ProjectRole, Depends(project_membership)]
+) -> ProjectRole:
+    if request.method not in {"GET", "HEAD"} and role != ProjectRole.TEAMLEAD:
+        raise forbidden()
+    return role
 
 
 def team_chat_access(role: Annotated[ProjectRole, Depends(project_access)]) -> None:
@@ -158,9 +165,7 @@ def login(body: Login, request: Request, response: Response, auth: Auth) -> User
     return _set_session(request, response, session)
 
 
-@router.post("/logout", status_code=204)
-def logout(request: Request, response: Response, auth: Auth) -> None:
-    auth.logout(request.cookies.get(_cookie_name(request)))
+def _clear_session_cookie(request: Request, response: Response) -> None:
     response.headers["Cache-Control"] = "no-store"
     response.delete_cookie(
         _cookie_name(request),
@@ -171,6 +176,43 @@ def logout(request: Request, response: Response, auth: Auth) -> None:
     )
 
 
+@router.post("/logout", status_code=204)
+def logout(request: Request, response: Response, auth: Auth) -> None:
+    auth.logout(request.cookies.get(_cookie_name(request)))
+    _clear_session_cookie(request, response)
+
+
 @router.get("/me", response_model=UserResponse, responses={401: unauthorized})
 def me(user: CurrentUser) -> User:
     return user
+
+
+class AccountDeletion(Model):
+    password: LoginPassword
+    confirm_deletion: ExplicitConfirmation
+
+
+class AccountDeletionImpact(Model):
+    project_id: UUID
+    transfer_ownership: bool
+    transfer_lead: bool
+
+
+@router.get(
+    "/me/deletion-impact", response_model=list[AccountDeletionImpact], responses={401: unauthorized}
+)
+def deletion_impact(user: CurrentUser, token: CookieToken, auth: Auth) -> list[dict]:
+    return auth.deletion_impact(user.id, token)
+
+
+@router.delete("/account", status_code=204, responses={401: unauthorized, 429: too_many_attempts})
+def delete_account(
+    body: AccountDeletion,
+    request: Request,
+    response: Response,
+    user: CurrentUser,
+    token: CookieToken,
+    auth: Auth,
+) -> None:
+    auth.delete_account(user.id, token, body.password.get_secret_value())
+    _clear_session_cookie(request, response)

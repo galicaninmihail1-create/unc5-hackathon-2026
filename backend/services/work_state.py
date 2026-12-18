@@ -4,18 +4,20 @@ import json
 from collections import Counter, defaultdict
 from datetime import UTC, datetime
 from sqlite3 import Connection, Row
+from time import time
 
 from backend.api.work_models import BoardFilter
 from backend.config import Settings
 from backend.database.launch import stages
 from backend.database.planning import basis, plan_version
 from backend.database.store import Database, Repository
+from backend.services import governance_policy
 from backend.services.auth import unauthenticated, user_for_session
 from backend.services.errors import DomainError, not_found
 from backend.services.hako_jobs import job_view
 from backend.services.lobby import _snapshot
 from backend.services.milestone_verification import point_state
-from backend.services.planning import _acting_member, _review_tasks, working_actions
+from backend.services.planning import _review_tasks, working_actions
 from backend.services.projects import require
 from backend.services.verification import (
     latest_decisions,
@@ -134,12 +136,13 @@ def _kanban(
     roster: dict,
     filters: BoardFilter,
     settings: Settings,
+    restricted: bool,
 ) -> dict:
     selected = str(filters.membership_id) if filters.membership_id else None
     visible_tasks = {task["id"] for task in tasks}
     visible_members = (
         {member} | {assignee for task in tasks for assignee in _assignees(task)}
-        if role == "mentor"
+        if restricted
         else roster
     )
     if selected and selected not in visible_members:
@@ -158,8 +161,11 @@ def _kanban(
             or selected
             and selected not in assignees
             or filters.mine
-            and role != "mentor"
-            and member not in assignees
+            and (
+                task["reviewer_membership_id"] != member
+                if role == "mentor"
+                else member not in assignees
+            )
         ):
             continue
         reviewer = task["reviewer_membership_id"]
@@ -168,7 +174,7 @@ def _kanban(
             reviewer if reviewer in roster else None,
             working_actions(conn, project, task, member, role, settings),
         )
-        if role == "mentor":
+        if restricted:
             card["depends_on"] = [ref for ref in card["depends_on"] if ref in visible_tasks]
             card["milestone_id"] = None
             for blocker in card["blockers"]:
@@ -331,7 +337,12 @@ def _participants(
         saved = saved | {"task_id": effective}
         recommendation = min(
             (task for task in cards if task["status"] == "todo"),
-            key=lambda task: (priorities[task["priority"]], task["deadline"], task["id"]),
+            key=lambda task: (
+                priorities[task["priority"]],
+                task["deadline"] is None,
+                task["deadline"],
+                task["id"],
+            ),
             default=None,
         )
         submitted = [task["id"] for task in cards if task["execution"]["work_status"] == "review"]
@@ -442,7 +453,8 @@ def _world(
                 (project, *WORLD_EVENTS),
             )
         ]
-        jobs = _hako_activity(conn, project, settings, tasks)
+        if roster[member]["role"] != "mentor":
+            jobs = _hako_activity(conn, project, settings, tasks)
     active = [chapter["id"] for chapter in chapters if chapter["state"] in ACTIVE_CHAPTERS]
     available = [chapter["id"] for chapter in chapters if chapter["accessible"]]
     actionable = {"available", "in_progress", "waiting_review", "needs_review"}
@@ -555,12 +567,19 @@ def read_work_state(
 
 
 def project_work_state(
-    repo: Repository, settings: Settings, project: str, actor: str, filters: BoardFilter
+    repo: Repository,
+    settings: Settings,
+    project: str,
+    actor: str,
+    filters: BoardFilter,
+    now: int | None = None,
 ) -> dict:
     """Build the work view inside an existing authenticated read transaction."""
     conn = repo.connection
-    member, role = _acting_member(conn, project, actor)
-    restricted = role == "mentor"
+    member, role, epoch = governance_policy.identity(conn, project, actor)
+    restricted = role == "mentor" and not governance_policy.team_mentor(
+        conn, project, member, epoch, int(time()) if now is None else now
+    )
     lobby = _snapshot(
         conn,
         require(repo, "projects", project) | {"id": project},
@@ -599,6 +618,10 @@ def project_work_state(
         lobby, work_basis, draft, tasks, points, req_views, restricted=restricted
     )
     if restricted:
+        for field in work_basis:
+            if field.endswith("_id"):
+                work_basis[field] = None
+        work_basis["plan_version"] = None
         chapters = [
             chapter | {"active_membership_ids": []} for chapter in chapters if chapter["task_ids"]
         ]
@@ -606,7 +629,9 @@ def project_work_state(
         "project_id": project,
         "scope": "assigned_reviews" if restricted else "team",
         "basis": work_basis,
-        "kanban": _kanban(conn, project, member, role, tasks, roster, filters, settings),
+        "kanban": _kanban(
+            conn, project, member, role, tasks, roster, filters, settings, restricted
+        ),
         "chapters": chapters,
         "milestones": [
             {key: value for key, value in point.items() if key != "requirement_ids"}

@@ -5,7 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable
-from dataclasses import asdict, dataclass, field
+from dataclasses import asdict, dataclass, field, replace
 from datetime import UTC, datetime
 from itertools import islice
 from sqlite3 import Connection, Row
@@ -17,12 +17,19 @@ from backend.ai.hako_context import check_material
 from backend.ai.hako_core import prompt_versions
 from backend.ai.launch_analysis import build_launch_context
 from backend.config import Settings
+from backend.database.defense import project_archived, project_completed
 from backend.database.hako import context_versions, daily_reserved_calls
 from backend.database.launch import operation_versions
-from backend.database.membership import active_role
+from backend.database.mentor import review_source
 from backend.database.planning import basis as planning_basis
 from backend.database.store import Database, encode, project_scope
-from backend.services import hako_dialogue
+from backend.services import (
+    discussion_dialogue,
+    external_processing,
+    external_projection,
+    governance_policy,
+    hako_dialogue,
+)
 from backend.services.cases import _case, _current_case
 from backend.services.critical_review import input_for, prompt_context
 from backend.services.errors import DomainError, not_found
@@ -31,6 +38,9 @@ from backend.services.plan_calendar import utc_now
 
 ACTIVE = ("queued", "running")
 RETRYABLE = {"ai_rate_limited", "ai_connect_failed", "ai_preflight_timeout"}
+DEFENSE_HORIZON_SECONDS = 48 * 3600
+PRIORITY_MAX_WAIT_SECONDS = 120
+DEFENSE_JOB = "json_extract(j.input, '$.guide.purpose')='defense_review'"
 SAFE_ERRORS = RETRYABLE | {
     "ai_timeout",
     "ai_unavailable",
@@ -40,6 +50,20 @@ SAFE_ERRORS = RETRYABLE | {
     "ai_budget_exhausted",
     "ai_disabled",
 }
+
+
+def _defense_job(row: Row) -> bool:
+    return json.loads(row["input"]).get("guide", {}).get("purpose") == "defense_review"
+
+
+def _scoped_usage(conn: Connection, field: str, identifier: str, day: int) -> tuple[int, int]:
+    return tuple(
+        conn.execute(
+            f"""SELECT count(*),coalesce(sum(charged_defense),0) FROM ai_usage
+            WHERE {field}=? AND reserved_at>=? AND outcome IS NOT 'not_sent'""",
+            (identifier, day),
+        ).fetchone()
+    )
 
 
 def iso(value: float | None) -> str | None:
@@ -68,6 +92,15 @@ def _operation_input(conn: Connection, project: str, operation: str) -> dict | N
     return versions
 
 
+def _draft_authority(conn: Connection, project: str) -> dict:
+    # Bind collective suggestions to the electorate, without sending the roster to the model.
+    state = governance_policy.explicit(conn, project)
+    if not state or state[1] not in {"collective", "delegated"}:
+        return {}
+    basis = encode([state[2], sorted(governance_policy.participants(conn, project).items())])
+    return {"draft_authority": hashlib.sha256(basis.encode()).hexdigest()}
+
+
 def _versioned_input(versions: dict, operation: str, settings: Settings) -> dict:
     return versions | {
         "model": settings.hako_model,
@@ -83,14 +116,63 @@ class PreparedContext:
     as_of: datetime
     text: str = field(repr=False)
     validation: dict = field(repr=False)
+    dialogue_source: tuple[str, str] | None = None
+    job_id: str | None = None
+    token: str | None = field(default=None, repr=False)
+    clock: Callable[[], float] = field(default=time, repr=False, compare=False)
+    scoped: bool = False
+    pinned_grant: str | None = field(default=None, repr=False)
+
+
+def _dialogue_projection(
+    conn, project, actor, thread, source, guide=None, group_period=None, *, requested_at
+):
+    if group_period is not None:
+        return discussion_dialogue.project_context(
+            conn, project, actor, thread, source, group_period, requested_at, guide
+        )
+    return hako_dialogue.project_context(conn, project, actor, thread, source, guide, requested_at)
+
+
+def _group_period(payload):
+    basis = payload.get("group_basis")
+    return basis.get("period_id") if isinstance(basis, dict) else None
 
 
 def fresh(conn: Connection, job: Row, settings: Settings, *, task: dict | None = None) -> bool:
+    if project_archived(conn, job["project_id"]) or (
+        job["operation"] != "conversation" and project_completed(conn, job["project_id"])
+    ):
+        return False
     payload = json.loads(job["input"])
+    if (
+        job["state"] != "running"
+        and external_processing.dependencies(conn, job["id"], payload) is None
+    ):
+        return False
     if job["operation"] == "conversation":
+        if "mentor_overview" in payload:
+            from backend.services import mentor_overview
+
+            try:
+                versions = mentor_overview.versions(conn, job)
+            except (DomainError, KeyError, TypeError):
+                return False
+            return _versioned_input(versions, "conversation", settings) == payload
+        if (payload.get("guide") or _group_period(payload)) and project_completed(
+            conn, job["project_id"]
+        ):
+            return False
         try:
-            current, _ = hako_dialogue.project_context(
-                conn, job["project_id"], job["actor_id"], payload["thread_id"], payload["source_id"]
+            current, _ = _dialogue_projection(
+                conn,
+                job["project_id"],
+                job["actor_id"],
+                payload["thread_id"],
+                payload["source_id"],
+                payload.get("guide"),
+                _group_period(payload),
+                requested_at=job["created_at"],
             )
         except DomainError:
             return False
@@ -102,8 +184,11 @@ def fresh(conn: Connection, job: Row, settings: Settings, *, task: dict | None =
         current = _operation_input(conn, job["project_id"], job["operation"])
     return (
         current is not None
-        and _versioned_input(current, job["operation"], settings) == payload
-        and active_role(conn, job["project_id"], job["actor_id"]) == "teamlead"
+        and governance_policy.can_prepare(conn, job["project_id"], job["actor_id"])
+        and _versioned_input(
+            current | _draft_authority(conn, job["project_id"]), job["operation"], settings
+        )
+        == payload
     )
 
 
@@ -111,13 +196,14 @@ def visible_job(conn: Connection, job: Row) -> bool:
     if job["operation"] == "conversation":
         return False
     scope = project_scope.get()
-    if not scope or scope[2] != "mentor" or job["operation"] != "result_review":
+    if not scope or scope[2] != "mentor":
         return True
+    if job["operation"] != "result_review":
+        return False
     return (
         conn.execute(
-            """SELECT 1 FROM tasks t JOIN project_memberships m ON m.project_id=t.project_id
-           WHERE t.id=? AND t.project_id=? AND m.user_id=? AND m.state='active'
-           AND m.id=json_extract(t.data,'$.reviewer_membership_id')""",
+            f"""SELECT 1 FROM {review_source(conn)} r JOIN project_memberships m ON m.id=r.member_id
+           WHERE r.task_id=? AND r.project_id=? AND m.user_id=? AND m.state='active'""",
             (json.loads(job["input"])["task_id"], job["project_id"], scope[1]),
         ).fetchone()
         is not None
@@ -129,6 +215,8 @@ def job_view(conn: Connection, row: Row, settings: Settings, *, task: dict | Non
     proposal = conn.execute(
         "SELECT id, review_status FROM ai_proposals WHERE job_id=?", (row["id"],)
     ).fetchone()
+    if not external_processing.current_receipt(conn, row["id"]):
+        state, proposal = "stale", None
     if (
         state in (*ACTIVE, "succeeded")
         and (proposal is None or proposal[1] == "pending")
@@ -176,19 +264,30 @@ def lobby_analysis(conn: Connection, project: str, case_id: str | None, settings
     else:
         status = "not_requested" if settings.case_ai_available() else "unavailable"
     versions = context_versions(conn, project)
-    payload = encode(_versioned_input(versions, "case_analysis", settings)) if versions else None
-    proposal = conn.execute(
-        """SELECT 1 FROM ai_proposals p JOIN ai_jobs j ON j.id=p.job_id
+    payload = (
+        encode(
+            _versioned_input(versions | _draft_authority(conn, project), "case_analysis", settings)
+        )
+        if versions
+        else None
+    )
+    candidates = conn.execute(
+        """SELECT j.id, j.actor_id FROM ai_proposals p JOIN ai_jobs j ON j.id=p.job_id
            JOIN project_memberships m ON m.project_id=j.project_id AND m.user_id=j.actor_id
            WHERE p.project_id=? AND j.input=? AND j.operation='case_analysis'
            AND p.validation_status='valid'
-           AND p.review_status='pending' AND m.state='active' AND m.role='teamlead' LIMIT 1""",
+           AND p.review_status='pending' AND m.state='active'
+           AND j.state='succeeded'""",
         (project, payload),
-    ).fetchone()
+    )
     return {
         "case_analysis_status": status,
         "case_analysis_job_id": job["id"] if job else None,
-        "has_case_proposals": proposal is not None,
+        "has_case_proposals": any(
+            governance_policy.can_prepare(conn, project, r[1])
+            and external_processing.current_receipt(conn, r[0])
+            for r in candidates
+        ),
     }
 
 
@@ -246,6 +345,7 @@ class JobService:
         result_id: str | None = None,
     ) -> dict:
         conn.row_factory = Row
+        governance_policy.require_preparation(conn, project, actor)
         if result_id:
             built = input_for(conn, project, result_id, actor)
             if built is None:
@@ -280,28 +380,41 @@ class JobService:
             raise DomainError("stale_case_version", "Выберите текущую редакцию кейса.")
         if operation == "case_analysis" and versions["extraction_status"] != "ready":
             raise DomainError("case_text_unavailable", "Добавьте читаемый текст кейса.")
-        payload = encode(_versioned_input(versions, operation, self.settings))
+        authority = _draft_authority(conn, project)
+        payload = encode(_versioned_input(versions | authority, operation, self.settings))
         fingerprint = hashlib.sha256(payload.encode()).hexdigest()
         now = self.clock()
         conn.execute(
             """UPDATE ai_jobs SET state='stale', error_code='authority_changed', finished_at=?,
                attempt_token=NULL, lease_until=NULL
                WHERE project_id=? AND actor_id<>? AND operation<>'conversation'
+                 AND (? IS NULL OR json_extract(input,'$.draft_authority') IS NOT ?)
                  AND state IN ('queued','running')""",
-            (now, project, actor),
+            (
+                now,
+                project,
+                actor,
+                authority.get("draft_authority"),
+                authority.get("draft_authority"),
+            ),
         )
         existing = conn.execute(
             """SELECT * FROM ai_jobs WHERE project_id=? AND fingerprint=? AND operation=? AND
-               (state IN ('queued','running') OR (state='succeeded' AND actor_id=? AND ?=0))
+               (state IN ('queued','running') OR (state='succeeded' AND (actor_id=? OR ?) AND ?=0))
                ORDER BY rowid DESC LIMIT 1""",
-            (project, fingerprint, operation, actor, force),
+            (project, fingerprint, operation, actor, bool(authority), force),
         ).fetchone()
+        if existing and not external_processing.current_receipt(conn, existing["id"]):
+            self._end(conn, existing["id"], "stale", "context_changed", now)
+            existing = None
         if existing:
             if key:
                 self._bind_key(conn, project, key, case_id, force, existing["id"])
             return job_view(conn, existing, self.settings)
         state, error = "queued", None
-        if not self.settings.case_ai_available():
+        if project_completed(conn, project):
+            state, error = "failed", "ai_unavailable"
+        elif not self.settings.case_ai_available():
             state, error = "failed", "ai_disabled"
         elif (
             conn.execute(
@@ -397,8 +510,7 @@ class JobService:
             conn = repo.connection
             if user_for_session(conn, token).id != actor:
                 raise unauthenticated()
-            if active_role(conn, project, actor) != "teamlead":
-                raise DomainError("forbidden", "Требуются полномочия тимлида.", 403)
+            governance_policy.require_preparation(conn, project, actor)
             replay = conn.execute(
                 """SELECT revision_id,expected_version,actor_id,job_id
                    FROM critical_review_requests WHERE project_id=? AND request_key=?""",
@@ -429,37 +541,114 @@ class JobService:
     def _dialogue_view(self, conn: Connection, row: Row, link: Row) -> dict:
         state = row["state"]
         error = row["error_code"]
+        if not external_processing.current_receipt(conn, row["id"]):
+            state, error = "stale", "context_changed"
         if state in ACTIVE:
             if not fresh(conn, row, self.settings):
                 state, error = "stale", "context_changed"
             elif not self.offline_dialogue or not self.settings.case_ai_available():
                 state, error = "failed", "ai_unavailable"
+        response_id = link["response_id"]
+        if response_id is not None:
+            if _group_period(json.loads(row["input"])):
+                from backend.services import discussions
+
+                _, period = discussions._access(
+                    conn, row["project_id"], link["thread_id"], link["member_id"]
+                )
+                visible = discussion_dialogue.accessible_message(
+                    conn, link["thread_id"], period, response_id
+                )
+            else:
+                from backend.services import conversations
+
+                access = conversations._access(
+                    conn, row["project_id"], row["actor_id"], link["thread_id"]
+                )
+                visible = conversations.message_is_visible(conn, access, response_id)
+            if not visible:
+                response_id = None
+                state, error = "stale", "context_changed"
         return {
             "id": row["id"],
             "state": state,
             "source_id": link["source_id"],
-            "response_id": link["response_id"],
+            "response_id": response_id,
             "error_code": public_error(error) if state in ("failed", "stale") else None,
         }
 
     def request_dialogue(
-        self, conn: Connection, project: str, actor: str, thread: str, source: str, key: str
+        self,
+        conn: Connection,
+        project: str,
+        actor: str,
+        thread: str,
+        source: str,
+        key: str,
+        guide: dict | None = None,
+        *,
+        group_period: str | None = None,
     ) -> dict:
         conn.row_factory = Row
-        versions, _ = hako_dialogue.project_context(conn, project, actor, thread, source)
+        if project_archived(conn, project) or (
+            (guide or group_period) and project_completed(conn, project)
+        ):
+            raise DomainError("project_completed", "Рабочий этап проекта завершён.")
+        table = "discussion_answer_jobs" if group_period is not None else "chat_answer_jobs"
+        now = self.clock()
+        if guide and guide["purpose"] == "defense_review":
+            # A committed review advanced the turn. Replay a genuine request before
+            # evaluating the new question, without bypassing the current thread ACL.
+            replay = conn.execute(
+                """SELECT j.id,j.input,l.source_id FROM chat_answer_jobs l
+                   JOIN ai_jobs j ON j.id=l.job_id WHERE j.project_id=? AND j.actor_id=?
+                     AND l.thread_id=? AND l.request_key=?""",
+                (project, actor, thread, key),
+            ).fetchone()
+            if replay:
+                previous = self.dialogue_state(conn, project, actor, thread, replay["id"])
+                if (
+                    replay["source_id"] != source
+                    or json.loads(replay["input"]).get("guide") != guide
+                ):
+                    raise DomainError("idempotency_conflict", "Ключ связан с другим запросом.")
+                return previous
+        versions, _ = _dialogue_projection(
+            conn, project, actor, thread, source, guide, group_period, requested_at=now
+        )
         member = versions["member_id"]
         link = conn.execute(
-            "SELECT * FROM chat_answer_jobs WHERE thread_id=? AND member_id=? AND request_key=?",
+            f"SELECT * FROM {table} WHERE thread_id=? AND member_id=? AND request_key=?",
             (thread, member, key),
         ).fetchone()
         if link:
-            if link["source_id"] != source:
+            existing_job = self._get(conn, link["job_id"], project)
+            if (
+                link["source_id"] != source
+                or json.loads(existing_job["input"]).get("guide") != guide
+                or _group_period(json.loads(existing_job["input"])) != group_period
+            ):
                 raise DomainError("idempotency_conflict", "Ключ связан с другим запросом.")
-            return self._dialogue_view(conn, self._get(conn, link["job_id"], project), link)
+            return self._dialogue_view(conn, existing_job, link)
         if conn.execute(
-            "SELECT 1 FROM chat_answer_jobs WHERE thread_id=? AND source_id=?", (thread, source)
+            f"SELECT 1 FROM {table} WHERE thread_id=? AND source_id=?", (thread, source)
         ).fetchone():
             raise DomainError("answer_already_requested", "Ответ на это сообщение уже запрошен.")
+        job = self.queue_dialogue(conn, project, actor, versions, now)
+        conn.execute(
+            f"""INSERT INTO {table}
+               (job_id,project_id,thread_id,source_id,member_id,request_key)
+               VALUES (?,?,?,?,?,?)""",
+            (job, project, thread, source, member, key),
+        )
+        return self.dialogue_state(
+            conn, project, actor, thread, job, group=group_period is not None
+        )
+
+    def queue_dialogue(
+        self, conn: Connection, project: str, actor: str, versions: dict, now: float
+    ) -> str:
+        """Reserve capacity for an already authorized chat or scoped mentor projection."""
         state, error = "queued", None
         if not self.offline_dialogue or not self.settings.case_ai_available():
             state, error = "failed", "ai_unavailable"
@@ -472,7 +661,7 @@ class JobService:
             >= self.settings.hako_queue_limit
         ):
             raise DomainError("ai_unavailable", "Интеллектуальная помощь сейчас недоступна.", 503)
-        job, now = str(uuid4()), self.clock()
+        job = str(uuid4())
         payload = encode(_versioned_input(versions, "conversation", self.settings))
         conn.execute(
             """INSERT INTO ai_jobs(id,project_id,actor_id,operation,state,input,fingerprint,
@@ -492,13 +681,7 @@ class JobService:
                 error,
             ),
         )
-        conn.execute(
-            """INSERT INTO chat_answer_jobs
-               (job_id,project_id,thread_id,source_id,member_id,request_key)
-               VALUES (?,?,?,?,?,?)""",
-            (job, project, thread, source, member, key),
-        )
-        return self.dialogue_state(conn, project, actor, thread, job)
+        return job
 
     def dialogue_state(
         self,
@@ -509,18 +692,34 @@ class JobService:
         job: str,
         *,
         cancel: bool = False,
+        group: bool = False,
     ) -> dict:
-        from backend.services import conversations
+        from backend.services import conversations, discussions
 
         conn.row_factory = Row
-        access = conversations._access(conn, project, actor, thread)
-        link = conn.execute(
-            """SELECT l.* FROM chat_answer_jobs l
-               JOIN chat_messages m ON m.thread_id=l.thread_id AND m.id=l.source_id
-               WHERE l.job_id=? AND l.project_id=? AND l.thread_id=? AND l.member_id=?
-                 AND m.sequence>?""",
-            (job, project, thread, str(access.member.membership_id), access.floor),
-        ).fetchone()
+        if group:
+            member, _, _ = discussions._actor(conn, project, actor)
+            _, period = discussions._access(conn, project, thread, member)
+            link = conn.execute(
+                """SELECT l.* FROM discussion_answer_jobs l
+                   JOIN ai_jobs j ON j.id=l.job_id WHERE l.job_id=? AND l.project_id=?
+                     AND l.thread_id=? AND l.member_id=?
+                     AND json_extract(j.input,'$.group_basis.period_id')=?""",
+                (job, project, thread, member, period["id"]),
+            ).fetchone()
+            if link and not discussion_dialogue.accessible_message(
+                conn, thread, period, link["source_id"]
+            ):
+                link = None
+        else:
+            access = conversations._access(conn, project, actor, thread)
+            link = conn.execute(
+                """SELECT l.* FROM chat_answer_jobs l
+                   JOIN chat_messages m ON m.thread_id=l.thread_id AND m.id=l.source_id
+                   WHERE l.job_id=? AND l.project_id=? AND l.thread_id=? AND l.member_id=?
+                     AND m.sequence>?""",
+                (job, project, thread, str(access.member.membership_id), access.floor),
+            ).fetchone()
         row = self._get(conn, job, project)
         if link is None or row is None or row["actor_id"] != actor:
             raise not_found("Задание")
@@ -562,6 +761,10 @@ class JobService:
             row = self._get(conn, job, project)
             if row is None or not visible_job(conn, row):
                 raise not_found("Задание")
+            if scope := project_scope.get():
+                governance_policy.require_preparation(conn, project, scope[1])
+                if scope[2] != "teamlead" and scope[1] != row["actor_id"]:
+                    raise DomainError("forbidden", "Чужое задание отменить нельзя.", 403)
             if row["state"] in ACTIVE:
                 self._end(conn, job, "canceled", None, self.clock())
             elif row["state"] != "canceled":
@@ -586,6 +789,12 @@ class JobService:
                 "AND outcome IS NOT 'not_sent' LIMIT 1",
                 (j["id"], j["attempt_token"]),
             ).fetchone()
+            conn.execute(
+                """UPDATE ai_usage SET completed_at=?,outcome='unknown'
+                   WHERE job_id=? AND attempt_token=? AND outcome='handoff_started'
+                     AND completed_at IS NULL""",
+                (now, j["id"], j["attempt_token"]),
+            )
             if not fresh(conn, j, self.settings):
                 self._end(conn, j["id"], "stale", "context_changed", now)
             elif attempted or j["attempts"] >= j["max_attempts"]:
@@ -601,6 +810,81 @@ class JobService:
             """UPDATE ai_jobs SET state='queued', next_attempt_at=?, error_code=?,
                lease_until=NULL, attempt_token=NULL WHERE id=?""",
             (now + delay, error, job["id"]),
+        )
+
+    def _budget_available(self, conn: Connection, job: Row, now: float) -> bool:
+        limit = self.settings.hako_daily_requests
+        used = daily_reserved_calls(conn, now)
+        if used >= limit:
+            return False
+        schema = conn.execute("PRAGMA user_version").fetchone()[0]
+        day = int(now) // 86400 * 86400
+        project, actor = job["project_id"], job["actor_id"]
+        scopes = []
+        actor_defense = 0
+        if schema >= 33:
+            if self.settings.hako_project_daily_requests is not None:
+                project_used, _ = _scoped_usage(conn, "charged_project_id", project, day)
+                scopes.append((self.settings.hako_project_daily_requests, project_used, "project"))
+            if self.settings.hako_actor_daily_requests is not None:
+                actor_used, actor_defense = _scoped_usage(conn, "charged_actor_id", actor, day)
+                scopes.append((self.settings.hako_actor_daily_requests, actor_used, "actor"))
+        if any(count >= ceiling for ceiling, count, _ in scopes):
+            return False
+        if limit <= 1:
+            return True
+
+        unfinished = ""
+        if schema >= 29:
+            unfinished = """AND NOT EXISTS (
+                SELECT 1 FROM project_outcomes o WHERE o.project_id=p.id
+            )"""
+        due = conn.execute(
+            f"""SELECT p.id,count(*) AS participants, max(m.user_id=?) AS actor_participates
+               FROM projects p JOIN project_memberships m ON m.project_id=p.id
+               WHERE m.state='active' AND m.role IN ('member','teamlead')
+                 AND unixepoch(json_extract(p.data,'$.event.defense_at')) BETWEEN ? AND ?
+                 AND EXISTS (SELECT 1 FROM plan_versions v
+                             WHERE v.project_id=p.id AND v.state='approved')
+                 {unfinished} GROUP BY p.id""",
+            (actor, now, now + DEFENSE_HORIZON_SECONDS),
+        ).fetchall()
+        if not due:
+            return True
+        if schema >= 33:
+            counts = conn.execute(
+                """SELECT charged_project_id,count(*) FROM ai_usage
+                   WHERE reserved_at>=? AND outcome IS NOT 'not_sent' AND charged_defense=1
+                   GROUP BY charged_project_id""",
+                (day,),
+            )
+        else:
+            counts = conn.execute(
+                f"""SELECT j.project_id,count(*) FROM ai_usage u JOIN ai_jobs j ON j.id=u.job_id
+                   WHERE u.reserved_at>=? AND u.outcome IS NOT 'not_sent' AND {DEFENSE_JOB}
+                   GROUP BY j.project_id""",
+                (day,),
+            )
+        defense_used = {id_: count for id_, count in counts}
+        remaining = {
+            id_: max(0, participants - defense_used.get(id_, 0)) for id_, participants, _ in due
+        }
+        defense = _defense_job(job) and project in remaining
+        if defense and remaining[project]:
+            return True
+        budgets = [(limit, used, sum(remaining.values()))]
+        for ceiling, count, scope in scopes:
+            if defense:
+                requested = 0
+            elif scope == "project":
+                requested = remaining.get(project, 0)
+            else:
+                requested = int(
+                    not actor_defense and any(participates for _, _, participates in due)
+                )
+            budgets.append((ceiling, count, requested))
+        return all(
+            count < ceiling - min(requested, ceiling - 1) for ceiling, count, requested in budgets
         )
 
     def claim(self, *, dialogue: bool = False) -> tuple[str, str] | None:
@@ -620,11 +904,38 @@ class JobService:
             ).fetchone()[0]
             if busy >= self.settings.hako_concurrency:
                 return None
+            schema = conn.execute("PRAGMA user_version").fetchone()[0]
+            joins = ""
+            order = "j.next_attempt_at,j.rowid"
+            if schema >= 25:
+                joins = "LEFT JOIN hako_queue_turns t ON t.project_id=j.project_id"
+                order = "coalesce(t.position,0)," + order
+            if schema >= 26:
+                joins += """ LEFT JOIN hako_actor_turns a
+                               ON a.project_id=j.project_id AND a.actor_id=j.actor_id
+                             JOIN projects p ON p.id=j.project_id"""
+                order = f"""coalesce(t.position,0),
+                    CASE WHEN j.next_attempt_at<=:aged THEN 0
+                         WHEN j.operation='result_review' THEN 1
+                         WHEN {DEFENSE_JOB} AND
+                           unixepoch(json_extract(p.data,'$.event.defense_at'))
+                           BETWEEN :now AND :defense_horizon THEN 2
+                         WHEN j.operation<>'conversation' OR {DEFENSE_JOB} THEN 3
+                         WHEN json_extract(j.input,'$.guide.mode')='practice' THEN 5
+                         WHEN json_type(j.input,'$.guide')='object' THEN 4
+                         ELSE 6 END,
+                    coalesce(a.position,0),j.next_attempt_at,j.rowid"""
             candidates = conn.execute(
-                """SELECT * FROM ai_jobs WHERE state='queued' AND next_attempt_at<=?
-                   AND (? OR operation<>'conversation')
-                   ORDER BY next_attempt_at, rowid LIMIT 20""",
-                (now, dialogue and self.offline_dialogue),
+                f"""SELECT j.* FROM ai_jobs j {joins}
+                    WHERE j.state='queued' AND j.next_attempt_at<=:now
+                      AND (:dialogue OR j.operation<>'conversation')
+                    ORDER BY {order} LIMIT 20""",
+                {
+                    "now": now,
+                    "dialogue": dialogue and self.offline_dialogue,
+                    "aged": now - PRIORITY_MAX_WAIT_SECONDS,
+                    "defense_horizon": now + DEFENSE_HORIZON_SECONDS,
+                },
             ).fetchall()
             for row in candidates:
                 if not fresh(conn, row, self.settings):
@@ -638,6 +949,22 @@ class JobService:
                        WHERE id=?""",
                     (now, now + self.lease_seconds, token, row["id"]),
                 )
+                if schema >= 25:
+                    conn.execute(
+                        """INSERT INTO hako_queue_turns VALUES (
+                           ?, (SELECT coalesce(max(position),0)+1 FROM hako_queue_turns))
+                           ON CONFLICT(project_id) DO UPDATE SET position=excluded.position""",
+                        (row["project_id"],),
+                    )
+                if schema >= 26:
+                    conn.execute(
+                        """INSERT INTO hako_actor_turns VALUES (
+                           ?, ?, (SELECT coalesce(max(position),0)+1 FROM hako_actor_turns
+                                  WHERE project_id=?))
+                           ON CONFLICT(project_id,actor_id)
+                           DO UPDATE SET position=excluded.position""",
+                        (row["project_id"], row["actor_id"], row["project_id"]),
+                    )
                 return row["id"], token
             return None
 
@@ -655,14 +982,26 @@ class JobService:
             return None
         return row
 
-    def _project_context(self, conn: Connection, row: Row, as_of: datetime) -> tuple[str, dict]:
+    @staticmethod
+    def _project_context(conn: Connection, row: Row, as_of: datetime) -> tuple[str, dict]:
         project, actor, operation = row["project_id"], row["actor_id"], row["operation"]
         versions = json.loads(row["input"])
         if operation == "conversation":
-            _, text = hako_dialogue.project_context(
-                conn, project, actor, versions["thread_id"], versions["source_id"]
+            if "mentor_overview" in versions:
+                from backend.services import mentor_overview
+
+                return mentor_overview.context(conn, row)
+            _, text = _dialogue_projection(
+                conn,
+                project,
+                actor,
+                versions["thread_id"],
+                versions["source_id"],
+                versions.get("guide"),
+                _group_period(versions),
+                requested_at=row["created_at"],
             )
-            return text, {}
+            return text, json.loads(text)
         if operation == "result_review":
             built = input_for(conn, project, versions["result_id"], actor)
             if built:
@@ -676,7 +1015,7 @@ class JobService:
                 return make_context(project, case), case
         raise DomainError("context_changed", "Основания анализа изменились.")
 
-    def context(self, job: str, token: str) -> PreparedContext | None:
+    def context(self, job: str, token: str, *, external: bool = False) -> PreparedContext | None:
         with self.database.transaction() as repo:
             conn = repo.connection
             conn.row_factory = Row
@@ -691,27 +1030,71 @@ class JobService:
             if not fresh(conn, row, self.settings):
                 raise DomainError("context_changed", "Основания анализа изменились.")
             as_of = self.planning_clock()
-            text, validation = self._project_context(conn, row, as_of)
+            scoped = external and row["operation"] in external_processing.PURPOSES
+            if scoped:
+                projection = external_projection.build(conn, row, as_of)
+                text, validation = projection.text, projection.validation
+            else:
+                text, validation = self._project_context(conn, row, as_of)
             check_material(json.loads(text))
-            return PreparedContext(
-                row["project_id"], row["actor_id"], row["operation"], as_of, text, validation
+            prepared = PreparedContext(
+                row["project_id"],
+                row["actor_id"],
+                row["operation"],
+                as_of,
+                text,
+                validation,
+                self._dialogue_source(row),
+                job,
+                token,
+                self.clock,
+                scoped,
             )
+            if (scoped or row["operation"] in ("case_analysis", "conversation")) and conn.execute(
+                "PRAGMA user_version"
+            ).fetchone()[0] >= 42:
+                grant = external_processing.evidence(conn, prepared)
+                if grant is not None:
+                    return replace(prepared, pinned_grant=external_processing.seal(grant))
+            return prepared
+
+    @staticmethod
+    def _dialogue_source(row) -> tuple[str, str] | None:
+        if row["operation"] != "conversation":
+            return None
+        payload = json.loads(row["input"])
+        if _group_period(payload) or "mentor_overview" in payload:
+            return None
+        return payload["thread_id"], payload["source_id"]
 
     def _matches_projection(self, conn: Connection, row: Row, prepared: PreparedContext) -> bool:
         if (row["project_id"], row["actor_id"], row["operation"]) != (
             prepared.project_id,
             prepared.actor_id,
             prepared.operation,
-        ):
+        ) or self._dialogue_source(row) != prepared.dialogue_source:
             return False
         try:
-            projected, _ = self._project_context(conn, row, prepared.as_of)
-        except DomainError:
+            if prepared.job_id != row["id"] or prepared.token != row["attempt_token"]:
+                return False
+            if prepared.scoped:
+                projected = external_projection.build(conn, row, prepared.as_of).text
+            else:
+                projected, _ = self._project_context(conn, row, prepared.as_of)
+        except (DomainError, KeyError, TypeError, ValueError):
             return False
         return projected == prepared.text
 
     def authorize_dispatch(
-        self, job: str, token: str, call: str, prepared: PreparedContext, *, repair: bool
+        self,
+        job: str,
+        token: str,
+        call: str,
+        prepared: PreparedContext,
+        *,
+        repair: bool,
+        local: bool = False,
+        external_admission: Callable[[Connection, PreparedContext], bool] | None = None,
     ) -> bool:
         """Consume a reservation's single local send authorization in a short transaction."""
         with self.database.transaction(write=True) as repo:
@@ -734,6 +1117,35 @@ class JobService:
             if row is not None and not self._matches_projection(conn, row, prepared):
                 self._end(conn, job, "stale", "context_changed", now)
                 row = None
+            if (
+                row is not None
+                and local
+                and (prepared.scoped or external_processing.binding(conn, job))
+            ):
+                self._end(conn, job, "stale", "context_changed", now)
+                row = None
+            if row is not None and not local and "mentor_overview" in json.loads(row["input"]):
+                self._end(conn, job, "failed", "ai_unavailable", now)
+                row = None
+            if row is not None and not local:
+                try:
+                    # The callback can veto a positive local decision. It cannot
+                    # invent rights over a group, another author, or a revision.
+                    group = _group_period(json.loads(row["input"]))
+                    grant = external_processing.evidence(conn, prepared)
+                    admitted = (
+                        external_admission is not None
+                        and (not group or grant is not None)
+                        and external_admission(conn, prepared) is True
+                    )
+                    admitted = admitted and external_processing.matches(
+                        conn, prepared, grant, save=True
+                    )
+                except Exception:
+                    admitted = False
+                if not admitted:
+                    self._end(conn, job, "failed", "ai_unavailable", now)
+                    row = None
             now = self.clock()
             if row is None or row["lease_until"] <= now:
                 conn.execute(
@@ -743,6 +1155,56 @@ class JobService:
                 return False
             conn.execute("UPDATE ai_usage SET outcome='dispatch_authorized' WHERE id=?", (call,))
             return True
+
+    def _handoff_current(self, conn: Connection, prepared: PreparedContext) -> bool:
+        if not self.settings.case_ai_available() or not prepared.job_id:
+            return False
+        row = self._get(conn, prepared.job_id)
+        return bool(
+            row
+            and row["state"] == "running"
+            and row["attempt_token"] == prepared.token
+            and row["lease_until"] > self.clock()
+            and fresh(conn, row, self.settings)
+            and external_processing.matches(
+                conn, prepared, external_processing.evidence(conn, prepared)
+            )
+            and row["lease_until"] > self.clock()
+        )
+
+    def begin_handoff(self, call: str, prepared: PreparedContext) -> bool:
+        """Order revocation and one final local permit. Never hold the lock over a send."""
+        with self.database.transaction(write=True) as repo:
+            conn = repo.connection
+            conn.row_factory = Row
+            usage = conn.execute(
+                """SELECT job_id FROM ai_usage WHERE id=? AND attempt_token=?
+                   AND (job_id=? OR job_id IS NULL) AND completed_at IS NULL
+                   AND outcome='dispatch_authorized'""",
+                (call, prepared.token, prepared.job_id),
+            ).fetchone()
+            if not usage:
+                return False
+            if usage[0] and self._handoff_current(conn, prepared):
+                conn.execute("UPDATE ai_usage SET outcome='handoff_started' WHERE id=?", (call,))
+                return True
+            # This reservation is still unconsumed. A concurrent cancellation,
+            # removal or authority change won the race before provider entry.
+            now = self.clock()
+            conn.execute(
+                "UPDATE ai_usage SET completed_at=?,outcome='not_sent' WHERE id=?", (now, call)
+            )
+            if usage[0]:
+                row = self._get(conn, usage[0])
+                if row and row["state"] == "running" and row["attempt_token"] == prepared.token:
+                    self._end(conn, row["id"], "stale", "context_changed", now)
+            return False
+
+    def handoff_current(self, prepared: PreparedContext) -> bool:
+        """Cooperative cancellation signal for work already handed to the adapter."""
+        with self.database.transaction() as repo:
+            repo.connection.row_factory = Row
+            return self._handoff_current(repo.connection, prepared)
 
     def reserve(
         self, job: str, token: str, repair: bool, *, prepared: PreparedContext | None = None
@@ -765,9 +1227,11 @@ class JobService:
                 (job, token, purpose),
             ).fetchone():
                 return None
-            if daily_reserved_calls(conn, now) >= self.settings.hako_daily_requests:
+            if not self._budget_available(conn, row, now):
                 if repair and prepared is not None:
-                    if not self._matches_projection(conn, row, prepared):
+                    if not self._matches_projection(
+                        conn, row, prepared
+                    ) or not external_processing.current_receipt(conn, job):
                         self._end(conn, job, "stale", "context_changed", self.clock())
                         return None
                     now = self.clock()
@@ -778,12 +1242,22 @@ class JobService:
                 self._end(conn, job, "failed", "ai_budget_exhausted", now)
                 return None
             call_id = str(uuid4())
-            conn.execute(
-                """INSERT INTO ai_usage
-                   (id, job_id, attempt_token, purpose, reserved_at, conversation)
-                   VALUES (?, ?, ?, ?, ?, ?)""",
-                (call_id, job, token, purpose, now, row["operation"] == "conversation"),
-            )
+            reservation = (call_id, job, token, purpose, now, row["operation"] == "conversation")
+            if conn.execute("PRAGMA user_version").fetchone()[0] >= 33:
+                conn.execute(
+                    """INSERT INTO ai_usage
+                       (id,job_id,attempt_token,purpose,reserved_at,conversation,
+                        charged_project_id,charged_actor_id,charged_defense)
+                       VALUES (?,?,?,?,?,?,?,?,?)""",
+                    (*reservation, row["project_id"], row["actor_id"], _defense_job(row)),
+                )
+            else:
+                conn.execute(
+                    """INSERT INTO ai_usage
+                       (id,job_id,attempt_token,purpose,reserved_at,conversation)
+                       VALUES (?,?,?,?,?,?)""",
+                    reservation,
+                )
             if repair:
                 conn.execute("UPDATE ai_jobs SET repair_used=1 WHERE id=?", (job,))
             return call_id
@@ -830,6 +1304,7 @@ class JobService:
         notes: list[str] | None = None,
         retry: bool = False,
         prepared: PreparedContext | None = None,
+        external_admission: Callable[[Connection, PreparedContext], bool] | None = None,
     ) -> bool:
         with self.database.transaction(write=True) as repo:
             conn = repo.connection
@@ -839,6 +1314,27 @@ class JobService:
             if row is None:
                 return False
             if prepared is not None and not self._matches_projection(conn, row, prepared):
+                self._end(conn, job, "stale", "context_changed", now)
+                return False
+            if prepared is not None and external_admission is not None:
+                try:
+                    admitted = external_admission(conn, prepared) is True
+                except Exception:
+                    admitted = False
+                if not admitted:
+                    self._end(conn, job, "stale", "context_changed", now)
+                    return False
+            needs_receipt = (
+                external_processing.binding(conn, job) is not None
+                or external_admission is not None
+                or (prepared is not None and prepared.scoped and result is not None)
+            )
+            if needs_receipt and (
+                prepared is None
+                or not external_processing.matches(
+                    conn, prepared, external_processing.evidence(conn, prepared)
+                )
+            ):
                 self._end(conn, job, "stale", "context_changed", now)
                 return False
             if row["lease_until"] <= self.clock():
@@ -853,7 +1349,15 @@ class JobService:
                 if row["operation"] == "conversation":
                     if result is None or prepared is None:
                         return False
-                    hako_dialogue.publish_answer(conn, row, result, now)
+                    payload = json.loads(row["input"])
+                    if "mentor_overview" in payload:
+                        from backend.services import mentor_overview
+
+                        mentor_overview.publish(conn, row, result)
+                    elif _group_period(payload):
+                        discussion_dialogue.publish_answer(conn, row, result, now)
+                    else:
+                        hako_dialogue.publish_answer(conn, row, result, now)
                 else:
                     self._proposal(conn, row, result, notes or [], now)
                 self._end(conn, job, "succeeded", None, now)

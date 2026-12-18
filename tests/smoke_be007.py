@@ -138,7 +138,7 @@ def fake_callback(db, inspect_work=None):
         if inspect_work:
             inspect_work("hako_queued", lead, result.split("/results/")[0])
         fake = CriticalFake()
-        worker = Worker(JobService(worker_db, settings), fake)
+        worker = Worker.for_local_provider(JobService(worker_db, settings), fake)
         for _ in range(10):
             assert run(worker)
             status = require(lead.get(result + "/critical-review"), 200)

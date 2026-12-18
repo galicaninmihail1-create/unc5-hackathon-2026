@@ -7,7 +7,7 @@ Baseline: OPENAPI_BE-008_FINAL.json, API.md from user materials. Actual contract
 | Conversations | list allowed threads, page history, send message, task context | actual actor from session; team/private/group ACL, cursor and idempotency |
 | Questions | list pending, respond free text or allowlisted option, snooze | recipient only, current source/version, no implied consent |
 | Personal memory | list, propose, accept/reject/edit/delete | owner, consent, provenance, no shared projection |
-| Groups | create with members, update membership, read, propose close, archive, reopen | active participant may create, Hako initiative requires TL consent, archive TL decision, separate membership epoch; no task completion side effect |
+| Groups | create proposal, invitations/decisions, scoped history, close/archive, reopen | two explicit independent consents for creation/reopening, unanimous close, separate membership periods and moderation hold; no task completion side effect |
 | Diagnostics/tools | record attempt, report accessible resource, choose help | scoped to task/actor, declared vs verified, no external credentials |
 | Packages | request/status/list/download/regenerate | source and rights revision, stale status, safe manifest, scoped download |
 | Defense | format proposal/decision, materials, practice | TL/authorized approval, personal practice private, BE011 |

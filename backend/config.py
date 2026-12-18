@@ -30,6 +30,24 @@ def _integer(name: str, default: int, lower: int, upper: int) -> int:
     return default
 
 
+def discussion_ttl_seconds() -> int:
+    """R-03 deadline for new ballots. Existing deadlines remain immutable."""
+    return _integer("HAKAI_DISCUSSION_TTL_SECONDS", 24 * 60 * 60, 1, 2**31 - 1)
+
+
+def _optional_budget(name: str) -> int | None:
+    value = os.getenv(name, "").strip()
+    if not value:
+        return None
+    try:
+        limit = int(value)
+    except ValueError:
+        limit = -1
+    if not 0 <= limit <= 100000:
+        raise ValueError(f"{name} must be empty or an integer between 0 and 100000")
+    return limit
+
+
 @dataclass(frozen=True)
 class Settings:
     database_path: str = str(ROOT / "backend/database/unc5.sqlite3")
@@ -41,9 +59,15 @@ class Settings:
     hako_enabled: bool = False
     hako_model: str = "GigaChat-2"
     hako_daily_requests: int = 20
+    hako_project_daily_requests: int | None = None
+    hako_actor_daily_requests: int | None = None
     hako_queue_limit: int = 50
     hako_concurrency: int = 1
     hako_max_attempts: int = 3
+    hako_review_interval_seconds: int = 300
+    hako_defense_audit_lead_seconds: int = 3600
+    hako_defense_critical_seconds: int = 900
+    hako_risk_review_minutes: tuple[int, ...] = (60, 180, 360, 1440, 30)
 
     def case_ai_available(self) -> bool:
         return self.hako_enabled and not self.ai_disabled and self.gigachat_free_quota_confirmed
@@ -76,9 +100,24 @@ class Settings:
             hako_enabled=os.getenv("HAKO_ENABLED", "false").strip().lower() == "true",
             hako_model=(os.getenv("GIGACHAT_MODEL") or cls.hako_model).strip() or cls.hako_model,
             hako_daily_requests=_integer("HAKO_DAILY_REQUESTS", 20, 0, 100000),
+            hako_project_daily_requests=_optional_budget("HAKO_PROJECT_DAILY_REQUESTS"),
+            hako_actor_daily_requests=_optional_budget("HAKO_ACTOR_DAILY_REQUESTS"),
             hako_queue_limit=_integer("HAKO_QUEUE_LIMIT", 50, 1, 1000),
             hako_concurrency=_integer("HAKO_CONCURRENCY", 1, 1, 8),
             hako_max_attempts=_integer("HAKO_MAX_ATTEMPTS", 3, 1, 3),
+            hako_review_interval_seconds=_integer("HAKO_REVIEW_INTERVAL_SECONDS", 300, 30, 3600),
+            hako_defense_audit_lead_seconds=_integer(
+                "HAKO_DEFENSE_AUDIT_LEAD_SECONDS", 3600, 60, 86400
+            ),
+            hako_defense_critical_seconds=_integer("HAKO_DEFENSE_CRITICAL_SECONDS", 900, 60, 86400),
+            hako_risk_review_minutes=tuple(
+                _integer(f"HAKO_REVIEW_{key}_MINUTES", value, 1, 10080)
+                for key, value in zip(
+                    ("SHORT", "MEDIUM", "WEEK", "LONG", "FINAL"),
+                    cls.hako_risk_review_minutes,
+                    strict=True,
+                )
+            ),
             gigachat_free_quota_confirmed=(
                 os.getenv("GIGACHAT_FREE_QUOTA_CONFIRMED", "false").strip().lower() == "true"
             ),

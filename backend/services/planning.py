@@ -3,23 +3,32 @@
 import json
 from collections import defaultdict
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime
 from sqlite3 import Connection
 from time import time
-from uuid import uuid4
+from uuid import UUID, uuid4
 
-from backend.api.execution_models import BlockerWrite, ResolveBlocker, TransitionWrite
+from backend.api.execution_models import (
+    BlockerWrite,
+    ProblemObservation,
+    ResolveBlocker,
+    TransitionWrite,
+)
 from backend.api.lobby_models import EventDetails
 from backend.api.plan_models import ApprovePlan, DraftWrite, PlanContent, PlannedTask, PlanTask
 from backend.api.result_models import EvidenceWrite, ResultWrite, ReviewWrite
 from backend.api.verification_models import CriticalDecisionWrite
 from backend.config import Settings
+from backend.database.defense import project_completed
+from backend.database.execution import identity_table
+from backend.database.governance import own_project
 from backend.database.launch import candidate_case_id, effective_case_id, participants
 from backend.database.membership import active_role, record_event
+from backend.database.mentor import review_source
 from backend.database.planning import basis, decode_plan, plan_version
 from backend.database.store import Database, Repository, encode
-from backend.services import task_results
+from backend.services import governance_policy, task_results
 from backend.services.assignments import assign, assignment_view, assignments
 from backend.services.auth import unauthenticated, user_for_session
 from backend.services.coverage import accept_gaps
@@ -30,7 +39,7 @@ from backend.services.critical_review import (
     validate_signed,
 )
 from backend.services.errors import DomainError, not_found
-from backend.services.hako_jobs import operation_state
+from backend.services.hako_jobs import JobService, operation_state
 from backend.services.hako_public import public_error
 from backend.services.launch import check_version, requirements
 from backend.services.plan_calendar import utc_now
@@ -45,6 +54,7 @@ from backend.services.task_execution import (
     availability_actions,
     effective_status,
     manual_blockers,
+    observe_problem,
     project_execution,
     record_task_change,
     resolve_blocker,
@@ -65,7 +75,7 @@ def _require_basis(conn: Connection, project: str) -> dict:
 
 
 def _validate(
-    conn: Connection, project: str, current: dict, plan: PlanContent, as_of: datetime
+    conn: Connection, project: str, current: dict, plan: PlanContent, as_of: datetime | None
 ) -> dict:
     return validate_plan(
         plan,
@@ -75,6 +85,7 @@ def _validate(
         mentor_reviewers=frozenset(current["mentor_reviewer_ids"]),
         requirements_revision_id=current["requirements_id"],
         as_of=as_of,
+        own=own_project(conn, project),
     )
 
 
@@ -132,7 +143,7 @@ def write_draft(
     source: str = "manual",
     replace_draft: bool = False,
 ) -> dict:
-    require_lead(conn, project, actor)
+    governance_policy.require_preparation(conn, project, actor)
     head = plan_version(conn, project)
     if head and head["state"] == "approved":
         raise DomainError("working_plan_exists", "Рабочий план уже утверждён.")
@@ -166,11 +177,11 @@ def _task_record(task: PlanTask, project: str, author: str) -> dict:
             "milestone_id",
         },
     )
+    start = task.planned_start or min((part.start for part in task.work_intervals), default=None)
+    end = task.planned_end or max((part.end for part in task.work_intervals), default=None)
     data.update(
-        planned_start=(
-            task.planned_start or min(part.start for part in task.work_intervals)
-        ).isoformat(),
-        planned_end=(task.planned_end or max(part.end for part in task.work_intervals)).isoformat(),
+        planned_start=start.isoformat() if start else None,
+        planned_end=end.isoformat() if end else None,
         status="todo",
         version=1,
         sprint_id=None,
@@ -256,6 +267,13 @@ def _working_tasks(conn: Connection, project: str) -> list[dict]:
             ended_collaborators[task_id].append(member)
         else:
             collaborators[task_id].append(member)
+    reviewers = {
+        task: (member, rev)
+        for task, member, rev in conn.execute(
+            f"SELECT task_id,member_id,revision FROM {review_source(conn)} WHERE project_id=?",
+            (project,),
+        )
+    }
     tasks = []
     for raw, plan_id, local_id, point in conn.execute(
         """SELECT t.data,p.plan_id,p.local_id,p.milestone_id
@@ -264,6 +282,15 @@ def _working_tasks(conn: Connection, project: str) -> list[dict]:
         (project,),
     ):
         task = json.loads(raw)
+        reviewer, revision = reviewers.get(task["id"], (None, 0))
+        task["reviewer_unavailable"] = bool(
+            not reviewer
+            and (
+                task["reviewer_membership_id"]
+                or any(e["kind"] == "reviewer_changed" for e in task["history"])
+            )
+        )
+        task["reviewer_membership_id"], task["reviewer_revision"] = reviewer, revision
         task = assignment_view(task, links.get(task["id"])) | {
             "local_id": local_id,
             "plan_id": plan_id,
@@ -309,6 +336,8 @@ def _review_tasks(conn: Connection, project: str, approved: dict, current: dict 
 
 def _public_task(task: dict, restricted: bool = False) -> dict:
     internal = {
+        "reviewer_revision",
+        "reviewer_unavailable",
         "current_result",
         "team_size_for_review",
         "result_basis",
@@ -325,6 +354,85 @@ def _public_task(task: dict, restricted: bool = False) -> dict:
         public.pop("result", None)
         public["history"] = _visible_history(task["history"], restricted=True)
     return public
+
+
+def _review_blocker(blocker: dict, visible: set[str]) -> dict:
+    if blocker.get("related_task_id") not in visible:
+        return blocker | {"related_task_id": None, "prerequisite_status": None}
+    return blocker
+
+
+def _review_history(history: list[dict], visible: set[str]) -> list[dict]:
+    return [
+        event
+        | {
+            "links": [
+                link
+                for link in event.get("links", [])
+                if link["kind"] not in {"related_task", "dependent_task"} or link["id"] in visible
+            ]
+        }
+        for event in history
+    ]
+
+
+def _review_card(card: dict, visible: set[str]) -> dict:
+    """Project both current reads and previously recorded write receipts."""
+    if card["id"] not in visible:
+        raise not_found("Задача рабочего плана")
+    execution = card["execution"]
+    for field in ("depends_on", "unmet_dependency_ids"):
+        card[field] = [ref for ref in card[field] if ref in visible]
+    card["milestone_id"] = None
+    card["history"] = _review_history(card["history"], visible)
+    card["execution"] = execution | {
+        "downstream_task_ids": [ref for ref in execution["downstream_task_ids"] if ref in visible],
+        "blockers": [_review_blocker(b, visible) for b in execution["blockers"]],
+    }
+    for detail in (*card["impact"]["reasons"], *card.get("actions", {}).values()):
+        if detail.get("dependency_id") not in visible:
+            detail.pop("dependency_id", None)
+        detail.pop("requirement_ids", None)
+    return card
+
+
+def _assigned_reviews(conn: Connection, project: str, member: str) -> set[str]:
+    return {
+        row[0]
+        for row in conn.execute(
+            f"SELECT task_id FROM {review_source(conn)} WHERE project_id=? AND member_id=?",
+            (project, member),
+        )
+    }
+
+
+def _mentor_plan(tasks: list[dict], member: str, team: bool) -> dict:
+    assigned = {task["id"] for task in tasks if task["reviewer_membership_id"] == member}
+    cards = [
+        _public_task(task, task["id"] not in assigned)
+        if team
+        else _review_card(_public_task(task), assigned)
+        for task in tasks
+        if team or task["id"] in assigned
+    ]
+    # Raw plan versions contain other members' skills and availability.
+    return {
+        "ready_for_planning": False,
+        "passport_id": None,
+        "candidate_case_version_id": None,
+        "effective_case_version_id": None,
+        "draft": None,
+        "approved": None,
+        "validation_status": "not_validated",
+        "generation": {"state": "not_requested", "job_id": None},
+        "needs_review": False,
+        "impact": None,
+        "ready_for_execution": False,
+        "task_count": len(cards),
+        "tasks": cards,
+        "milestones": [],
+        "validation": None,
+    }
 
 
 def _visible_history(history: list[dict], *, restricted: bool) -> list[dict]:
@@ -417,7 +525,7 @@ class PlanningService:
     def validate(self, project: str, actor: str, expected: int) -> dict:
         with self.database.transaction() as repo:
             conn = repo.connection
-            require_lead(conn, project, actor)
+            governance_policy.require_preparation(conn, project, actor)
             draft = plan_version(conn, project, state="draft")
             if draft is None:
                 raise not_found("Черновик плана")
@@ -429,10 +537,25 @@ class PlanningService:
                 conn, project, current, PlanContent.model_validate(draft["data"]), self.clock()
             )
 
-    def approve(self, project: str, actor: str, key: str, body: ApprovePlan) -> dict:
-        with self.database.transaction(write=True) as repo:
+    def approve(
+        self,
+        project: str,
+        actor: str,
+        key: str,
+        body: ApprovePlan,
+        *,
+        governance_repo: Repository | None = None,
+    ) -> dict:
+        transaction = (
+            nullcontext(governance_repo)
+            if governance_repo
+            else self.database.transaction(write=True)
+        )
+        with transaction as repo:
             conn = repo.connection
-            require_lead(conn, project, actor)
+            if governance_repo is None:
+                require_lead(conn, project, actor)
+                governance_policy.require_direct(conn, project, actor)
             payload = body.model_dump_json(
                 exclude=set() if body.accepted_gap_ids else {"accepted_gap_ids"}
             )
@@ -497,8 +620,168 @@ class PlanningService:
             )
             return approved
 
+    def change_reviewer(self, repo: Repository, project: str, actor: str, payload: dict) -> str:
+        conn = repo.connection
+        task_id, target = payload["task_id"], payload["reviewer_membership_id"]
+        task = _require_working_task(conn, project, task_id)
+        if task["version"] != payload["expected_version"]:
+            raise DomainError("version_conflict", "Обновите версию задачи.")
+        previous = task["reviewer_membership_id"]
+        if previous == target:
+            raise DomainError("version_conflict", "Назначение уже изменилось.")
+        if target and not task_results.independent_reviewer(
+            task | {"reviewer_membership_id": target}, target, task["current_result"]
+        ):
+            raise DomainError(
+                "independent_reviewer_required", "Проверяющий не должен быть исполнителем."
+            )
+        record = repo.get("tasks", task_id)
+        record["reviewer_membership_id"] = target
+        record_task_change(
+            repo,
+            record,
+            actor,
+            "reviewer_changed",
+            now(),
+            previous_work_status=record["status"],
+            reason=payload["reason"],
+            links=[{"kind": "membership", "id": m} for m in (previous, target) if m],
+        )
+        if previous:
+            conn.execute(
+                """DELETE FROM notifications WHERE project_id=? AND membership_id=?
+                   AND task_id=? AND kind='review_requested'""",
+                (project, previous, task_id),
+            )
+        conn.execute(
+            """UPDATE ai_jobs SET state='stale',error_code='context_changed',finished_at=?,
+               lease_until=NULL,attempt_token=NULL WHERE project_id=? AND operation='result_review'
+               AND json_extract(input,'$.task_id')=? AND state IN ('queued','running')""",
+            (time(), project, task_id),
+        )
+        return task_id
+
+    def reassign(
+        self, repo: Repository, project: str, actor: str, payload: dict, decision_id: str
+    ) -> str:
+        conn = repo.connection
+        task_id, target = payload["task_id"], payload["recipient_id"]
+        task = _require_working_task(conn, project, task_id)
+        if task["version"] != payload["expected_version"]:
+            raise DomainError("version_conflict", "Обновите версию задачи.")
+        status = task["execution"]["work_status"]
+        if (
+            target == task["reviewer_membership_id"]
+            or target in task["additional_assignee_membership_ids"]
+        ):
+            raise DomainError(
+                "invalid_assignee", "Сохраните независимость и уникальность назначения."
+            )
+        if status not in {"todo", "in_progress", "deferred"}:
+            raise DomainError("invalid_transition", "Назначение для текущего статуса недоступно.")
+        row = conn.execute(
+            "SELECT version FROM task_assignments WHERE task_id=?", (task_id,)
+        ).fetchone()
+        assign(
+            conn,
+            project,
+            actor,
+            task_id,
+            target,
+            row[0] if row else 0,
+            governance_decision=decision_id,
+        )
+        record_task_change(
+            repo,
+            repo.get("tasks", task_id),
+            actor,
+            "responsibility_changed",
+            now(),
+            previous_work_status=status,
+            reason=payload["reason"],
+            links=[{"kind": "membership", "id": target}],
+            previous_status=task["status"],
+            new_status=task["status"],
+        )
+        return task_id
+
+    def reschedule(self, repo: Repository, project: str, actor: str, payload: dict) -> str:
+        conn = repo.connection
+        task_id = payload["task_id"]
+        task = _require_working_task(conn, project, task_id)
+        if task["version"] != payload["expected_version"]:
+            raise DomainError("version_conflict", "Обновите версию задачи.")
+        status = task["execution"]["work_status"]
+        if status not in {"todo", "deferred"}:
+            raise DomainError("invalid_transition", "Календарь текущей задачи уже зафиксирован.")
+        approved = plan_version(conn, project, state="approved")
+        current = _require_basis(conn, project)
+        if approved["basis"] != current:
+            raise DomainError("plan_stale", "Сначала актуализируйте основания плана.")
+
+        calendar_fields = ("planned_start", "planned_end", "deadline", "work_intervals")
+        patch = {key: payload[key] for key in calendar_fields}
+        from backend.services import replanning
+
+        _, _, _, plan, _ = replanning._live(conn, project)
+        live = {
+            item["local_id"]: item
+            for item in _working_tasks(conn, project)
+            if item["plan_id"] == approved["id"]
+        }
+        for item in plan["tasks"]:
+            stored = live[item["local_id"]]
+            item.update({key: stored.get(key) for key in calendar_fields})
+            if assignee := stored["assignee_membership_id"]:
+                item["assignee_membership_id"] = assignee
+        original = PlanContent.model_validate(plan)
+        candidate = next(item for item in plan["tasks"] if item["local_id"] == task["local_id"])
+        candidate.update(patch)
+        modified = PlanContent.model_validate(plan)
+        selected = next(item for item in modified.tasks if item.local_id == task["local_id"])
+        start = selected.planned_start or min(
+            (part.start for part in selected.work_intervals), default=None
+        )
+        if start is not None and start < self.clock():
+            raise DomainError("calendar_in_past", "Выберите будущее рабочее окно.")
+
+        before = _validate(conn, project, current, original, None)
+        after = _validate(conn, project, current, modified, None)
+        known_errors = {encode(error) for error in before["errors"]}
+        if any(
+            error.get("task_id") == selected.local_id or encode(error) not in known_errors
+            for error in after["errors"]
+        ):
+            raise DomainError(
+                "calendar_replan_invalid", "Расписание несовместимо с рабочим планом."
+            )
+        end = selected.planned_end or max(
+            (part.end for part in selected.work_intervals), default=None
+        )
+        record = repo.get("tasks", task_id)
+        record.update(patch)
+        record.update(
+            planned_start=start.isoformat() if start else None,
+            planned_end=end.isoformat() if end else None,
+        )
+        record_task_change(
+            repo,
+            record,
+            actor,
+            "calendar_replanned",
+            now(),
+            previous_work_status=status,
+            reason=payload["reason"],
+            links=[],
+            previous_status=task["status"],
+            new_status=task["status"],
+        )
+        return task_id
+
     def versions(self, project: str, limit: int, offset: int) -> list[dict]:
         with self.database.transaction() as repo:
+            if governance_policy.mentor_scope(repo.connection, project):
+                return []
             cursor = repo.connection.execute(
                 """SELECT * FROM plan_versions WHERE project_id=?
                    ORDER BY version DESC LIMIT ? OFFSET ?""",
@@ -515,6 +798,8 @@ class PlanningService:
 
     def version(self, project: str, id_: str, compare_to: str | None = None) -> dict:
         with self.database.transaction() as repo:
+            if governance_policy.mentor_scope(repo.connection, project):
+                raise not_found("Версия плана")
             result = plan_version(repo.connection, project, id_=id_)
             if not result:
                 raise not_found("Версия плана")
@@ -528,7 +813,7 @@ class PlanningService:
     def state(self, project: str, settings: Settings, actor: str | None = None) -> dict:
         with self.database.transaction() as repo:
             conn = repo.connection
-            member, role = _acting_member(conn, project, actor) if actor else (None, None)
+            mentor = governance_policy.mentor_scope(conn, project, actor)
             current = basis(conn, project)
             draft = plan_version(conn, project, state="draft")
             approved = plan_version(conn, project, state="approved")
@@ -537,7 +822,38 @@ class PlanningService:
             tasks, impact = (
                 _review_tasks(conn, project, approved, current) if approved else ([], None)
             )
+            if mentor:
+                result = _mentor_plan(
+                    tasks,
+                    mentor.member,
+                    mentor.team or bool({"responsibility", "replan", "plan"} & mentor.actions),
+                )
+                if (
+                    draft
+                    and "plan" in mentor.actions
+                    and (not approved or draft["version"] > approved["version"])
+                ):
+                    # A human approving the proposed plan can see the proposal,
+                    # never the underlying individual skill and availability records.
+                    stale = draft["basis"] != current
+                    draft["basis"]["skill_revisions"] = {}
+                    draft["validation"]["workload"] = []
+                    result.update(
+                        draft=draft,
+                        needs_review=stale,
+                        validation_status="stale" if stale else draft["validation"]["status"],
+                    )
+                return result
+            needs_review = needs_review or bool(impact and impact["needs_review"])
             validation = visible["validation"] if visible else None
+            if approved and current and not needs_review:
+                from backend.services import replanning
+
+                if replanning.latest(conn, project)[0]:
+                    _, _, _, live, _ = replanning._live(conn, project)
+                    validation = _validate(
+                        conn, project, current, PlanContent.model_validate(live), None
+                    )
             return {
                 "ready_for_planning": current is not None,
                 "passport_id": current["passport_id"] if current else None,
@@ -555,12 +871,7 @@ class PlanningService:
                 "task_count": len(tasks)
                 if approved
                 else (len(draft["data"]["tasks"]) if draft else 0),
-                "tasks": [
-                    _public_task(
-                        task, role == "mentor" and task["reviewer_membership_id"] != member
-                    )
-                    for task in tasks
-                ],
+                "tasks": [_public_task(task) for task in tasks],
                 "milestones": _working_milestones(conn, project, approved["id"], tasks)
                 if approved
                 else [],
@@ -592,28 +903,139 @@ class PlanningService:
             member, role = _acting_member(conn, project, actor)
             task = _require_working_task(conn, project, task_id)
             actions = working_actions(conn, project, task, member, role, self.settings)
-            return _public_task(
+            card = _public_task(
                 task, role == "mentor" and task["reviewer_membership_id"] != member
             ) | {"actions": actions}
+            mentor = (
+                governance_policy.mentor_scope(conn, project, actor) if role == "mentor" else None
+            )
+            if mentor and not mentor.team:
+                return _review_card(card, _assigned_reviews(conn, project, member))
+            return card
 
     def blockers(self, project: str, actor: str, task_id: str) -> list[dict]:
         with self.database.transaction() as repo:
             conn = repo.connection
-            _acting_member(conn, project, actor)
+            mentor = governance_policy.mentor_scope(conn, project, actor)
             task = _require_working_task(conn, project, task_id)
+            if mentor and not mentor.team and task["reviewer_membership_id"] != mentor.member:
+                raise not_found("Задача рабочего плана")
             manual = manual_blockers(conn, project, task_id=task_id, active_only=False)
-            return manual + [
+            blockers = manual + [
                 blocker
                 for blocker in task["execution"]["blockers"]
                 if blocker["source"] == "server"
             ]
+            if mentor and not mentor.team:
+                visible = _assigned_reviews(conn, project, mentor.member)
+                return [_review_blocker(b, visible) for b in blockers]
+            return blockers
+
+    def problem_episode(self, project: str, actor: str, task_id: str, episode: str) -> dict:
+        with self.database.transaction() as repo:
+            conn = repo.connection
+            governance_policy.require_team_view(conn, project, actor)
+            task = _require_working_task(conn, project, task_id)
+            identity = identity_table(conn, project)
+            row = conn.execute(
+                f"""SELECT i.canonical_id,i.episode_id,r.previous_id,NOT EXISTS (
+                       SELECT 1 FROM {identity} alias JOIN task_blockers b2 ON b2.id=alias.id
+                       WHERE alias.project_id=b.project_id AND alias.episode_id=i.episode_id
+                       AND b2.resolved_at IS NULL
+                   ) FROM task_blockers b JOIN {identity} i ON i.id=b.id
+                   LEFT JOIN problem_recurrences r ON r.episode_id=i.episode_id
+                   WHERE b.id=? AND b.project_id=? AND b.task_id=? AND b.plan_id=?""",
+                (episode, project, task_id, task["plan_id"]),
+            ).fetchone()
+            if row is None:
+                raise not_found("Рабочая проблема")
+            return {
+                "episode_id": row[1],
+                "canonical_id": row[0],
+                "previous_id": row[2],
+                "resolved": bool(row[3]),
+            }
+
+    def direction_evidence(self, project: str, actor: str, token: str | None) -> list[dict]:
+        with self.database.transaction() as repo:
+            conn = repo.connection
+            if user_for_session(conn, token).id != actor:
+                raise unauthenticated()
+            member, role = _acting_member(conn, project, actor)
+            plan = plan_version(conn, project, state="approved")
+            if role == "mentor" or plan is None:
+                return []
+            tasks, _ = _review_tasks(conn, project, plan, basis(conn, project))
+            return confirmed_directions(conn, tasks, member)
+
+    def mentor_summary(
+        self,
+        project: str,
+        actor: str,
+        task_id: str | None,
+        token: str,
+        *,
+        jobs: JobService | None = None,
+        expected_basis: str | None = None,
+        key: str | None = None,
+    ) -> dict:
+        from backend.services import mentor_overview
+
+        with self.database.transaction(write=True) as repo:
+            conn = repo.connection
+            if user_for_session(conn, token).id != actor:
+                raise unauthenticated()
+            review = mentor_overview.Review(conn, project, actor, task_id)
+            actions = []
+            if task_id is not None:
+                task = review.tasks[0]
+                if task["execution"]["work_status"] == "review" and task["current_result"]:
+                    actions = [
+                        action
+                        for action in ("record_review", "record_critical_review")
+                        if authorized_action(task, review.key[1], "mentor", action)
+                    ]
+            view = self._mentor_projection(review.tasks, "task" if task_id else "team", actions)
+            if project_completed(conn, project):
+                if jobs:
+                    raise DomainError("project_completed", "Рабочий этап проекта завершён.")
+                return view
+            if jobs and review.basis != expected_basis:
+                raise DomainError("context_changed", "Основание сводки изменилось.")
+            review.store("requested")
+            if jobs:
+                review.enqueue(jobs, key=key)
+            return view | {"overview": review.view()}
+
+    @staticmethod
+    def _mentor_projection(tasks: list[dict], scope: str, actions: list[str]) -> dict:
+        return {
+            "scope": scope,
+            "items": [
+                {key: task[key] for key in ("title", "expected_result", "status", "version")}
+                | {"task_id": task["id"]}
+                for task in tasks
+            ],
+            "source_refs": [
+                {
+                    "task_id": task["id"],
+                    "version": task["version"],
+                    "criterion_ids": [criterion["id"] for criterion in task["criteria"]],
+                }
+                for task in tasks
+            ],
+            "allowed_actions": actions,
+        }
 
     def history(
         self, project: str, actor: str, task_id: str, limit: int, offset: int
     ) -> list[dict]:
         with self.database.transaction() as repo:
             conn = repo.connection
-            member, role = _acting_member(conn, project, actor)
+            mentor = governance_policy.mentor_scope(conn, project, actor)
+            assigned = _assigned_reviews(conn, project, mentor.member) if mentor else set()
+            if mentor and not mentor.team and task_id not in assigned:
+                return []
             row = conn.execute(
                 """SELECT t.data FROM plan_tasks p JOIN tasks t ON t.id=p.task_id
                    WHERE p.project_id=? AND p.task_id=?""",
@@ -624,8 +1046,10 @@ class PlanningService:
             task = json.loads(row[0])
             history = _visible_history(
                 task["history"],
-                restricted=role == "mentor" and task["reviewer_membership_id"] != member,
+                restricted=bool(mentor and task_id not in assigned),
             )
+            if mentor and not mentor.team:
+                history = _review_history(history, assigned)
             return list(reversed(history))[offset : offset + limit]
 
     @contextmanager
@@ -636,8 +1060,9 @@ class PlanningService:
         *,
         task_id: str | None = None,
         revision_id: str | None = None,
+        download: bool = False,
     ) -> Iterator[tuple]:
-        with self.database.transaction() as repo:
+        with self.database.transaction(write=download) as repo:
             conn = repo.connection
             member, role = _acting_member(conn, project, actor)
             revision = (
@@ -709,8 +1134,13 @@ class PlanningService:
         ):
             return task_results.evidence_views(conn, task, item, limit, offset)
 
-    def result_file(self, project: str, actor: str, revision_id: str, evidence_id: str) -> tuple:
-        with self.result_access(project, actor, revision_id=revision_id) as (conn, _, _, _, _):
+    def result_file(
+        self, project: str, actor: str, revision_id: str, evidence_id: str, token: str | None
+    ) -> tuple:
+        with self.result_access(project, actor, revision_id=revision_id, download=True) as scope:
+            conn = scope[0]
+            if user_for_session(conn, token).id != actor:
+                raise unauthenticated()
             row = conn.execute(
                 """SELECT material,content FROM task_result_evidence
                    WHERE project_id=? AND revision_id=? AND id=? AND content IS NOT NULL""",
@@ -773,6 +1203,7 @@ class PlanningService:
         task_id: str | None,
         command: TransitionWrite
         | BlockerWrite
+        | ProblemObservation
         | ResolveBlocker
         | ResultWrite
         | EvidenceWrite
@@ -784,10 +1215,12 @@ class PlanningService:
         blocker_id: str | None = None,
         revision_id: str | None = None,
         file: tuple[dict, bytes] | None = None,
+        request_scope: str | None = None,
+        verify_source: Callable[[Connection], None] | None = None,
     ) -> dict:
         if isinstance(command, TransitionWrite):
             action = command.action
-        elif isinstance(command, BlockerWrite):
+        elif isinstance(command, BlockerWrite | ProblemObservation):
             action = "add_blocker"
         elif isinstance(command, ResolveBlocker):
             action = "resolve_blocker"
@@ -805,6 +1238,7 @@ class PlanningService:
                 "blocker_id": blocker_id,
                 **({"revision_id": revision_id} if revision_id else {}),
                 **({"file": file[0]} if file else {}),
+                **({"source": request_scope} if request_scope else {}),
                 **command.model_dump(mode="json", exclude={"action"}, exclude_none=True),
             }
         )
@@ -822,6 +1256,12 @@ class PlanningService:
                 raise not_found("Редакция результата")
             if not authorized_action(task, member, role, action):
                 raise DomainError("forbidden", MESSAGES["forbidden"], 403)
+            if (
+                isinstance(command, ProblemObservation)
+                and command.relationship in {"confirmed_recurrence", "corrected_resolution"}
+                and role != "teamlead"
+            ):
+                raise DomainError("forbidden", "Требуются полномочия тимлида.", 403)
             if key:
                 replay = conn.execute(
                     """SELECT task_id,actor_id,input,result FROM task_execution_requests
@@ -833,7 +1273,12 @@ class PlanningService:
                         raise DomainError(
                             "idempotency_conflict", "Ключ использован в другом запросе."
                         )
-                    return json.loads(replay[3])
+                    receipt = json.loads(replay[3])
+                    if role == "mentor":
+                        return _review_card(receipt, _assigned_reviews(conn, project, member))
+                    return receipt
+            if verify_source:
+                verify_source(conn)
             if task["version"] != command.expected_version:
                 raise DomainError("version_conflict", "Обновите версию задачи.")
             if (
@@ -911,6 +1356,12 @@ class PlanningService:
                 blockers = manual_blockers(conn, project, task_id=task_id) + [
                     item for item in blockers if item["source"] == "server"
                 ]
+            elif isinstance(command, ProblemObservation):
+                kind, observed = observe_problem(conn, task, blocker_id, command, actor, at)
+                reason, links = command.observation, [{"kind": "blocker", "id": observed}]
+                blockers = manual_blockers(conn, project, task_id=task_id) + [
+                    item for item in blockers if item["source"] == "server"
+                ]
             elif isinstance(command, ResultWrite):
                 kind, reason = "result_created", None
                 id_ = task_results.create_revision(conn, task, member, actor, at, command)
@@ -957,9 +1408,46 @@ class PlanningService:
                 previous_status=task["status"],
                 new_status=effective_status(record["status"], blockers),
             )
-            result = PlannedTask.model_validate(
-                _public_task(_require_working_task(conn, project, task_id))
-            ).model_dump(mode="json", exclude_unset=True)
+            if conn.execute("PRAGMA user_version").fetchone()[0] >= 37 and kind in {
+                "blocker_added",
+                "blocker_recurred",
+                "blocker_reopened",
+                "blocker_resolved",
+            }:
+                from backend.services import work_support
+
+                work_support.refresh(
+                    conn,
+                    project,
+                    int(datetime.fromisoformat(at).timestamp()),
+                    circumstances={links[0]["id"]: getattr(command, "circumstance", None)},
+                )
+            elif (
+                kind in {"blocker_added", "blocker_recurred", "blocker_reopened"}
+                and task["priority"] == "critical"
+                and conn.execute("PRAGMA user_version").fetchone()[0] >= 25
+                and not project_completed(conn, project)
+            ):
+                _propose_critical_follow_up(conn, project, task, links[0]["id"], at)
+            if task["priority"] == "critical" and kind in {
+                "blocker_added",
+                "blocker_recurred",
+                "blocker_reopened",
+                "blocker_resolved",
+            }:
+                from backend.services.hako_proactive import review_critical_change
+
+                review_critical_change(
+                    conn,
+                    project,
+                    int(datetime.fromisoformat(at).timestamp()),
+                    self.settings.hako_defense_audit_lead_seconds,
+                    self.settings.hako_defense_critical_seconds,
+                )
+            card = _public_task(_require_working_task(conn, project, task_id))
+            if role == "mentor":
+                card = _review_card(card, _assigned_reviews(conn, project, member))
+            result = PlannedTask.model_validate(card).model_dump(mode="json", exclude_unset=True)
             if key:
                 conn.execute(
                     """INSERT INTO task_execution_requests
@@ -1001,3 +1489,70 @@ def _acting_member(conn: Connection, project: str, actor: str) -> tuple[str, str
         (project, actor),
     ).fetchone()
     return member[0], role
+
+
+def confirmed_directions(conn: Connection, tasks: list[dict], member: str) -> list[dict]:
+    references = []
+    for task in tasks:
+        current = task["current_result"]
+        summary = task.get("result")
+        if (
+            current
+            and current["author_membership_id"] == member
+            and summary
+            and summary["confirmation_current"]
+            and _has_independent_review(conn, task, current, member)
+        ):
+            references.append(
+                {
+                    "direction": task["direction"],
+                    "task_id": task["id"],
+                    "task_version": task["version"],
+                    "result_id": current["id"],
+                    "result_version": current["version"],
+                }
+            )
+    return references
+
+
+def _has_independent_review(conn, task, revision, member):
+    reviews = task_results.effective_reviews(task_results.review_rows(conn, revision["id"]))
+    return bool(task["criteria"]) and all(
+        (item := reviews.get(criterion["id"])) is not None
+        and item["reviewer_membership_id"] != member
+        and task_results.current_positive(conn, task, item)
+        for criterion in task["criteria"]
+    )
+
+
+def _propose_critical_follow_up(conn, project, task, blocker, at):
+    from backend.services import discussions, hako_mini
+
+    assignee = conn.execute(
+        """SELECT m.user_id,p.version FROM project_memberships m
+           JOIN plan_versions p ON p.project_id=m.project_id
+           WHERE m.project_id=? AND m.id=? AND m.state='active' AND p.id=?
+             AND m.role IN ('member','teamlead') AND p.state='approved'""",
+        (project, task["assignee_membership_id"], task["plan_id"]),
+    ).fetchone()
+    if assignee:
+        source_basis = {}
+        if conn.execute("PRAGMA user_version").fetchone()[0] >= 29:
+            source_basis = {"blocker_id": blocker, "task_version": task["version"] + 1}
+        before = conn.row_factory
+        try:
+            hako_mini.open_for_task(
+                conn,
+                project,
+                assignee[0],
+                UUID(task["id"]),
+                assignee[1],
+                scenario="critical_blocker",
+                now=datetime.fromisoformat(at),
+                **source_basis,
+            )
+            discussions.propose_critical_blocker(
+                conn, project, assignee[0], blocker, int(datetime.fromisoformat(at).timestamp())
+            )
+        finally:
+            conn.row_factory = before

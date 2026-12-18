@@ -7,7 +7,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, Header, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from backend.api.auth import CurrentUser, project_access, require_csrf, team_chat_access
+from backend.api.auth import CurrentUser, project_membership, require_csrf, team_chat_access
 from backend.api.case_models import CaseModel, RequirementInput, Version
 from backend.api.coverage_models import EvaluatedGap
 from backend.api.launch_models import Concept, ConceptsProposal, RolesContent
@@ -21,7 +21,7 @@ from backend.services.hako_public import UNAVAILABLE_MESSAGE, PublicHakoError
 
 router = APIRouter(
     prefix="/projects/{project_id}",
-    dependencies=[Depends(require_csrf), Depends(project_access)],
+    dependencies=[Depends(require_csrf), Depends(project_membership)],
     tags=["hako"],
 )
 Key = Annotated[str, Header(alias="Idempotency-Key", pattern=r"^[A-Za-z0-9._:-]{1,100}$")]

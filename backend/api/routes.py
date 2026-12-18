@@ -6,6 +6,7 @@ from typing import Annotated
 from fastapi import APIRouter, Depends, Query, Request, Response
 
 from backend.api.auth import (
+    CookieToken,
     CurrentUser,
     current_user,
     project_access,
@@ -15,11 +16,21 @@ from backend.api.auth import (
 from backend.api.auth import router as auth_router
 from backend.api.cases import router as cases_router
 from backend.api.conversations import router as conversations_router
+from backend.api.defense import router as defense_router
+from backend.api.external_processing import router as processing_router
+from backend.api.governance import router as governance_router
+from backend.api.guests import router as guest_router
 from backend.api.hako import router as hako_router
+from backend.api.hako_discussions import router as discussions_router
+from backend.api.hako_disputes import router as disputes_router
 from backend.api.hako_memory import router as memory_router
+from backend.api.hako_packages import router as packages_router
+from backend.api.hako_skills import router as skills_router
 from backend.api.launch import router as launch_router
 from backend.api.lobby import router as lobby_router
 from backend.api.memberships import router as membership_router
+from backend.api.mentor_feedback import router as mentor_feedback_router
+from backend.api.mentor_questions import router as mentor_questions_router
 from backend.api.models import (
     Artifact,
     ArtifactKind,
@@ -44,13 +55,16 @@ from backend.api.models import (
     TaskStatus,
     TaskUpdate,
 )
+from backend.api.personal_data import router as personal_data_router
 from backend.api.planning import router as planning_router
+from backend.api.practice import router as practice_router
 from backend.api.results import router as results_router
 from backend.api.sync import router as sync_router
 from backend.api.technical import router as technical_router
 from backend.api.verification import milestones as milestone_router
 from backend.api.verification import router as verification_router
 from backend.api.work import router as work_router
+from backend.api.work_support import router as work_support_router
 from backend.services.coach import CoachService
 from backend.services.errors import DomainError
 from backend.services.projects import ProjectService
@@ -112,8 +126,19 @@ def schemas() -> dict:
 
 
 @projects_router.post("/projects", response_model=Project, status_code=201, tags=["projects"])
-def create_project(body: ProjectCreate, service: Projects, user: CurrentUser) -> dict:
-    return service.create_project(body, user.id)
+def create_project(
+    body: ProjectCreate, service: Projects, user: CurrentUser, token: CookieToken
+) -> dict:
+    return service.create_project(body, user.id, token)
+
+
+@projects_router.post(
+    "/personal-projects", response_model=Project, status_code=201, tags=["projects"]
+)
+def create_personal_project(
+    body: ProjectCreate, service: Projects, user: CurrentUser, token: CookieToken
+) -> dict:
+    return service.create_project(body, user.id, token, own=True)
 
 
 @projects_router.get("/projects", response_model=list[Project], tags=["projects"])
@@ -131,14 +156,33 @@ def get_project(project_id: str, service: Projects) -> dict:
     return service.get_project(project_id)
 
 
-@project_router.patch("", response_model=Project, tags=["projects"])
-def update_project(project_id: str, body: ProjectUpdate, service: Projects) -> dict:
-    return service.update_project(project_id, body)
+def can_administer_project(
+    project_id: str, service: Projects, user: CurrentUser, token: CookieToken
+) -> None:
+    service.require_admin(project_id, user.id, token)
 
 
-@project_router.delete("", status_code=204, tags=["projects"])
-def delete_project(project_id: str, service: Projects) -> Response:
-    service.delete_project(project_id)
+@projects_router.patch(
+    "/projects/{project_id}",
+    response_model=Project,
+    tags=["projects"],
+    dependencies=[Depends(can_administer_project)],
+)
+def update_project(
+    project_id: str,
+    body: ProjectUpdate,
+    service: Projects,
+    user: CurrentUser,
+    token: CookieToken,
+) -> dict:
+    return service.update_project(project_id, user.id, token, body)
+
+
+@projects_router.delete("/projects/{project_id}", status_code=204, tags=["projects"])
+def delete_project(
+    project_id: str, service: Projects, user: CurrentUser, token: CookieToken
+) -> Response:
+    service.delete_project(project_id, user.id, token)
     return Response(status_code=204)
 
 
@@ -294,11 +338,14 @@ def coach_history(project_id: str, service: Coach) -> list[dict]:
 projects_router.include_router(project_router)
 router.include_router(projects_router)
 router.include_router(auth_router)
+router.include_router(guest_router)
 router.include_router(membership_router)
 router.include_router(lobby_router)
 router.include_router(cases_router)
 router.include_router(hako_router)
 router.include_router(launch_router)
+router.include_router(governance_router)
+router.include_router(processing_router)
 planning_router.include_router(results_router)
 router.include_router(planning_router)
 
@@ -309,4 +356,14 @@ router.include_router(work_router)
 router.include_router(sync_router)
 
 router.include_router(conversations_router)
+router.include_router(discussions_router)
+router.include_router(disputes_router)
 router.include_router(memory_router)
+router.include_router(packages_router)
+router.include_router(skills_router)
+router.include_router(practice_router)
+router.include_router(mentor_questions_router)
+router.include_router(mentor_feedback_router)
+router.include_router(work_support_router)
+router.include_router(defense_router)
+router.include_router(personal_data_router)

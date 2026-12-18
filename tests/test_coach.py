@@ -167,6 +167,21 @@ def test_provider_error_mapping(monkeypatch, status, expected_status, expected_c
     assert "secret" not in str(error.value)
 
 
+def test_tls_verification_error_is_mapped_to_connect_failed(monkeypatch):
+    from backend.ai.client import AIClientError
+
+    class CertificateVerificationError(Exception):
+        pass
+
+    client, sdk = sdk_client(monkeypatch)
+    sdk.achat.side_effect = CertificateVerificationError("CERTIFICATE_VERIFY_FAILED")
+    with pytest.raises(AIClientError) as error:
+        asyncio.run(client.generate_reply("system", "question"))
+    assert error.value.status == 503
+    assert error.value.code == "ai_connect_failed"
+    assert "CERTIFICATE_VERIFY_FAILED" not in str(error.value)
+
+
 def test_provider_payload_and_structured_response(monkeypatch):
     client, sdk = sdk_client(monkeypatch)
     sdk.achat.return_value = SimpleNamespace(

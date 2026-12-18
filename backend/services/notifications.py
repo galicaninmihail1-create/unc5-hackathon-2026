@@ -3,11 +3,32 @@
 import json
 from sqlite3 import Connection
 
+from backend.database.membership import live_project_sql
+from backend.database.mentor import review_source
 from backend.services.errors import DomainError, not_found
 from backend.services.sync_feed import decode_cursor, encode_cursor
-from backend.services.sync_publish import NOTIFICATION_KINDS, marker, stamp
+from backend.services.sync_publish import NOTIFICATION_KINDS, SCOPED_ALERTS, marker, stamp
 
 MESSAGES = {
+    "moderation_critical": "Есть срочный рабочий риск. Проверьте доступное вам обращение.",
+    "moderation_reminder": "Ожидается ваше решение по доступному обращению.",
+    "mentor_question": "Получен адресованный вам вопрос. Проверьте его основание.",
+    "mentor_answer": "На рабочий вопрос поступил ответ. Изменения требуют отдельного решения.",
+    "mentor_feedback": "Ментор оставил обратную связь. Ознакомьтесь и отметьте решение.",
+    "starter_offer": "Доступен стартовый пакет по вашему назначению.",
+    "handoff_offer": "Согласованные входы готовы. Можно получить пакет для совместной работы.",
+    "package_outdated": "Основание выданного пакета изменилось. Запросите актуальные данные.",
+    "work_capacity_request": "Проверьте наличие подходящей работы и ответьте на обращение.",
+    "practice_changed": "Обновились условия личной практики. Проверьте следующий шаг.",
+    "practice_return": "Изменились рабочие условия. Вернитесь к основным задачам.",
+    "work_help_request": "Нужна помощь по рабочему препятствию. Решите, сможете ли помочь.",
+    "work_help_changed": "Ответ на просьбу о помощи изменился. Откройте свои рабочие обращения.",
+    "work_escalation": "Подтверждена нерешённая блокировка. Выберите дальнейшее действие.",
+    "work_critical": "Критическая угроза работе. Проверьте последствия и согласуйте решение.",
+    "work_deadline": "Срок работы под угрозой. Проверьте остаток времени и действующий маршрут.",
+    "work_replan": "Рассмотрите изменение маршрута. До решения действует прежний план.",
+    "work_dependency": "Изменилось значимое основание задачи. Сверьте зависимости и результат.",
+    "work_review": "Состояние работы изменилось. Проверьте актуальные риски и доступные шаги.",
     "member_joined": "Участник подтверждён в составе проекта.",
     "role_assigned": "Согласована рабочая роль. Проверьте текущие назначения.",
     "task_assigned": "Изменилось назначение рабочей задачи.",
@@ -32,34 +53,62 @@ MESSAGES = {
     "scenario_needs_review": "Изменился контракт, связанный со сценарием интеграции.",
     "hako_proposal_ready": "Предложение Hako доступно для человеческого решения.",
     "hako_failed": "Операция Hako завершилась ошибкой или недоступна.",
+    "defense_review_due": (
+        "Приближается сдача или защита. Откройте обзор готовности и проверьте основания."
+    ),
+    "critical_blocker_reminder": (
+        "Причина блокировки ещё открыта. Проверьте следующий шаг в личном обращении Hako."
+    ),
+    "defense_critical_risk": "Близкий срок и открытая критическая блокировка. "
+    "Проверьте обзор готовности и определите достижимую демонстрацию.",
 }
 VISIBLE = """
     FROM notifications n JOIN project_memberships m
       ON m.project_id=n.project_id AND m.id=n.membership_id
     LEFT JOIN sync_membership_epochs e ON e.membership_id=m.id
     WHERE m.user_id=? AND m.state='active' AND n.epoch=coalesce(e.version,0)
-      AND EXISTS(SELECT 1 FROM project_memberships lead
-                 WHERE lead.project_id=n.project_id AND lead.state='active'
-                   AND lead.role='teamlead')
-      AND (m.role<>'mentor' OR EXISTS (
-        SELECT 1 FROM tasks t JOIN plan_tasks p ON p.task_id=t.id AND p.project_id=t.project_id
-        WHERE t.id=n.task_id AND t.project_id=n.project_id
-          AND json_extract(t.data,'$.reviewer_membership_id')=m.id
+      AND {live}
+"""
+REGULAR_SCOPE = """
+      (m.role<>'mentor' OR EXISTS (
+        SELECT 1 FROM {reviewers} r WHERE r.task_id=n.task_id AND r.project_id=n.project_id
+          AND r.member_id=m.id
       ))
 """
 
 
-def _scope(actor: str, project: str | None) -> tuple[str, tuple]:
-    return (VISIBLE + " AND n.project_id=?", (actor, project)) if project else (VISIBLE, (actor,))
+def _scope(conn, actor: str, project: str | None) -> tuple[str, tuple]:
+    live = VISIBLE.format(live=live_project_sql(conn, "n.project_id"))
+    regular = REGULAR_SCOPE.format(reviewers=review_source(conn))
+    visible = live + " AND " + regular
+    if conn.execute("PRAGMA user_version").fetchone()[0] >= 37:
+        # Apply the same live authorisation to pages, cursors, counts and acknowledgements.
+        kinds = ",".join(f"'{kind}'" for kind in sorted(SCOPED_ALERTS))
+        visible = (
+            live
+            + f"""
+        AND ((n.kind NOT IN ({kinds}) AND {regular}) OR (n.kind IN ({kinds}) AND EXISTS (
+            SELECT 1 FROM addressed_access a WHERE a.event_id=n.event_id
+              AND a.project_id=n.project_id AND a.member_id=m.id AND a.required_role=m.role
+              AND (a.until_at IS NULL OR a.until_at>unixepoch())
+              AND (a.grant_id IS NULL OR EXISTS (
+                SELECT 1 FROM governance_delegations d WHERE d.id=a.grant_id
+                 AND d.recipient_id=m.id AND d.project_id=m.project_id
+                 AND d.membership_epoch=n.epoch AND d.accepted_at IS NOT NULL
+                 AND d.revoked_at IS NULL AND d.expires_at>unixepoch()
+              ))
+        )))"""
+        )
+    return (visible + " AND n.project_id=?", (actor, project)) if project else (visible, (actor,))
 
 
 def unread_count(conn: Connection, actor: str, project: str | None = None) -> int:
-    scope, values = _scope(actor, project)
+    scope, values = _scope(conn, actor, project)
     return conn.execute("SELECT count(*) " + scope + " AND n.read_at IS NULL", values).fetchone()[0]
 
 
 def list_notifications(conn, actor, project, unread_only, after, limit):
-    scope, values = _scope(actor, project)
+    scope, values = _scope(conn, actor, project)
     head = conn.execute("SELECT coalesce(max(n.activity),0) " + scope, values).fetchone()[0]
     conditions, params = scope, values
     if unread_only:
@@ -137,9 +186,10 @@ def _acknowledge(conn, rows) -> dict:
 
 
 def read_one(conn, actor, identifier):
+    scope, values = _scope(conn, actor, None)
     row = conn.execute(
-        "SELECT n.id,n.project_id,n.membership_id,n.read_at " + VISIBLE + " AND n.id=?",
-        (actor, identifier),
+        "SELECT n.id,n.project_id,n.membership_id,n.read_at " + scope + " AND n.id=?",
+        (*values, identifier),
     ).fetchone()
     if not row:
         raise not_found("Уведомление")
@@ -150,7 +200,7 @@ def read_through(conn, actor, cursor):
     owner, project, head = decode_cursor(conn, "notification-read", cursor)
     if owner != actor:
         raise DomainError("cursor_invalid", "Откройте ленту уведомлений заново.", 409)
-    scope, values = _scope(actor, project)
+    scope, values = _scope(conn, actor, project)
     rows = conn.execute(
         "SELECT n.id,n.project_id,n.membership_id "
         + scope

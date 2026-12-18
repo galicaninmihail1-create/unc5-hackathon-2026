@@ -3,6 +3,7 @@
 import hashlib
 import json
 import re
+from contextlib import nullcontext
 from datetime import UTC, datetime
 from graphlib import CycleError, TopologicalSorter
 from sqlite3 import Connection
@@ -10,7 +11,8 @@ from uuid import NAMESPACE_URL, uuid4, uuid5
 
 from backend.api.technical_models import TechnicalApproval, TechnicalWrite
 from backend.database.membership import record_event
-from backend.database.store import Database, encode
+from backend.database.store import Database, Repository, encode
+from backend.services import governance_policy
 from backend.services.auth import unauthenticated, user_for_session
 from backend.services.errors import DomainError, not_found
 from backend.services.planning import _acting_member
@@ -66,9 +68,16 @@ def active_owner(conn: Connection, project: str, member: str) -> bool:
     )
 
 
-def require_access(conn: Connection, project: str, actor: str) -> tuple[str, str]:
+def require_access(
+    conn: Connection, project: str, actor: str, *, decision: bool = False
+) -> tuple[str, str]:
     member, role = _acting_member(conn, project, actor)
     if role == "mentor":
+        if (
+            decision
+            and "architecture" in governance_policy.mentor_scope(conn, project, actor).actions
+        ):
+            return member, role
         raise DomainError("forbidden", "Технические материалы доступны рабочей команде.", 403)
     return member, role
 
@@ -370,7 +379,7 @@ class TechnicalService:
     def overview(self, project: str, actor: str, kind: str | None, limit: int, offset: int) -> dict:
         with self.database.transaction() as repo:
             conn = repo.connection
-            require_access(conn, project, actor)
+            require_access(conn, project, actor, decision=True)
             active, tasks = self._active_context(conn, project)
             history = resource_history(conn, project, workspace_id(project), 1, 0)
             workspace = next((item for item in active if item["kind"] == "workspace"), None)
@@ -400,9 +409,16 @@ class TechnicalService:
     def detail(self, project: str, actor: str, id_: str) -> dict:
         with self.database.transaction() as repo:
             conn = repo.connection
-            require_access(conn, project, actor)
+            _, role = require_access(conn, project, actor, decision=True)
             active, tasks = self._active_context(conn, project)
-            return phase_view(conn, revision(conn, project, id_), active, tasks)
+            item = revision(conn, project, id_)
+            if (
+                role == "mentor"
+                and item not in active
+                and resource_history(conn, project, item["resource_id"], 1, 0)[0]["id"] != id_
+            ):
+                raise not_found("Редакция технического ресурса")
+            return phase_view(conn, item, active, tasks)
 
     def history(self, project: str, actor: str, id_: str, limit: int, offset: int) -> list:
         with self.database.transaction() as repo:
@@ -422,14 +438,24 @@ class TechnicalService:
         token: str | None,
         body: TechnicalWrite | TechnicalApproval,
         resource: str | None = None,
+        *,
+        governance_repo: Repository | None = None,
     ) -> dict:
         payload = body.model_dump(mode="json")
         request = check_text({"resource": resource, "payload": payload})
-        with self.database.transaction(write=True) as repo:
+        transaction = (
+            nullcontext(governance_repo)
+            if governance_repo
+            else self.database.transaction(write=True)
+        )
+        with transaction as repo:
             conn = repo.connection
-            if user_for_session(conn, token).id != actor:
+            if governance_repo is None and user_for_session(conn, token).id != actor:
                 raise unauthenticated()
-            member, role = require_access(conn, project, actor)
+            if governance_repo is not None and isinstance(body, TechnicalApproval):
+                member, role = _acting_member(conn, project, actor)
+            else:
+                member, role = require_access(conn, project, actor)
             target = resource
             if isinstance(body, TechnicalWrite):
                 if body.data.kind == "workspace":
@@ -451,16 +477,25 @@ class TechnicalService:
                 ),
                 None,
             )
-            self._authorize(
-                conn, project, actor, role, member, body, active or (prior[0] if prior else None)
-            )
+            if governance_repo is None or not isinstance(body, TechnicalApproval):
+                if isinstance(body, TechnicalApproval):
+                    governance_policy.require_direct(conn, project, actor)
+                self._authorize(
+                    conn,
+                    project,
+                    actor,
+                    role,
+                    member,
+                    body,
+                    active or (prior[0] if prior else None),
+                )
             replay = conn.execute(
                 "SELECT actor_id,input,receipt FROM technical_requests "
                 "WHERE project_id=? AND key=?",
                 (project, key),
             ).fetchone()
             if replay:
-                if replay[:2] != (actor, request):
+                if tuple(replay[:2]) != (actor, request):
                     raise DomainError("idempotency_conflict", "Ключ связан с другой операцией.")
                 return json.loads(replay[2])
             version = prior[0]["version"] if prior else 0
@@ -500,7 +535,7 @@ class TechnicalService:
             result = revision_for(conn, project, data["result_id"])
             if role == "teamlead" or result["author_id"] == actor:
                 return
-        elif role == "teamlead":
+        elif governance_policy.can_prepare(conn, project, actor):
             return
         elif item and not (item["state"] == "draft" and item["author_id"] != actor):
             if linked_owner(conn, project, item, member):
@@ -651,7 +686,7 @@ def head(item: dict) -> dict:
 def resource_state(service: TechnicalService, project: str, actor: str, resource: str) -> dict:
     with service.database.transaction() as repo:
         conn = repo.connection
-        require_access(conn, project, actor)
+        require_access(conn, project, actor, decision=True)
         active, tasks = service._active_context(conn, project)
         history = resource_history(conn, project, resource, 1, 0)
         if not history:
