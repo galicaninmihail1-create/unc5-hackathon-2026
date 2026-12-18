@@ -171,6 +171,10 @@ class GigaChatClient:
                 raise AIClientError("Лимит ИИ исчерпан.", 429, "ai_rate_limited") from None
             if status in (408, 504):
                 raise AIClientError("ИИ не ответил вовремя.", 504, "ai_timeout") from None
+            if "CERTIFICATE_VERIFY_FAILED" in str(exc) or "SSL" in type(exc).__name__.upper():
+                raise AIClientError(
+                    "Ошибка проверки TLS-сертификата ИИ.", 503, "ai_connect_failed"
+                ) from None
             raise AIClientError("ИИ-сервис временно недоступен.") from None
 
     @staticmethod
