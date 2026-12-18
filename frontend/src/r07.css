@@ -1,0 +1,40 @@
+/* Atlas field kit: native vector controls, grounded world targets and tactile Hako. */
+.atlas-icon {display:inline-block;vertical-align:middle;flex:none;pointer-events:none}
+.bottom-nav button i {display:grid;place-items:center;font-style:normal}
+.bottom-nav button .atlas-icon {width:21px;height:21px}
+.world-control {display:inline-flex;align-items:center;gap:6px}
+.world-control .atlas-icon {width:16px;height:16px}
+.camera-tools button {align-items:center;justify-content:center}
+.camera-tools button>i {display:grid;place-items:center}
+.camera-tools button>i .atlas-icon {width:17px}
+.project-tile .atlas-icon,.quiet-button .atlas-icon,.action-grid .atlas-icon,.scope-note .atlas-icon {width:15px;height:15px;vertical-align:-2px}
+.world-task-dot[class] {width:34px;height:34px;min-width:0;padding:0;border:0;border-radius:48%;box-shadow:none;background:none;display:block;position:absolute;top:0;left:0;cursor:pointer;z-index:3;touch-action:manipulation}
+.world-task-dot[class][hidden] {display:none}
+.world-task-dot[class]:hover,.world-task-dot[class]:focus-visible {background:none;border:0}
+.world-task-dot[class]:focus-visible {outline:2px solid #134f66;outline-offset:3px;box-shadow:0 0 0 3px #d1fcff}
+.world-task-dot[class] .crystal-tooltip {position:absolute;display:none;pointer-events:none;bottom:calc(100% + 5px);left:50%;transform:translateX(-50%);white-space:nowrap;max-width:180px;text-overflow:ellipsis;overflow:hidden;padding:5px 9px;border-radius:7px;color:white;background:#193e4cec;font-size:11px}
+.world-task-dot[class]:focus-visible .crystal-tooltip,.world-task-dot[class]:hover .crystal-tooltip {display:block}
+.draggable-hako.hako-companion {position:absolute;left:75%;top:61%;right:auto;bottom:auto;transform:none;width:64px;height:70px;z-index:7;display:grid;place-items:center;touch-action:none;user-select:none;-webkit-user-select:none;cursor:grab;border-radius:25%;outline-offset:1px}
+.draggable-hako[data-grabbed=true]{cursor:grabbing}
+.hako-swing,.hako-hop {display:block;width:100%;height:100%}.hako-swing {transform-origin:50% 28%;transform:rotate(var(--tilt,0deg))}
+.hako-hop {animation:atlas-hop 7s ease-out infinite}
+.draggable-hako:is(:focus-visible,[data-grabbed=true]) .hako-hop {animation:none}
+.pet-stage[data-mood=grabbed] .pet-body {--skin:#b3cbc0;--deep:#6f9386;animation:none;transform:translateY(-3%) scale(.97,1.04)}
+.pet-stage[data-mood=grabbed] .pet-face {top:36%;left:23%;right:21%}
+.pet-stage[data-mood=grabbed] .pet-face i {height:10px;width:8px;animation:none;background:#29484b;box-shadow:inset 1px 2px 0 #e5f8ee}
+.pet-stage[data-mood=grabbed] .pet-mouth{border:0;background:#405d57;border-radius:55%;width:12%;height:14%;top:58%}
+.pet-stage[data-mood=grabbed] .pet-spark {opacity:0}
+@keyframes atlas-hop {0%,6%,14%,100%{transform:translateY(0)}9%{transform:translateY(-6px)}11.5%{transform:translateY(0) scale(1.025,.98)}}
+.auth-gallery {position:absolute;inset:0;overflow:hidden;pointer-events:none;user-select:none;background:#d2e0d9}
+.auth-gallery img {position:absolute;inset:0;width:100%;height:100%;object-fit:cover;opacity:0;transition:opacity 1.4s ease-in-out}
+.auth-gallery img.active {opacity:1}.portal-stamp {pointer-events:none}
+.atlas-caption {position:absolute;left:26px;bottom:22px;display:flex;align-items:center;gap:10px;color:#294340;font-size:12px;background:#fff9eede;border:1px solid #ffffff94;border-radius:7px;padding:7px 10px;pointer-events:none}
+.atlas-caption span {font-size:9px;letter-spacing:.13em}
+.gallery-pause {position:absolute;right:15px;bottom:18px;border:1px solid #ffffffa9;background:#fff9eede;color:#294340;border-radius:50%;width:35px;height:35px;display:grid;place-items:center;cursor:pointer}
+.gallery-pause svg{width:15px;height:15px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round}
+@media (max-width:700px){.auth-gallery img{object-fit:cover;object-position:50% 48%}.atlas-caption{left:10px;bottom:8px;font-size:10px;padding:3px 6px}.atlas-caption span{display:none}.gallery-pause{right:7px;bottom:7px;width:29px;height:29px}}
+@media(prefers-reduced-motion:reduce){.auth-gallery img{transition:none}.gallery-pause{display:none}.hako-swing,.hako-hop{animation:none;transform:none}}
+
+@media(pointer:coarse){.world-task-dot[class]{width:40px;height:40px}}
+
+.draggable-hako .hako-swing,.draggable-hako .hako-swing *{pointer-events:none}
