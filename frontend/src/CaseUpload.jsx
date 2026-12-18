@@ -1,0 +1,9 @@
+import React,{useEffect,useRef,useState} from 'react';
+import {api} from './api.js';
+import {Dialog,Notice} from './UI.jsx';
+export default function CaseUpload({p,refresh,onClose}){
+ const [version,setVersion]=useState(null),[busy,setBusy]=useState(false),[err,setError]=useState(''),[msg,setMessage]=useState(''),[attempt,reload]=useState(0);const form=useRef(null);
+ useEffect(()=>{let on=true;setVersion(null);api(p+'/lobby').then(l=>on&&setVersion(l.case_version||0)).catch(e=>on&&setError(e.message));return()=>{on=false}},[p,attempt]);
+ async function submit(e){e.preventDefault();if(busy||version===null)return;const data=new FormData(form.current),file=data.get('file');setError('');setMessage('');if(!file?.size||file.size>5242880||!(/\.(txt|docx|pdf)$/i.test(file.name))){setError('Выберите непустой TXT, DOCX или PDF до 5 МиБ.');return}data.append('expected_version',String(version));setBusy(true);try{const out=await api(p+'/case/upload',{method:'POST',body:data});setVersion(out.version);form.current?.reset();setMessage(out.extraction_status==='ready'?'Кейс сохранён. Версия '+out.version+'.':'Файл принят, но текст не распознан. Можно сохранить текст вручную.');await refresh()}catch(ex){setError(ex.message+(ex.status===409?' Обновите основание и повторно проверьте файл.':''))}finally{setBusy(false)}}
+ return <Dialog title="Загрузить файл кейса" onClose={onClose}><Notice error={err} msg={msg}/><form className="fields" ref={form} onSubmit={submit}><label>Файл кейса<input type="file" name="file" accept=".txt,.docx,.pdf" required/></label><small>PDF, DOCX или TXT до 5 МиБ. Файл передаётся локальному серверу, не внешней модели.</small><button className="primary-action" disabled={busy||version===null}>{busy?'Обрабатываем…':'Загрузить'}</button></form>{err&&<button className="quiet-button" onClick={()=>reload(v=>v+1)}>Обновить основание</button>}</Dialog>
+}

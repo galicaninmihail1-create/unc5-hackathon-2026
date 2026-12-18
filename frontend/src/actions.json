@@ -1,0 +1,384 @@
+{
+ "team_assembly": [
+  [
+   "Настройки события",
+   "PUT",
+   "/event",
+   "lead"
+  ],
+  [
+   "Мои навыки",
+   "PUT",
+   "/skills/me"
+  ],
+  [
+   "Пригласить участника",
+   "POST",
+   "/invitations",
+   "lead"
+  ],
+  [
+   "Рассмотреть заявку",
+   "PATCH",
+   "/members/{member_id}",
+   "lead"
+  ],
+  [
+   "Подтвердить состав",
+   "POST",
+   "/lobby/confirm-team",
+   "lead"
+  ],
+  [
+   "Состояние команды",
+   "GET",
+   "/lobby"
+  ],
+  [
+   "Режим управления",
+   "GET",
+   "/governance"
+  ],
+  [
+   "Изменить режим управления",
+   "DECISION",
+   "mode"
+  ],
+  [
+   "Делегировать полномочия",
+   "DECISION",
+   "delegate"
+  ],
+  [
+   "Действующие делегирования",
+   "GET",
+   "/governance/delegations"
+  ],
+  [
+   "Предложения и голоса",
+   "GET",
+   "/governance/proposals"
+  ],
+  [
+   "Голосовать по предложению",
+   "POST",
+   "/governance/proposals/{proposal_id}/votes"
+  ],
+  [
+   "Подвести итоги голосования",
+   "POST",
+   "/governance/proposals/{proposal_id}/finalize"
+  ]
+ ],
+ "research": [
+  [
+   "Добавить текст кейса",
+   "POST",
+   "/case/manual",
+   "lead"
+  ],
+  [
+   "Загрузить файл кейса",
+   "UPLOAD",
+   "/case/upload",
+   "lead"
+  ],
+  [
+   "Текущий кейс",
+   "GET",
+   "/case"
+  ],
+  [
+   "Черновик требований",
+   "PUT",
+   "/requirements/draft",
+   "lead"
+  ],
+  [
+   "Утвердить требования",
+   "POST",
+   "/requirements/approve",
+   "lead"
+  ],
+  [
+   "Требования и версии",
+   "GET",
+   "/requirements"
+  ],
+  [
+   "Задать вопрос ментору",
+   "POST",
+   "/mentor/questions"
+  ],
+  [
+   "Вопросы и ответы",
+   "GET",
+   "/mentor/questions"
+  ],
+  [
+   "Ответить на вопрос",
+   "POST",
+   "/mentor/questions/{question_id}/reply"
+  ]
+ ],
+ "concept": [
+  [
+   "Распределить роли",
+   "PUT",
+   "/working-roles/draft",
+   "lead"
+  ],
+  [
+   "Утвердить роли",
+   "POST",
+   "/working-roles/approve",
+   "lead"
+  ],
+  [
+   "Предложить концепции",
+   "PUT",
+   "/concepts",
+   "lead"
+  ],
+  [
+   "Выбрать концепцию",
+   "POST",
+   "/concepts/{concept_id}/select",
+   "lead"
+  ],
+  [
+   "Уточнить роли",
+   "POST",
+   "/working-roles/reconfirm",
+   "lead"
+  ],
+  [
+   "Черновик паспорта",
+   "PUT",
+   "/passport/draft",
+   "lead"
+  ],
+  [
+   "Утвердить паспорт",
+   "POST",
+   "/passport/approve",
+   "lead"
+  ],
+  [
+   "Итоги запуска",
+   "GET",
+   "/launch"
+  ],
+  [
+   "Паспорт проекта",
+   "GET",
+   "/passport"
+  ]
+ ],
+ "planning": [
+  [
+   "Создать рабочий план",
+   "PUT",
+   "/plan/draft",
+   "lead"
+  ],
+  [
+   "Проверить план",
+   "POST",
+   "/plan/validate",
+   "lead"
+  ],
+  [
+   "Утвердить план",
+   "POST",
+   "/plan/approve",
+   "lead"
+  ],
+  [
+   "Текущий план",
+   "GET",
+   "/plan"
+  ],
+  [
+   "Зависимости",
+   "GET",
+   "/plan/graph"
+  ],
+  [
+   "Нагрузка",
+   "GET",
+   "/plan/workload"
+  ]
+ ],
+ "development": [
+  [
+   "Мои задачи и результаты",
+   "TASKS",
+   ""
+  ],
+  [
+   "Опубликовать фокус",
+   "PUT",
+   "/work-focus"
+  ],
+  [
+   "Техническая область",
+   "GET",
+   "/technical-workspace"
+  ],
+  [
+   "Создать технический ресурс",
+   "POST",
+   "/technical-workspace/resources"
+  ],
+  [
+   "Ресурс и версии",
+   "GET",
+   "/technical-workspace/resources/{resource_id}"
+  ],
+  [
+   "Утвердить технический ресурс",
+   "POST",
+   "/technical-workspace/resources/{resource_id}/approve",
+   "lead"
+  ],
+  [
+   "Обратная связь ментора",
+   "GET",
+   "/mentor/feedback"
+  ],
+  [
+   "Дать обратную связь",
+   "POST",
+   "/mentor/feedback"
+  ],
+  [
+   "Отметить обратную связь",
+   "POST",
+   "/mentor/feedback/{feedback_id}/marks"
+  ]
+ ],
+ "testing": [
+  [
+   "Критерии и результаты",
+   "TASKS",
+   ""
+  ],
+  [
+   "Требования к проверке",
+   "GET",
+   "/requirements/verification"
+  ],
+  [
+   "Подтвердить требование",
+   "POST",
+   "/requirements/{requirement_id}/confirmations",
+   "lead"
+  ],
+  [
+   "Контрольная точка",
+   "GET",
+   "/plan/milestones/{milestone_id}"
+  ],
+  [
+   "Подтвердить контрольную точку",
+   "POST",
+   "/plan/milestones/{milestone_id}/confirmations",
+   "lead"
+  ],
+  [
+   "История решений",
+   "GET",
+   "/decisions"
+  ]
+ ],
+ "defense": [
+  [
+   "Готовность к защите",
+   "GET",
+   "/defense"
+  ],
+  [
+   "Аудит доказательств",
+   "GET",
+   "/defense/audit"
+  ],
+  [
+   "Готовность выступать",
+   "PUT",
+   "/defense/participation"
+  ],
+  [
+   "Формат защиты",
+   "DEFENSE",
+   "defense_format"
+  ],
+  [
+   "Заявить готовность",
+   "DEFENSE",
+   "declare_readiness"
+  ],
+  [
+   "Зафиксировать сдачу",
+   "DEFENSE",
+   "submit_project"
+  ],
+  [
+   "Зафиксировать защиту",
+   "DEFENSE",
+   "record_defense"
+  ],
+  [
+   "Материалы для защиты",
+   "GET",
+   "/defense/package?scope=team"
+  ],
+  [
+   "Скачать пакет",
+   "DOWNLOAD",
+   "/defense/package/download"
+  ],
+  [
+   "Начать репетицию защиты",
+   "POST",
+   "/defense/practice"
+  ]
+ ],
+ "closure": [
+  [
+   "Записать фактический результат",
+   "DEFENSE",
+   "record_result"
+  ],
+  [
+   "Завершить проект",
+   "DEFENSE",
+   "finalize_project"
+  ],
+  [
+   "Предложения команды",
+   "GET",
+   "/governance/proposals"
+  ],
+  [
+   "Проголосовать",
+   "POST",
+   "/governance/proposals/{proposal_id}/votes"
+  ],
+  [
+   "Подвести голосование",
+   "POST",
+   "/governance/proposals/{proposal_id}/finalize"
+  ],
+  [
+   "Эпилог проекта",
+   "GET",
+   "/defense/epilogue"
+  ],
+  [
+   "Скачать эпилог",
+   "DOWNLOAD",
+   "/defense/epilogue/download"
+  ]
+ ]
+}
