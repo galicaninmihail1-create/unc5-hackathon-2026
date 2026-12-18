@@ -38,6 +38,7 @@ for n in [
     "README_R07.md",
     "README_R08.md",
     "scripts/serve_r08.py",
+    "scripts/live_hako_worker.py",
     "scripts/package_r08.py",
     "START_WINDOWS.cmd",
     "START_POSIX.sh",
