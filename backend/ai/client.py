@@ -3,24 +3,17 @@ import json
 import logging
 import os
 import re
+from enum import Enum
 from typing import Any, TypeVar, get_args, get_origin
 
 import httpx
-from dotenv import load_dotenv
-from openai import (
-    APIConnectionError,
-    APIStatusError,
-    APITimeoutError,
-    AsyncOpenAI,
-    AuthenticationError,
-    RateLimitError,
-)
+from gigachat import GigaChat
+from gigachat.exceptions import ResponseError
+from gigachat.models import Chat, Messages, MessagesRole
 from pydantic import BaseModel, ValidationError
 
 from backend.ai.case_analysis import AnalysisReply
 from backend.api.models import CoachAdvice
-
-load_dotenv(override=False)
 
 T = TypeVar("T", bound=BaseModel)
 logger = logging.getLogger(__name__)
@@ -36,29 +29,43 @@ class AIClientError(Exception):
 
 
 class GigaChatClient:
-    """Асинхронный клиент для взаимодействия с GigaChat API (OpenAI-совместимый формат)."""
+    """Асинхронный клиент для взаимодействия с GigaChat API."""
 
     def __init__(self, timeout: float = 60, model: str | None = None) -> None:
         self.timeout = timeout
-        self.api_key = (
-            os.getenv("GIGACHAT_API_KEY") or os.getenv("GIGACHAT_CREDENTIALS") or ""
-        ).strip()
-        self.base_url = (
-            os.getenv("GIGACHAT_BASE_URL") or "https://api.aistudio.giga.chat/v1"
-        ).strip()
-        self.model = model or (os.getenv("GIGACHAT_MODEL") or "GigaChat-4").strip()
+        raw_credentials = os.getenv("GIGACHAT_CREDENTIALS")
+        if raw_credentials is not None:
+            self.api_key = raw_credentials.strip()
+        else:
+            self.api_key = (os.getenv("GIGACHAT_API_KEY") or "").strip()
+
+        self.scope = (os.getenv("GIGACHAT_SCOPE") or "GIGACHAT_API_PERS").strip()
+        self.base_url = (os.getenv("GIGACHAT_BASE_URL") or "").strip() or None
+        self.model = model or (os.getenv("GIGACHAT_MODEL") or "GigaChat-2").strip()
+        self.verify_ssl = os.getenv("GIGACHAT_VERIFY_SSL_CERTS", "false").strip().lower() == "true"
 
         if not self.api_key:
             raise AIClientError("GigaChat не настроен.", 503, "ai_not_configured")
 
-    def _get_sdk_client(self) -> AsyncOpenAI:
-        """Создает асинхронный клиент для GigaChat API."""
-        return AsyncOpenAI(
-            api_key=self.api_key,
-            base_url=self.base_url,
-            timeout=self.timeout,
-            max_retries=0,
-        )
+    def _get_sdk_client(self) -> GigaChat:
+        """Создает асинхронный SDK-клиент для GigaChat API."""
+        kwargs: dict[str, Any] = {
+            "model": self.model,
+            "verify_ssl_certs": self.verify_ssl,
+            "timeout": self.timeout,
+        }
+        if self.base_url:
+            kwargs["base_url"] = self.base_url
+
+        use_bearer = (self.base_url and "aistudio" in self.base_url) or os.getenv(
+            "GIGACHAT_AUTH_MODE", ""
+        ).strip().lower() == "bearer"
+        if use_bearer:
+            kwargs["access_token"] = self.api_key
+        else:
+            kwargs["credentials"] = self.api_key
+            kwargs["scope"] = self.scope
+        return GigaChat(**kwargs)
 
     @staticmethod
     def _clean_json_string(raw_text: str) -> str:
@@ -130,67 +137,67 @@ class GigaChatClient:
         *,
         max_chars: int = 100_000,
     ) -> AnalysisReply:
-        """Возвращает текст ответа и реальный расход токенов SDK."""
+        """Возвращает очищенный текст ответа и реальный расход токенов SDK."""
+        payload = Chat(
+            model=self.model,
+            messages=[
+                Messages(role=MessagesRole.SYSTEM, content=system_prompt),
+                Messages(role=MessagesRole.USER, content=user_prompt),
+            ],
+            temperature=temperature,
+            max_tokens=4096,
+        )
         try:
-            async with asyncio.timeout(self.timeout), self._get_sdk_client() as client:
-                response = await client.chat.completions.create(
-                    model=self.model,
-                    messages=[
-                        {"role": "system", "content": system_prompt},
-                        {"role": "user", "content": user_prompt},
-                    ],
-                    temperature=temperature,
-                    max_tokens=2500,
-                )
+            async with asyncio.timeout(self.timeout), self._get_sdk_client() as sdk:
+                response = await sdk.achat(payload)
 
                 usage = getattr(response, "usage", None)
                 counts = []
                 for key in ("prompt_tokens", "completion_tokens", "total_tokens"):
                     value = getattr(usage, key, None)
-                    counts.append(
-                        value if type(value) is int and 0 <= value <= 2**31 - 1 else None
-                    )
+                    counts.append(value if type(value) is int and 0 <= value <= 2**31 - 1 else None)
 
-                if not response.choices:
+                if not getattr(response, "choices", None):
                     return AnalysisReply("", *counts, invalid=True)
 
                 choice = response.choices[0]
-                text = getattr(choice.message, "content", None)
-                reason = choice.finish_reason
+                raw_text = getattr(choice.message, "content", None)
+                raw_reason = getattr(choice, "finish_reason", None)
+                reason = raw_reason.value if isinstance(raw_reason, Enum) else raw_reason
 
-                if reason not in (None, "stop") or (
-                    not isinstance(text, str) or not text.strip() or len(text) > max_chars
-                ):
+                if reason not in (None, "stop") or not isinstance(raw_text, str):
+                    return AnalysisReply("", *counts, invalid=True)
+
+                text = self._clean_json_string(raw_text)
+                if not text or len(text) > max_chars:
                     return AnalysisReply("", *counts, invalid=True)
 
                 return AnalysisReply(text, *counts)
 
         except AIClientError:
             raise
-        except (TimeoutError, APITimeoutError, httpx.TimeoutException):
+        except (TimeoutError, httpx.TimeoutException):
             raise AIClientError("ИИ не ответил вовремя.", 504, "ai_timeout") from None
-        except (APIConnectionError, httpx.ConnectError):
+        except httpx.ConnectError:
             raise AIClientError(
                 "Соединение с ИИ не установлено.", 503, "ai_connect_failed"
             ) from None
-        except AuthenticationError:
-            raise AIClientError(
-                "Ошибка авторизации GigaChat.", 503, "ai_auth_failed"
-            ) from None
-        except RateLimitError:
-            raise AIClientError("Лимит ИИ исчерпан.", 429, "ai_rate_limited") from None
-        except APIStatusError as exc:
-            if exc.status_code in (401, 403):
-                raise AIClientError(
-                    "Ошибка авторизации GigaChat.", 503, "ai_auth_failed"
-                ) from None
-            if exc.status_code == 429:
+        except ResponseError as exc:
+            status_code = exc.status_code
+            if status_code == 429:
                 raise AIClientError("Лимит ИИ исчерпан.", 429, "ai_rate_limited") from None
-            if exc.status_code in (408, 504):
+            if status_code in (408, 504):
                 raise AIClientError("ИИ не ответил вовремя.", 504, "ai_timeout") from None
-            raise AIClientError("ИИ-сервис временно недоступен.") from None
+            raise AIClientError("ИИ-сервис временно недоступен.", 503, "ai_unavailable") from None
+        except httpx.HTTPStatusError as exc:
+            status_code = exc.response.status_code if exc.response is not None else 503
+            if status_code == 429:
+                raise AIClientError("Лимит ИИ исчерпан.", 429, "ai_rate_limited") from None
+            if status_code in (408, 504):
+                raise AIClientError("ИИ не ответил вовремя.", 504, "ai_timeout") from None
+            raise AIClientError("ИИ-сервис временно недоступен.", 503, "ai_unavailable") from None
         except Exception:
-            raise AIClientError("ИИ-сервис временно недоступен.") from None
+            raise AIClientError("ИИ-сервис временно недоступен.", 503, "ai_unavailable") from None
 
     @staticmethod
     def _coach_text_fallback(data: object) -> CoachAdvice | None:
@@ -254,9 +261,7 @@ class GigaChatClient:
         try:
             data = json.loads(cleaned_json)
         except json.JSONDecodeError as exc:
-            logger.warning(
-                "GigaChat invalid JSON: line=%d column=%d", exc.lineno, exc.colno
-            )
+            logger.warning("GigaChat invalid JSON: line=%d column=%d", exc.lineno, exc.colno)
             if response_schema is CoachAdvice and not cleaned_json.startswith(
                 ("{", "[", '"', "\x60")
             ):
@@ -285,9 +290,7 @@ class GigaChatClient:
                 "too_long",
             }
             counts: dict[str, int] = {}
-            for error in exc.errors(
-                include_input=False, include_context=False, include_url=False
-            ):
+            for error in exc.errors(include_input=False, include_context=False, include_url=False):
                 kind = error["type"] if error["type"] in known_types else "other"
                 counts[kind] = counts.get(kind, 0) + 1
             logger.warning("GigaChat schema validation failed: categories=%s", counts)
