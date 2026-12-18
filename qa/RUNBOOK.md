@@ -1,11 +1,12 @@
-# RUNBOOK — минимальный smoke на итоговой сборке
+# RUNBOOK — воспроизведение проверок на актуальной сборке
 
-Дата: 12.12.2026. База: `0f2a2d7` (BE-009.2D). Проверено на macOS arm64,
-Python 3.12.0, Node 26.15.0, npm 11.21.3.
+Дата: 18.12.2026. База: `main` @ `c24f844` (ветка QA
+`qa/andre-baseline-20261218`). Проверено на macOS arm64, Python 3.12.0,
+Node 26.15.0, npm 11.21.3.
 
-Цель: за 10–15 минут воспроизвести то, что подтверждено в этой поставке,
-и честно отделить PASS от NOT RUN. Команды выполняются из корня репозитория.
-Перед прогоном подставьте фактический SHA итоговой сборки вместо `<SHA>`.
+Цель: воспроизвести доказательства на актуальной сборке и честно отделить
+PASS от PARTIAL/BLOCKED/NOT RUN. Команды выполняются из корня репозитория.
+Перед прогоном на другом SHA подставьте его фактическое значение.
 
 ## 1. Подготовка окружения
 
@@ -30,48 +31,84 @@ npm run build
 cd ..
 ```
 
-Ожидание: `typecheck` без ошибок, `vite build` завершается успешно.
+Ожидание на `c24f844`: `npm ci` — 83 packages, 0 vulnerabilities;
+`tsc --noEmit` без ошибок; `vite build` — 1586 modules, ~1.44s.
 Лог-образец: `qa/TEST_RESULTS/02_frontend_build.log`.
 
 ## 2. Offline-регрессия продукта
 
 ```bash
-.venv/bin/python -m pytest -q
+AI_DISABLED=true HAKO_ENABLED=false GIGACHAT_FREE_QUOTA_CONFIRMED=false \
+GIGACHAT_CREDENTIALS='' .venv/bin/python -m pytest -q \
+  > qa/TEST_RESULTS/01_pytest_baseline.log 2>&1
 ```
 
-Ожидание на базе `0f2a2d7`: `444 passed, 1 warning`, exit 0.
-После merge число может измениться — фиксируйте фактическое, не копируйте
-историческое. QA-каталог `qa/` в `testpaths` не входит.
+Ожидание на `c24f844`: exit 0, **945 passed, 1 warning**, ~723s (12 мин).
+Единственное предупреждение — Starlette `TestClient` deprecation
+(`anyio.abc.BlockingPortal`), не дефект продукта. QA-каталог `qa/` в
+`testpaths` не входит. После изменений число может отличаться — фиксируйте
+фактическое, не копируйте историческое.
 
-## 3. Контрактные fixtures (не приёмка продукта)
+## 3. Целевой backend-retest доставленных функций
+
+```bash
+AI_DISABLED=true HAKO_ENABLED=false GIGACHAT_FREE_QUOTA_CONFIRMED=false \
+GIGACHAT_CREDENTIALS='' .venv/bin/python -m pytest -q \
+  tests/test_guest_lifecycle.py tests/test_governance.py \
+  tests/test_collective_access.py tests/test_collective_work.py \
+  tests/test_mentor_boundaries.py tests/test_mentor_reviews.py \
+  tests/test_mentor_scope.py tests/test_mentor_and_defense.py \
+  tests/test_group_lineage.py tests/test_moderation_scope.py \
+  tests/test_problem_conflict.py tests/test_discussions.py \
+  tests/test_discussion_dialogue.py tests/test_hako_discussions_http.py \
+  tests/test_hako_mini.py tests/test_hako_package_delivery.py \
+  tests/test_package_handoffs.py tests/test_hako_work_package.py \
+  tests/test_work_support.py tests/test_personal_data.py \
+  tests/test_external_processing.py tests/test_external_handoff.py \
+  tests/test_external_projection.py tests/test_external_revocation.py \
+  tests/test_external_safety.py tests/test_privacy_restore.py \
+  tests/test_data_lifecycle.py tests/test_history_deletion.py \
+  tests/test_retention.py tests/test_ops_dr018.py \
+  tests/test_account_lifecycle.py \
+  2>&1 | tee qa/TEST_RESULTS/06_backend_delivery_retest.log
+```
+
+Ожидание на `c24f844`: **321 passed, 1 warning**, ~313s. Это HTTP-тесты
+через FastAPI `TestClient` на временной SQLite (in-process), они
+подтверждают маршруты и логику backend, но не живой сетевой слой и не UI.
+
+## 4. Контрактные fixtures (не приёмка продукта)
 
 ```bash
 .venv/bin/python -m pytest qa/harness -q
 ```
 
-Ожидание на базе: `243 passed`, exit 0. Это проверка формы `operations.json`,
-fixtures и отсутствия квот/секретов, а не работа продукта.
+Ожидание на `c24f844`: **243 passed in 0.10s**, exit 0. Это проверка формы
+контрактных fixtures, отсутствия квот/секретов, а не работа продукта.
 
-## 4. Живой HTTP smoke (основной срез)
+## 5. Живой HTTP smoke (основной срез)
 
 ```bash
-.venv/bin/python qa/harness/smoke_live.py
+AI_DISABLED=true HAKO_ENABLED=false GIGACHAT_FREE_QUOTA_CONFIRMED=false \
+GIGACHAT_CREDENTIALS='' .venv/bin/python qa/harness/smoke_live.py \
+  2>&1 | tee qa/TEST_RESULTS/04_smoke_live.log
 ```
 
 Скрипт сам поднимает `uvicorn` на свободном порту с временной SQLite,
 работает двумя независимыми сессиями и удаляет БД после прогона.
-Ожидание на базе: exit 0, **23 проверки PASS**.
-Evidence: `qa/evidence/SMOKE_LIVE.json`; лог: `qa/TEST_RESULTS/04_smoke_live.log`.
+Ожидание на `c24f844`: exit 0, **23 проверки PASS**.
+Evidence: `qa/evidence/SMOKE_LIVE.json` (`product_base` = `c24f844...`);
+лог: `qa/TEST_RESULTS/04_smoke_live.log`.
 
-Что проверяется: health, 401 без сессии, 403 без CSRF, создание проекта,
+Проверяются: health, 401 без сессии, 403 без CSRF, создание проекта,
 отсутствие выдуманного дедлайна, две сессии и ACL, лобби, выбор концепции,
 роли, отказ циклического плана, утверждение плана, блокировка зависимой
 задачи, отчёт не завершает задачу, `ai_unavailable`, ручная критическая
 проверка, snapshot/work-state, events cursor, threads/privacy, memory ACL,
-logout.
+artifact version conflict, skills scope, technical workspace/resync, logout.
 
-Что **не** проверяется: реальный GigaChat, качество ответов, браузерный
-E2E, границы команд 2/6/20/50/51, конкурентные операции, backup/restore.
+Не проверяются: реальный GigaChat и качество ответов, браузерный E2E,
+границы команд 2/6/20/50/51, конкурентные операции, backup/restore.
 
 Если нужен ручной backend:
 
@@ -81,25 +118,26 @@ AUTH_SECURE_COOKIE=false AI_DISABLED=true HAKO_ENABLED=false \
 .venv/bin/python -m uvicorn backend.main:app --host 127.0.0.1 --port 8000
 ```
 
-`AUTH_SECURE_COOKIE=false` нужен только для локального HTTP: иначе cookie
-`__Host-hakai_session` выставляется с `Secure` и не отправляется по http.
-На реальном HTTPS оставляйте значение по умолчанию (`true`).
+`AUTH_SECURE_COOKIE=false` нужен только для локального HTTP. На реальном
+HTTPS оставляйте значение по умолчанию (`true`).
 
-## 5. Браузерный слой
+## 6. Браузерный слой
 
 ```bash
 .venv/bin/python -m playwright install chromium
-.venv/bin/python qa/harness/browser_e2e.py
+AI_DISABLED=true HAKO_ENABLED=false GIGACHAT_FREE_QUOTA_CONFIRMED=false \
+GIGACHAT_CREDENTIALS='' .venv/bin/python qa/harness/browser_e2e.py \
+  2>&1 | tee qa/TEST_RESULTS/05_browser_e2e.log
 ```
 
 Скрипт требует свободные порты **8000** и **5173**; сам поднимает uvicorn и
-Vite, снимает скриншоты и сетевые ответы. Ожидание на базе: exit 0,
-7 наблюдений PASS, итоговый статус **BLOCKED** — это подтверждение блокера,
+Vite, снимает скриншоты и сетевые ответы. Ожидание на `c24f844`: exit 0,
+**7 наблюдений PASS, итоговый статус BLOCKED** — это подтверждение блокера,
 а не успешный продуктовый E2E.
 
 Причина: у frontend нет экрана входа и заголовка `X-Hakai-CSRF`; создание
-проекта из UI даёт 403, тот же запрос с заголовком — 201.
-Evidence: `qa/evidence/browser/E2E_RESULT.json` и `*.png`;
+проекта из UI даёт 403, тот же запрос с заголовком — 201. Также отсутствует
+UI мира/Kanban. Evidence: `qa/evidence/browser/E2E_RESULT.json` и `*.png`;
 лог: `qa/TEST_RESULTS/05_browser_e2e.log`.
 Подробности: `qa/BROWSER_E2E_STATUS.md`.
 
@@ -111,21 +149,34 @@ lsof -ti tcp:5173 -sTCP:LISTEN
 # завершите именно найденные PID, не убивайте чужие процессы
 ```
 
-## 6. Чистый прогон с нуля
+## 7. Карта возможностей по живому OpenAPI
+
+```bash
+.venv/bin/python qa/harness/capability_map.py
+```
+
+Ожидание на `c24f844`: 277 operations; кейсы: 22 ACTUAL, 6 PARTIAL,
+0 LOGICAL_ONLY, 0 ABSENT, 2 NOT_RUN (Q29/Q30). Это **наличие маршрутов**,
+а не PASS; поведение и UI смотрите в `PRODUCT_ACCEPTANCE.csv` и
+`DEFECTS.csv`.
+
+## 8. Чистый прогон с нуля
 
 ```bash
 rm -rf qa/artifacts/*
-rm -f qa/evidence/SMOKE_LIVE.json qa/evidence/browser/*.png qa/evidence/browser/E2E_RESULT.json
+rm -f qa/evidence/SMOKE_LIVE.json qa/evidence/browser/*.png \
+  qa/evidence/browser/E2E_RESULT.json
 .venv/bin/python -m pytest -q
 .venv/bin/python -m pytest qa/harness -q
 .venv/bin/python qa/harness/smoke_live.py
 .venv/bin/python qa/harness/browser_e2e.py
+.venv/bin/python qa/harness/capability_map.py
 ```
 
 `qa/artifacts/` и временные SQLite в git не попадают. Реальные `.env`,
 токены и персональные данные в командах не используются.
 
-## 7. Критерии допуска итоговой сборки
+## 9. Критерии допуска итоговой сборки
 
 Сборка считается готовой к демонстрации только если одновременно:
 
@@ -133,28 +184,29 @@ rm -f qa/evidence/SMOKE_LIVE.json qa/evidence/browser/*.png qa/evidence/browser/
 - `pytest qa/harness -q` — exit 0;
 - `smoke_live.py` — exit 0, все 23 проверки PASS;
 - `browser_e2e.py` — 7 наблюдений PASS и подтверждённый BLOCKED **или**
-  полноценный E2E после устранения D-002;
+  полноценный E2E после устранения D-002/D-003;
 - `git diff --check` — без ошибок;
 - в логах и evidence нет секретов, `.env`, реальных БД и персональных данных;
 - реальные вызовы GigaChat не выполнялись без отдельного допуска
   (AUD-001 / F-05 / R-06).
 
-## 8. Что считать доказательством
+## 10. Что считать доказательством
 
 - PASS — только реальный HTTP/браузер/скрипт с сохранённым логом.
-- FIXTURE/MOCK — не PASS продукта.
+- FIXTURE/MOCK и in-process `TestClient` — подтверждение backend-маршрута,
+  но не браузерного продукта.
 - Пустой `actual`/`evidence` — не PASS.
 - Исторический PASS не переносится на новую сборку.
 - Если проверка не запускалась — `NOT RUN`, если зависит от чужого модуля —
   `BLOCKED`, если выполнена частично — `PARTIAL`.
 
-## 9. Типовые сбои
+## 11. Типовые сбои
 
 | Симптом | Причина | Действие |
 |---|---|---|
-| 401 на `/api/v1/projects` в UI | нет сессии | это ожидаемо без экрана входа; см. D-002 |
+| 401 на `/api/v1/projects` в UI | нет сессии | ожидаемо без экрана входа; см. D-002 |
 | 403 `csrf_rejected` при создании из UI | frontend не шлёт `X-Hakai-CSRF` | подтверждённый дефект D-002, не ошибка запуска |
 | `address already in use` | занят 8000/5173 | освободить порт, повторить |
 | cookie не отправляется по http | `AUTH_SECURE_COOKIE=true` | для локального HTTP выставить `false` |
-| `ai_unavailable` | AI отключён или недоступен | это корректный безопасный отказ, ручной режим должен работать |
+| `ai_unavailable` | AI отключён или недоступен | корректный безопасный отказ, ручной режим работает |
 | браузер не установлен | нет Chromium | `.venv/bin/python -m playwright install chromium` |

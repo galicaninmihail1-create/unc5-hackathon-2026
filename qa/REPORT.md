@@ -1,111 +1,144 @@
-# REPORT — Product Analyst + QA (Андре) — 12.12.2026
+# REPORT — Product Analyst + QA (Андре) — 18.12.2026
 
 ## База, HEAD, ветка, чистота дерева
 
-- База продукта: `0f2a2d7cd854813fc4fbee1268580b13c4d5d797`
-  (`Document BE-009.2D acceptance and deferred requirements`).
-- Ветка: `develop_local` (копия `codex/hako-core-be0091`).
-- HEAD поставки: см. `HEAD_AT_PACKAGING.txt` в ZIP и `git rev-parse HEAD`;
-  последний доказательный коммит до delivery-документов — `65ac238`.
-- Рабочее дерево: чистое до упаковки; все QA-файлы закоммичены.
-- Upstream: `origin/codex/hako-core-be0091`; push/merge не выполнялись.
-- Handoff-пакет: `HAKAI_ANDRE_FINAL_HANDOFF_20261212/` (исключён через
-  `.git/info/exclude`), `check_package.py` → OK.
+- База продукта: `main` @ `c24f844114cc47d0488d373e950fe3fa1d0d8f0f`
+  (`Merge integrated project progress into main`), совпадает с
+  `origin/main` после отправки 18.12.2026.
+- Рабочая ветка QA: `qa/andre-baseline-20261218`; QA-изменения поверх
+  `c24f844` (backend/frontend/docs не изменяются).
+- Исторический отчёт от 12.12.2026 на базе `0f2a2d7` сохранён в истории git;
+  его PASS не переносились на новый SHA.
+- Действующий источник требований: `docs/SPECIFICATION.md` (редакция 2.3.1).
+  Реестр остатка: `docs/DEFERRED_REQUIREMENTS.md`.
 
 ## Среда
 
 - macOS 27.2.1 arm64, Python 3.12.0 (`.venv`, pip 26.3.1),
   Node v26.15.0, npm 11.21.3.
+- FastAPI 0.115.12, Starlette 0.46.2, AnyIO 4.16.0, HTTPX 0.28.1,
+  Pytest 8.3.5, Ruff 0.11.13, Playwright 1.66.0.
 - `backend/requirements-dev.txt` установлен, `pip check` OK.
-- Playwright 1.66.0 + Chromium для браузерного слоя
-  (`qa/requirements-qa.txt`, не продуктовая зависимость).
-- Реальный AI выключен: `AI_DISABLED=true`, `HAKO_ENABLED=false`,
-  провайдерских ключей нет.
+- Реальный AI выключен на всех прогонах: `AI_DISABLED=true`,
+  `HAKO_ENABLED=false`, `GIGACHAT_FREE_QUOTA_CONFIRMED=false`,
+  `GIGACHAT_CREDENTIALS=''`; реальных вызовов GigaChat не было.
 
-## Сделано (IDs требований, файлы, коммиты)
-
-| ID | Результат | Файлы | Коммит |
-|---|---|---|---|
-| Q01 Traceability | 38 строк P0-A/P0-B + DR-001…018 + R-01/02/03/06/F-05; DR-019 отдельно | `qa/REQUIREMENTS_TRACE.csv`, `qa/REQUIREMENTS_TRACE_P1.csv`, `qa/harness/build_trace.py` | `7e75c08` |
-| Q02 Сквозные пути | 30 кейсов, actual/evidence; живой HTTP-путь соло-тимлида подтверждён, остальные размечены | `qa/PRODUCT_ACCEPTANCE.csv`, `qa/evidence/SMOKE_LIVE.json` | `4531483` |
-| Q03 Новые решения | 10 synthetic fixtures / 59 кейсов; голосование, owner bypass, версии, mentor scope, disputes, canonical, private, data rights, AI unavailable | `qa/fixtures/synthetic/*.json`, `qa/evidence/FIXTURE_COVERAGE.csv` | `d4b1663` |
-| Q04 Hako quality | Слепой протокол, 8 измерений, gate-проверки, T-ID, P01–P12; статус `NOT RUN`, баллов нет | `qa/HAKO_QUALITY_RUBRIC.md` | `65ac238` |
-| Q05 UX | Наблюдения по loading/error/retry, motion, quotas, severity, mini, world, stale, mobile/a11y | `qa/UX_FINDINGS.md` | delivery docs |
-| Q06 Сдача | Runbook, integration gate, browser status, defects, отчёт, ZIP | `qa/RUNBOOK.md`, `qa/INTEGRATION.md`, `qa/DEFECTS.csv`, `qa/BROWSER_E2E_STATUS.md`, `qa/REPORT.md` | delivery docs |
-
-Дополнительно: WP0 baseline (`2007577`), WP1 capability map (`2007577`),
-WP4 live smoke (`4531483`), WP6 browser evidence (`65ac238`).
-Всего в поставке 55+ файлов, ~6 150 строк QA-кода/данных/документов;
-backend/frontend не изменялись.
-
-## Не сделано / PARTIAL / BLOCKED / NOT RUN
-
-- `REQUIREMENTS_TRACE.csv`: 11 `PARTIAL`, 1 `BLOCKED`, 26 `NOT RUN`, 0 `PASS`.
-  Причина: трассировка фиксирует требования, а не дублирует smoke; PASS
-  относится к конкретным acceptance-кейсам.
-- `PRODUCT_ACCEPTANCE.csv`: 3 `PASS` (Q01–Q03), 4 `PARTIAL`
-  (Q04 AI unavailable, Q25 snapshot/motion, Q26 соло-проект, Q28
-  контракт/resync), 1 `BLOCKED` (Q30 браузерный путь), 22 `NOT RUN`.
-- `REQUIREMENTS_TRACE_P1.csv`: DR-019 — `NOT RUN`.
-- Q04 (качество Hako): `NOT RUN`; реальные вызовы запрещены
-  (AUD-001 / F-05 / R-06).
-- Q05 UX: подтверждены только отдельные состояния оболочки; полный UI
-  Hako отсутствует (`BLOCKED`/`PARTIAL`).
-- Q06: браузерный E2E — `BLOCKED` из-за D-002; Q29 (backup/restore) —
-  `NOT RUN`; Q30 (полный путь после merge) — `BLOCKED` тем же D-002.
-- Не проверялись: границы команд 2/6/20/50/51, конкурентные операции,
-  backup/restore, реальная модель, мобильная вёрстка, axe/доступность,
-  visual regression.
-- D-001/004/005/006/007/008 — утверждённые отложенные DR, а не свежие
-  регрессии; статус `OPEN (approved deferral)`.
-
-## Контракты: старый → новый, logical mapping, совместимость
-
-- Изменений API нет: old = new. Поставка аддитивная, только `qa/**`.
-- `docs/OPENAPI_BE-009.2D.json` — 128 paths / 152 operations / 253 schemas;
-  пакетная копия байт-идентична.
-- Проверены инварианты: `/api/v1`, cookie `hakai_session` (dev/http) и
-  `__Host-hakai_session` (prod/https), `X-Hakai-CSRF: 1` для небезопасных
-  методов, error envelope `{"error":{"code","message"}}`, создание проекта
-  с `event_version: 0` и пустыми полями события (не `event: null`).
-- Logical mapping есть только для ещё не реализованных DR-маршрутов
-  (`governance.*`, `mentor.*`, `group.*`, `package.*`, `data.*`, `defense.*`);
-  они помечены `LOGICAL_ONLY`/`NOT RUN`, а не как HTTP.
-- Совместимость: frontend проксирует `/api` на `127.0.0.1:8000`; QA harness
-  использует те же контракты, что и продукт.
-
-## Тесты
+## Тесты и доказательства на `c24f844`
 
 | # | Команда | Дата | Exit | Результат | Тип | Лог |
 |---|---|---|---|---|---|---|
-| 01 | `.venv/bin/python -m pytest -q` | 11.12 23:35 | 0 | 444 passed, 1 warning, 152.80s | offline | `qa/TEST_RESULTS/01_pytest_baseline.log` |
-| 02 | `cd frontend && npm ci && npm run typecheck && npm run build` | 11.12 23:35 | 0 | typecheck OK; 1586 modules, 884 ms | offline | `qa/TEST_RESULTS/02_frontend_build.log` |
-| 03 | `.venv/bin/python -m pytest qa/harness -q` | 12.12 09:08 | 0 | 243 passed | fixture | `qa/TEST_RESULTS/03_contract_fixtures.log` |
-| 04 | `.venv/bin/python qa/harness/smoke_live.py` | 12.12 09:20 | 0 | 23 checks PASS | live HTTP | `qa/TEST_RESULTS/04_smoke_live.log` |
-| 05 | `.venv/bin/python qa/harness/browser_e2e.py` | 12.12 09:20 | 0 | 7 observations PASS; status `BLOCKED` | browser | `qa/TEST_RESULTS/05_browser_e2e.log` |
-| — | реальный GigaChat | — | — | `NOT RUN` (запрещён) | provider | — |
+| 01 | `.venv/bin/python -m pytest -q` | 18.12 | 0 | **945 passed, 1 warning**, 723.16s | offline | `qa/TEST_RESULTS/01_pytest_baseline.log` |
+| 02 | `cd frontend && npm ci && npm run typecheck && npm run build` | 18.12 | 0 | npm ci 83 packages; typecheck OK; vite 1586 modules, 1.44s | offline | `qa/TEST_RESULTS/02_frontend_build.log` |
+| 03 | `.venv/bin/python -m pytest qa/harness -q` | 18.12 | 0 | **243 passed in 0.10s** | fixture | `qa/TEST_RESULTS/03_contract_fixtures.log` |
+| 04 | `.venv/bin/python qa/harness/smoke_live.py` | 18.12 | 0 | **23 checks PASS** | live HTTP | `qa/TEST_RESULTS/04_smoke_live.log` |
+| 05 | `.venv/bin/python qa/harness/browser_e2e.py` | 18.12 | 0 | **7 observations PASS; status BLOCKED** | browser | `qa/TEST_RESULTS/05_browser_e2e.log` |
+| 06 | targeted pytest (31 файл доставленных backend-функций) | 18.12 | 0 | **321 passed, 1 warning**, 313.00s | offline HTTP | `qa/TEST_RESULTS/06_backend_delivery_retest.log` |
+| — | `capability_map.py` | 18.12 | 0 | 277 operations; 22 ACTUAL / 6 PARTIAL / 0 LOGICAL_ONLY / 0 ABSENT / 2 NOT_RUN | static OpenAPI | `qa/evidence/CAPABILITY_MAP.csv` |
+| — | реальный GigaChat | — | — | `NOT RUN` (запрещён до допуска) | provider | — |
 
-Рядом с каждым логом лежит `.meta.txt` с командой, датой, exit code и типом.
-`exit 0` у браузерного скрипта означает «эксперимент вокруг блокера
-завершён», а не «продуктовый E2E пройден».
+Единственное предупреждение pytest (`945 passed, 1 warning` и `321 passed,
+1 warning`) — Starlette `TestClient` deprecation `anyio.abc.BlockingPortal`,
+не дефект HAKAI. `exit 0` у браузерного скрипта означает «эксперимент вокруг
+блокера завершён», а не «продуктовый E2E пройден».
 
-## Безопасность
+Рядом с каждым логом лежит `.meta.txt` с командой, датой, exit code, базой
+и типом прогона.
 
-- `git diff --check` — без ошибок после нормализации CSV к LF.
-- Локальный secret scan (regex: private key, AWS key, Bearer/Authorization,
-  api_key/secret/password/token, длинный hex): реальных секретов нет.
-  Совпадения по 64-символьным hex — это контрольные суммы SHA-256 в
-  `SHA256SUMS.txt`, а не ключи. Тестовые пароли в harness переименованы в
-  `PASSPHRASE` и не дают доступа к внешним сервисам.
-- В поставке нет `.env`, токенов, реальных БД, `node_modules`, `.venv`,
-  `.git`, персональных чатов и сырых секретов в логах.
-- ACL подтверждён живьём: 401 без сессии, 403 без CSRF/чужой роли, 404 на
-  чужой проект, private/mentor threads недоступны.
-- Real AI gate: `AI_DISABLED=true`; `ai_unavailable` — безопасный отказ,
-  ручной режим продолжает работу. Реальные вызовы не выполнялись.
-- Данные в fixtures синтетические; регистрационные имена и пароли — QA-only.
+## Что подтверждено на `c24f844`
 
-## Инструкция воспроизведения с чистой базы
+- Полная offline-регрессия: **945 passed**.
+- Живой HTTP smoke: **23/23 PASS** — health, 401/403/CSRF, две независимые
+  сессии, ACL/404, приглашения, лобби, кейс→требования→роли→концепция→
+  паспорт→план, циклический план отклонён, зависимости блокируют, отчёт не
+  завершает задачу, `ai_unavailable`, ручная критическая проверка,
+  snapshot/work-state/events, threads/privacy, memory ACL, artifact version
+  conflict, skills scope, technical workspace/resync, logout.
+- Целевой backend-retest **321 passed** по доставленным разделам:
+  гостевой вход, governance/R-01, ментор/R-02, группы/споры/мини-диалоги/
+  эпизоды/R-03, пакеты задач, персональные данные/экспорт/перенос/удаление,
+  внешняя обработка/согласия/отзыв, защита/подготовка, restore/tombstones,
+  retention и account lifecycle.
+- Frontend собирается: `tsc --noEmit` и `vite build` без ошибок.
+- Браузерный слой: 7 наблюдений PASS (landing, 401 без сессии, cookie сессии,
+  403 без CSRF, 201 с CSRF, reduced motion, mobile 390×844 без overflow).
+
+## Матрицы и дефекты (актуальные статусы)
+
+- `qa/PRODUCT_ACCEPTANCE.csv`: **3 PASS** (Q01–Q03), **26 PARTIAL**, **1
+  BLOCKED** (Q30), 0 FAIL. `PARTIAL` отражает подтверждённый backend HTTP
+  (через `TestClient`) при отсутствии подключённого UI/полного браузерного
+  пути либо незакрытых пунктах реестра; это не выдача backend за продукт.
+- `qa/REQUIREMENTS_TRACE.csv`: **37 PARTIAL**, **1 BLOCKED** (DR-016);
+  `REQUIREMENTS_TRACE_P1.csv`: DR-019 — `NOT RUN` (P1 вне MVP).
+- `qa/DEFECTS.csv`: 9 дефектов.
+  - **OPEN:** D-002 (critical, Илья) — нет экрана входа и `X-Hakai-CSRF`,
+    запись из UI получает 403; D-003 (high, Илья) — нет мира/Kanban/прогресса
+    P0 и подключения UI к новым backend-маршрутам.
+  - **BLOCKED:** D-009 (high, Рагим) — качество/безопасность реальной модели
+    не подтверждены, провайдер не допущен.
+  - **PARTIAL:** D-006 (medium, Айдар) — backend HTTP групп/споров/мини-
+    диалогов есть, но открытые пункты R-03 и UI остаются.
+  - **FIXED на уровне backend HTTP** (UI/эксплуатация не проверены):
+    D-001 (гость), D-004 (governance/R-01), D-005 (ментор), D-007 (пакеты),
+    D-008 (данные/экспорт/удаление). Их нельзя показывать как готовый
+    продуктовый UI.
+- `qa/evidence/CAPABILITY_MAP.csv` пересчитана по живому OpenAPI `c24f844`:
+  277 operations, 22 ACTUAL / 6 PARTIAL / 2 NOT_RUN. Это карта наличия
+  маршрутов, а не PASS.
+
+## Что не сделано / ограничения
+
+- Браузерный E2E Q30 — **BLOCKED** из-за D-002/D-003 (frontend остаётся демо
+  SprintMind без login/CSRF/world/Kanban).
+- Реальный AI (качество, Anti-Slop на живой модели, транспорт) — **NOT RUN**
+  из-за запрета AUD-001 / F-05 / R-06 (D-009).
+- UI гостя, governance, ментора, групп, пакетов, данных и защиты не
+  подключён и не проверялся в браузере.
+- Открытые пункты R-01/R-02/R-03 по `docs/DEFERRED_REQUIREMENTS.md` остаются
+  PARTIAL (коллективное назначение, урегулирование, часть сводок/делегирования,
+  групповой AI и др.).
+- Реальное эксплуатационное восстановление/retention и физическое удаление
+  не проверялись (локальные/ops-тесты прошли).
+- Не проверялись: границы команд 2/6/20/50/51, реальная нагрузка,
+  конкурентные сценарии в живом HTTP, axe/полная доступность, внутренние
+  экраны на мобильных.
+
+## Контракты и совместимость
+
+- Живой OpenAPI `backend.main:app`: **230 paths / 277 operations / 407
+  schemas**. Исторический снимок `docs/OPENAPI_BE-009.2D.json` (128 / 152 /
+  253) сохранён как исторический baseline.
+- `tests/check_openapi.py --auto-baseline --allow-dr003-nullable-dates`:
+  **breaking_changes: 0**, exit 0 (запуск с `PYTHONPATH=.`).
+- Инварианты подтверждены smoke: `/api/v1`, cookie `hakai_session` (dev/http)
+  и `__Host-hakai_session` (prod/https), обязательный `X-Hakai-CSRF: 1` для
+  небезопасных методов, error envelope `{"error":{"code","message"}}`,
+  создание проекта с `event_version: 0` и пустыми полями события.
+- QA-поставка не меняет API и продукт: только `qa/**`, `analytics/**`,
+  `presentation/**`.
+
+## Статические проверки и безопасность
+
+Выполнены 18.12.2026 на итоговом дереве:
+
+- `python tests/check_repo_hygiene.py` — OK (запрещённых отслеживаемых файлов
+  нет).
+- `python -m ruff check backend tests --exclude backend/ai/prompts.py,backend/ai/schemas.py`
+  — All checks passed (легаси-исключения совпадают с CI).
+- `python -m ruff format --check backend tests --exclude backend/ai/schemas.py`
+  — 269 files already formatted.
+- `PYTHONPATH=. python tests/check_openapi.py --auto-baseline --allow-dr003-nullable-dates`
+  — exit 0, breaking_changes 0.
+- `git diff --check` — без ошибок (CSV нормализованы в LF).
+
+Секреты и данные:
+
+- В изменённых QA/analytics/presentation-файлах нет `.env`, токенов, ключей,
+  реальных БД и персональных данных; реальные вызовы GigaChat не выполнялись.
+- Тестовые пароли и имена в harness синтетические, QA-only.
+- Временные SQLite создаются в temp/`qa/artifacts` и не коммитятся.
+
+## Воспроизведение
 
 ```bash
 python3.12 -m venv .venv
@@ -113,51 +146,39 @@ python3.12 -m venv .venv
 .venv/bin/pip install -r qa/requirements-qa.txt
 (cd frontend && npm ci)
 
-.venv/bin/python -m pytest -q
+AI_DISABLED=true HAKO_ENABLED=false GIGACHAT_FREE_QUOTA_CONFIRMED=false \
+GIGACHAT_CREDENTIALS='' .venv/bin/python -m pytest -q
 .venv/bin/python -m pytest qa/harness -q
 .venv/bin/python qa/harness/smoke_live.py
 .venv/bin/python -m playwright install chromium
 .venv/bin/python qa/harness/browser_e2e.py
+.venv/bin/python qa/harness/capability_map.py
 ```
 
-Подробности, ожидаемые результаты и типовые сбои —
-`qa/RUNBOOK.md`. Порядок применения патча и gate — `qa/INTEGRATION.md`.
-
-## Риски и что проверять после merge
-
-1. **D-002 (critical):** UI не логинится и не шлёт `X-Hakai-CSRF`; любая
-   запись из UI → 403. Это блокирует Q30.
-2. **D-003 (high):** нет мира/Kanban/прогресса P0; визуальная приёмка
-   невозможна.
-3. **D-009 (high):** реальное качество и безопасность модели не проверены;
-   нельзя публично заявлять качество ответов.
-4. **UX-11:** UI грузит только `idea`/`canvas`; план/задачи/прогресс могут
-   выглядеть пустыми при непустом сервере.
-5. **Отложенные DR:** D-001/004/005/006/007/008 не считать реализованными.
-6. После merge обязательно перезапустить smoke и browser на новом SHA;
-   исторические PASS не переносить.
-7. Проверить, что в merged diff нет backend/frontend-правок от QA и нет
-   секретов.
-
-## Требуемый порядок применения patch; пересечения
-
-1. Чистая ветка от `0f2a2d7` (не `main`, не старая история).
-2. `git cherry-pick 768d012..<QA_TIP>` или `git apply --3way change.patch`.
-3. Убедиться, что diff — только `qa/**` и документы.
-4. Прогнать `qa/RUNBOOK.md` на merged SHA.
-5. Обновить evidence и `SHA256SUMS.txt`; только затем отчёт.
-
-Пересечения: возможны только в `qa/` (если параллельно добавлялись QA-файлы)
-и в `docs/` (если менялась спецификация). Продуктовые файлы не пересекаются.
+Подробности, ожидаемые результаты и типовые сбои — `qa/RUNBOOK.md`.
+Порядок применения и gate — `qa/INTEGRATION.md`.
 
 ## Публичные утверждения
 
-- Подтверждено: offline-регрессия 444 passed; frontend собирается; живой
-  HTTP-путь соло-тимлида 23/23; ACL/CSRF/401/403/404; версии артефактов и
-  technical workspace; соло-проект без выдуманного дедлайна; AI unavailable
-  → ручной режим; reduced motion отключает анимации.
-- Не подтверждено и не заявляется: качество реальной модели, полный
-  браузерный E2E, мир/Kanban, голосование/группы/пакеты/экспорт,
-  backup/restore, нагрузочные границы.
-- Fake/MOCK не выдаются за real. Всё непроверенное явно помечено
-  `NOT RUN`/`BLOCKED`/`PARTIAL`.
+- **Подтверждено:** offline 945 passed; targeted backend 321 passed; live HTTP
+  smoke 23/23; frontend собирается; ACL/CSRF/401/403/404; AI unavailable →
+  безопасный отказ и ручной режим; reduced motion; mobile landing без overflow;
+  backend HTTP для гостя/governance/ментора/групп/пакетов/данных/защиты;
+  OpenAPI без breaking changes.
+- **Не подтверждено и не заявляется:** качество реальной модели, полный
+  браузерный E2E, UI входа/мира/Kanban, подключённые экраны новых разделов,
+  реальная нагрузка, эксплуатационное восстановление и физическое удаление,
+  полное закрытие открытых пунктов R-01/R-03.
+- Backend HTTP не выдаётся за готовый продукт; FIXTURE/MOCK/TestClient не
+  повышаются до браузерного PASS.
+
+## Риски для защиты
+
+1. **D-002 (critical):** UI не может записывать данные без CSRF-заголовка и
+   входа — главный барьер демонстрации.
+2. **D-003 (high):** нет мира/Kanban и продуктового UI новых разделов.
+3. **D-009 (high):** реальный AI не проверен; нельзя публично заявлять
+   качество ответов.
+4. **UX-11:** UI показывает пустой план/прогресс при непустом сервере.
+5. **Backend ≠ UI:** D-001/004/005/007/008 закрыты только на backend HTTP;
+   в демо-скрипте это нужно явно разделять.

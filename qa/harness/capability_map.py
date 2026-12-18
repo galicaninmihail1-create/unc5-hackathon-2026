@@ -1,11 +1,11 @@
-"""WP1: карта возможностей baseline BE-009.2D по 30 стартовым кейсам.
+"""WP1: карта возможностей по 30 стартовым кейсам (перепроверка 18.12.2026).
 
-Скрипт статически сверяет шаги кейсов с опубликованным OpenAPI и с
-предложенным logical-контрактом. Он не запускает продукт и не доказывает
+Скрипт статически сверяет шаги кейсов с живым OpenAPI `backend.main:app`
+и с logical-контрактом из fixtures. Он не запускает продукт и не доказывает
 PASS: результат — только классификация ACTUAL / PARTIAL / LOGICAL_ONLY /
 ABSENT / NOT_RUN с точным списком отсутствующих маршрутов.
 
-Запуск:
+Запуск (из корня репозитория):
     .venv/bin/python qa/harness/capability_map.py
 """
 
@@ -13,11 +13,14 @@ from __future__ import annotations
 
 import csv
 import json
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-OPENAPI_PATH = ROOT / "docs/OPENAPI_BE-009.2D.json"
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
 OPERATIONS_PATH = ROOT / "qa/fixtures/contract/operations.json"
+OPENAPI_SOURCE = "backend.main:app.openapi() @ c24f844"
 OUTPUT_CSV = ROOT / "qa/evidence/CAPABILITY_MAP.csv"
 OUTPUT_SUMMARY = ROOT / "qa/evidence/CAPABILITY_MAP_SUMMARY.txt"
 
@@ -321,7 +324,10 @@ CASES: list[dict] = [
             {"name": "tools catalog", "logical": ["tools.profile", "tools.update"]},
             {
                 "name": "tools UI/alias",
-                "absent": ("каталог инструментов и алиасы не опубликованы в baseline"),
+                "absent": (
+                    "HTTP-каталог /skills/me/catalogue и /skills/me/tools есть; "
+                    "UI выбора инструментов/алиасов не проверялся"
+                ),
             },
         ],
     },
@@ -377,10 +383,10 @@ CASES: list[dict] = [
         "steps": [
             {"name": "logical delete", "logical": ["data.delete"]},
             {
-                "name": "account deletion route",
+                "name": "operational backup/retention",
                 "absent": (
-                    "маршрута удаления аккаунта нет; физическое удаление и backup — "
-                    "политика DR-018, зона Дениса/Айдара"
+                    "DELETE /auth/account и retention-тесты есть; реальное "
+                    "эксплуатационное удаление/backup не проверялось"
                 ),
             },
         ],
@@ -423,7 +429,11 @@ CASES: list[dict] = [
             {"name": "solo project", "http": [("post", "/projects")]},
             {
                 "name": "guest identity",
-                "absent": ("гостевой вход и привязка аккаунта не реализованы (DR-001, P0-B)"),
+                "http": [
+                    ("post", "/auth/guest"),
+                    ("post", "/auth/guest/recover"),
+                    ("post", "/auth/guest/register"),
+                ],
             },
         ],
     },
@@ -493,8 +503,8 @@ CASES: list[dict] = [
             {
                 "name": "integrated browser path",
                 "absent": (
-                    "интеграционный прогон на общей ветке; на этой базе UI нет, "
-                    "реальный провайдер заблокирован"
+                    "браузерный E2E на c24f844 заблокирован D-002/D-003: нет входа "
+                    "и X-Hakai-CSRF; реальный провайдер не допущен"
                 ),
             },
         ],
@@ -503,9 +513,89 @@ CASES: list[dict] = [
 ]
 
 
+LOGICAL_HTTP = {
+    "governance.read": ("get", "/api/v1/projects/{project_id}/governance"),
+    "governance.propose": ("post", "/api/v1/projects/{project_id}/governance/proposals"),
+    "governance.vote": (
+        "post",
+        "/api/v1/projects/{project_id}/governance/proposals/{proposal_id}/votes",
+    ),
+    "governance.delegate": (
+        "post",
+        "/api/v1/projects/{project_id}/governance/delegations/{delegation_id}/{action}",
+    ),
+    "mentor.summary": ("get", "/api/v1/projects/{project_id}/mentor/summary"),
+    "mentor.question": ("get", "/api/v1/projects/{project_id}/mentor/questions"),
+    "group.list": ("get", "/api/v1/projects/{project_id}/discussions"),
+    "group.propose": ("post", "/api/v1/projects/{project_id}/discussion-proposals"),
+    "group.consent": (
+        "post",
+        "/api/v1/projects/{project_id}/discussions/{group_id}/invitations",
+    ),
+    "group.detail": ("get", "/api/v1/projects/{project_id}/discussions/{group_id}"),
+    "group.membership": (
+        "get",
+        "/api/v1/projects/{project_id}/discussions/{group_id}/members",
+    ),
+    "group.close_propose": (
+        "post",
+        "/api/v1/projects/{project_id}/discussions/{group_id}/close-proposals",
+    ),
+    "group.close_vote": (
+        "post",
+        "/api/v1/projects/{project_id}/discussion-proposals/{proposal_id}/decisions",
+    ),
+    "group.reopen": ("post", "/api/v1/projects/{project_id}/discussion-reopen-proposals"),
+    "dispute.read": (
+        "get",
+        "/api/v1/projects/{project_id}/discussion-disputes/{dispute_id}",
+    ),
+    "dispute.appoint": (
+        "post",
+        "/api/v1/projects/{project_id}/discussion-disputes/{dispute_id}/recusals",
+    ),
+    "dispute.resolve": (
+        "post",
+        "/api/v1/projects/{project_id}/discussion-disputes/{dispute_id}/actions",
+    ),
+    "problem.read": (
+        "get",
+        "/api/v1/projects/{project_id}/discussion-proposals/{proposal_id}",
+    ),
+    "problem.report": ("post", "/api/v1/projects/{project_id}/discussion-proposals"),
+    "mini.list": ("get", "/api/v1/projects/{project_id}/mini-dialogues"),
+    "mini.respond": (
+        "post",
+        "/api/v1/projects/{project_id}/mini-dialogues/{question_id}/actions",
+    ),
+    "tools.profile": ("get", "/api/v1/projects/{project_id}/skills/me/tools"),
+    "tools.update": (
+        "put",
+        "/api/v1/projects/{project_id}/skills/me/tools/{tool_id}",
+    ),
+    "package.request": ("post", "/api/v1/projects/{project_id}/work-packages"),
+    "package.read": (
+        "get",
+        "/api/v1/projects/{project_id}/work-packages/{package_id}",
+    ),
+    "package.download": (
+        "get",
+        "/api/v1/projects/{project_id}/work-packages/{package_id}/download",
+    ),
+    "defense.read": ("get", "/api/v1/projects/{project_id}/defense"),
+    "defense.practice": ("post", "/api/v1/projects/{project_id}/defense/practice"),
+    "data.consent": ("post", "/api/v1/projects/{project_id}/external-processing/consent"),
+    "data.export": ("post", "/api/v1/projects/{project_id}/data/exports"),
+    "data.delete": ("delete", "/api/v1/auth/account"),
+    "data.transfer": ("post", "/api/v1/projects/{project_id}/data/transfers"),
+}
+
+
 def load_openapi() -> dict[tuple[str, str], dict]:
-    """Возвращает {(method, path): operation} для baseline OpenAPI."""
-    data = json.loads(OPENAPI_PATH.read_text(encoding="utf-8"))
+    """Возвращает {(method, path): operation} для живого OpenAPI приложения."""
+    from backend.main import app
+
+    data = app.openapi()
     operations = {}
     for path, methods in data["paths"].items():
         for method, operation in methods.items():
@@ -533,7 +623,14 @@ def step_status(step: dict, openapi: dict, logical: set[str]) -> tuple[str, list
         unknown = [op for op in step["logical"] if op not in logical]
         if unknown:
             raise ValueError(f"unknown logical operation: {unknown}")
-        return "LOGICAL_ONLY", []
+        for op in step["logical"]:
+            mapping = LOGICAL_HTTP.get(op)
+            if mapping is None:
+                return "LOGICAL_ONLY", []
+            method, path = mapping
+            if (method.upper(), path) not in openapi:
+                return "LOGICAL_ONLY", [f"{op} -> {method.upper()} {path}"]
+        return "ACTUAL", []
     raise ValueError(f"step without source: {step['name']}")
 
 
@@ -582,11 +679,15 @@ def main() -> None:
                             "logical_op": "",
                             "auth_csrf_role": AUTH_READ if method == "get" else AUTH_WRITE,
                             "case_verdict": "",
-                            "note": "" if exists else "отсутствует в OpenAPI BE-009.2D",
+                            "note": "" if exists else "отсутствует в живом OpenAPI",
                         }
                     )
             elif "logical" in step:
                 for op in step["logical"]:
+                    mapping = LOGICAL_HTTP.get(op)
+                    exists = bool(
+                        mapping and (mapping[0].upper(), mapping[1]) in openapi
+                    )
                     case_rows.append(
                         {
                             "case_id": case["id"],
@@ -594,13 +695,18 @@ def main() -> None:
                             "case_title": case["title"],
                             "step": step["name"],
                             "kind": "logical",
-                            "method": "",
-                            "path": "",
-                            "exists_baseline": "not_http",
+                            "method": mapping[0].upper() if mapping else "",
+                            "path": mapping[1] if mapping else "",
+                            "exists_baseline": "yes" if exists else "not_http",
                             "logical_op": op,
                             "auth_csrf_role": "server-side; actor из сессии, не из client",
                             "case_verdict": "",
-                            "note": "предложенный logical-контракт, не HTTP endpoint",
+                            "note": (
+                                "logical op mapped to HTTP "
+                                + " ".join(mapping)
+                                if mapping
+                                else "предложенный logical-контракт, не HTTP endpoint"
+                            ),
                         }
                     )
             else:
@@ -628,7 +734,7 @@ def main() -> None:
 
     OUTPUT_CSV.parent.mkdir(parents=True, exist_ok=True)
     with OUTPUT_CSV.open("w", encoding="utf-8", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=list(rows[0].keys()))
+        writer = csv.DictWriter(handle, fieldnames=list(rows[0].keys()), lineterminator="\n")
         writer.writeheader()
         writer.writerows(rows)
 
@@ -636,8 +742,8 @@ def main() -> None:
     for case_id, verdict in verdicts.items():
         counts.setdefault(verdict, []).append(case_id)
     summary_lines = [
-        "WP1 capability map — baseline BE-009.2D (128 paths / 152 operations)",
-        f"OpenAPI: {OPENAPI_PATH.relative_to(ROOT)}",
+        f"WP1 capability map — re-baseline 18.12.2026 ({OPENAPI_SOURCE})",
+        f"Live OpenAPI: {len(openapi)} operations",
         f"Logical contract: {OPERATIONS_PATH.relative_to(ROOT)}",
         "",
         "Verdicts (case counts):",
@@ -649,7 +755,7 @@ def main() -> None:
     summary_lines += [
         "",
         "Правило: ACTUAL/PARTIAL — только про наличие маршрутов, не про PASS.",
-        "LOGICAL_ONLY/ABSENT/NOT_RUN не могут быть закрыты на этой базе.",
+        "Наличие маршрута не доказывает поведение, UI или реальный AI; см. PRODUCT_ACCEPTANCE.csv.",
     ]
     OUTPUT_SUMMARY.write_text("\n".join(summary_lines) + "\n", encoding="utf-8")
     print("\n".join(summary_lines))

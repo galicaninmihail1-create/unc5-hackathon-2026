@@ -1,0 +1,15 @@
+dimension,key,count
+severity,medium,5
+severity,high,3
+severity,critical,1
+owner,Айдар,3
+owner,Денис,3
+owner,Илья,2
+owner,Рагим,1
+status,FIXED (backend HTTP); UI NOT RUN,3
+status,OPEN,2
+status,BLOCKED (provider not admitted),1
+status,FIXED (backend HTTP); R-01 scope PARTIAL,1
+status,FIXED (backend HTTP); ops PARTIAL,1
+status,PARTIAL (backend HTTP); R-03 broader scope open,1
+total,all,9

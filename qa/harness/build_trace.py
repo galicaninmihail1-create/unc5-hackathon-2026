@@ -1,16 +1,17 @@
-"""WP2: сборка REQUIREMENTS_TRACE.csv для P0-A / P0-B и связанных решений.
+"""WP2: историческая сборка REQUIREMENTS_TRACE.csv от 12.12.2026.
 
-Источники: docs/SPECIFICATION.md (2.3 baseline), реестр DR из пакета сдачи,
-утверждённые решения 01_FINAL_DECISIONS.md. Скрипт не выдумывает результаты:
-все продуктовые статусы остаются NOT RUN до прогонов WP4/WP6.
+Внимание: файл воспроизводит только исторический срез на `0f2a2d7`.
+Актуальные статусы на `c24f844` (18.12.2026) обновлены в CSV отдельно;
+запуск без явного флага отказан, чтобы не затереть свежие доказательства.
 
-Запуск:
-    .venv/bin/python qa/harness/build_trace.py
+Запуск только для исторического baseline:
+    .venv/bin/python qa/harness/build_trace.py --write-baseline-20261212
 """
 
 from __future__ import annotations
 
 import csv
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -565,13 +566,19 @@ def write(path: Path, rows: list[dict]) -> None:
         if item["status"] == "PASS" and not item["evidence"]:
             raise ValueError(f"PASS without evidence: {item['req_id']}")
     with path.open("w", encoding="utf-8", newline="") as handle:
-        writer = csv.DictWriter(handle, fieldnames=FIELDS)
+        writer = csv.DictWriter(handle, fieldnames=FIELDS, lineterminator="\n")
         writer.writeheader()
         writer.writerows(rows)
     print(f"{path.name}: {len(rows)} rows")
 
 
 def main() -> None:
+    if "--write-baseline-20261212" not in sys.argv:
+        raise SystemExit(
+            "Отказано: build_trace.py перезаписывает актуальные CSV историческим "
+            "срезом 12.12.2026. Актуальные статусы см. qa/REPORT.md; для "
+            "исторического baseline запустите с --write-baseline-20261212."
+        )
     write(OUT_P0, P0_ROWS)
     write(OUT_P1, P1_ROWS)
     statuses: dict[str, int] = {}

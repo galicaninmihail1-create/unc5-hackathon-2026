@@ -1,8 +1,9 @@
-COMMAND: .venv/bin/python qa/harness/browser_e2e.py
-DATE: 2026-12-12 09:20:11 +0500
+COMMAND: AI_DISABLED=true HAKO_ENABLED=false GIGACHAT_FREE_QUOTA_CONFIRMED=false GIGACHAT_CREDENTIALS='' .venv/bin/python qa/harness/browser_e2e.py
+DATE: 2026-12-18
 TYPE: browser (real uvicorn :8000 + Vite :5173, Chromium, AI_DISABLED=true)
 EXIT: 0
 RESULT: 7 observations PASS; product E2E status BLOCKED
 LOG: qa/TEST_RESULTS/05_browser_e2e.log
 EVIDENCE: qa/evidence/browser/E2E_RESULT.json + screenshots
-NOTE: exit 0 means the blocker experiment completed; full product E2E was not run
+BASE: main c24f844114cc47d0488d373e950fe3fa1d0d8f0f
+NOTE: exit 0 means the blocker experiment completed; full product E2E was not run because D-002/D-003 remain open
