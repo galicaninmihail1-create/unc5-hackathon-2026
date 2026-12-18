@@ -1,9 +1,9 @@
 {
-  "generated_at": "2026-12-18T10:05:34+00:00",
-  "harness_commit": "c24f844114cc47d0488d373e950fe3fa1d0d8f0f",
+  "generated_at": "2026-12-18T11:43:08+00:00",
+  "harness_commit": "4652bd63aa712a894ca831a7ad2315618d9de695",
   "product_base": "c24f844114cc47d0488d373e950fe3fa1d0d8f0f",
-  "base_url": "http://127.0.0.1:57361",
-  "server_command": "/Users/andrekravitz/Documents/workplace/unc5-hackathon-2026/.venv/bin/python -m uvicorn backend.main:app --host 127.0.0.1 --port 57361",
+  "base_url": "http://127.0.0.1:58815",
+  "server_command": "/Users/andrekravitz/Documents/workplace/unc5-hackathon-2026/.venv/bin/python -m uvicorn backend.main:app --host 127.0.0.1 --port 58815",
   "environment": {
     "AUTH_SECURE_COOKIE": "false",
     "AI_DISABLED": "true",
@@ -68,7 +68,7 @@
       "name": "concept_human_selection",
       "status": "PASS",
       "detail": [
-        "87f4ade4-b78a-4325-b98b-e27f6790f740"
+        "ea9ad52d-8b73-4a60-a3d7-7c5fab19f416"
       ]
     },
     {
@@ -95,7 +95,7 @@
       "name": "plan_approved_and_readable",
       "status": "PASS",
       "detail": {
-        "approved": "dce5a008-a1d8-4ac3-ba54-6db986f33f9b",
+        "approved": "cedaa437-b3ec-48ee-affa-45c729a440b9",
         "tasks": 2
       }
     },
@@ -203,8 +203,8 @@
       "detail": {
         "own_version": 1,
         "team_members": [
-          "b2197745-3052-4137-bf0b-764710388bd2",
-          "c15811f9-cdad-4a3d-835f-b2c35d6b0a9a"
+          "04c5aff7-0445-4402-bf05-e9eab5320a08",
+          "332bc5a3-2872-4b69-a20d-b88598015f81"
         ],
         "mentor_team_skills": 403
       }
@@ -224,8 +224,8 @@
           2
         ],
         "impact_tasks": [
-          "8e914d66-4fd8-417c-a89e-70e641c59434",
-          "fa2ede8e-6467-4dfb-9262-204347924177"
+          "402e2ea2-8d08-42bc-8a60-9021c6de1c16",
+          "d5077c3f-44e2-4534-b909-e9827df2bd1f"
         ],
         "same_fingerprint": true,
         "events": [
@@ -257,5 +257,5 @@
     "team size boundaries 2/6/20/50/51 and concurrent operations",
     "backup/restore, retention and tombstone policy"
   ],
-  "server_log_tail": "f-cc20-4f6d-8beb-4f942602865a/artifacts/idea HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:57392 - \"GET /api/v1/projects/2497de5f-cc20-4f6d-8beb-4f942602865a/skills/me HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:57391 - \"GET /api/v1/projects/2497de5f-cc20-4f6d-8beb-4f942602865a/skills HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:57393 - \"GET /api/v1/projects/2497de5f-cc20-4f6d-8beb-4f942602865a/skills HTTP/1.1\" 403 Forbidden\nINFO:     127.0.0.1:57393 - \"GET /api/v1/projects/2497de5f-cc20-4f6d-8beb-4f942602865a/skills HTTP/1.1\" 403 Forbidden\nINFO:     127.0.0.1:57391 - \"GET /api/v1/projects/2497de5f-cc20-4f6d-8beb-4f942602865a/snapshot HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:57391 - \"POST /api/v1/projects/2497de5f-cc20-4f6d-8beb-4f942602865a/technical-workspace/resources HTTP/1.1\" 201 Created\nINFO:     127.0.0.1:57391 - \"POST /api/v1/projects/2497de5f-cc20-4f6d-8beb-4f942602865a/technical-workspace/resources/01a62f74-bff1-4429-a4ea-660550de1d5b/approve HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:57391 - \"POST /api/v1/projects/2497de5f-cc20-4f6d-8beb-4f942602865a/technical-workspace/resources HTTP/1.1\" 201 Created\nINFO:     127.0.0.1:57391 - \"POST /api/v1/projects/2497de5f-cc20-4f6d-8beb-4f942602865a/technical-workspace/resources/fb0d192b-5039-4a41-b1ea-b6fd4112b99c/approve HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:57391 - \"POST /api/v1/projects/2497de5f-cc20-4f6d-8beb-4f942602865a/technical-workspace/resources HTTP/1.1\" 201 Created\nINFO:     127.0.0.1:57391 - \"POST /api/v1/projects/2497de5f-cc20-4f6d-8beb-4f942602865a/technical-workspace/resources/46144c63-656e-539d-8eb5-28758fa851d5/approve HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:57391 - \"POST /api/v1/projects/2497de5f-cc20-4f6d-8beb-4f942602865a/technical-workspace/resources HTTP/1.1\" 201 Created\nINFO:     127.0.0.1:57391 - \"POST /api/v1/projects/2497de5f-cc20-4f6d-8beb-4f942602865a/technical-workspace/resources/5f2b4e01-3376-4843-9019-ab47593f6cbd/approve HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:57391 - \"POST /api/v1/projects/2497de5f-cc20-4f6d-8beb-4f942602865a/technical-workspace/resources HTTP/1.1\" 201 Created\nINFO:     127.0.0.1:57391 - \"POST /api/v1/projects/2497de5f-cc20-4f6d-8beb-4f942602865a/technical-workspace/resources/135805f2-31c1-48b7-96bc-d9a64de61eab/approve HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:57391 - \"GET /api/v1/projects/2497de5f-cc20-4f6d-8beb-4f942602865a/technical-workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:57391 - \"GET /api/v1/projects/2497de5f-cc20-4f6d-8beb-4f942602865a/technical-workspace/resources/5f2b4e01-3376-4843-9019-ab47593f6cbd HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:57391 - \"POST /api/v1/projects/2497de5f-cc20-4f6d-8beb-4f942602865a/technical-workspace/resources/5f2b4e01-3376-4843-9019-ab47593f6cbd/revisions HTTP/1.1\" 201 Created\nINFO:     127.0.0.1:57391 - \"POST /api/v1/projects/2497de5f-cc20-4f6d-8beb-4f942602865a/technical-workspace/resources/5f2b4e01-3376-4843-9019-ab47593f6cbd/approve HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:57391 - \"GET /api/v1/projects/2497de5f-cc20-4f6d-8beb-4f942602865a/technical-workspace/revisions/4bd7f31e-d578-47ba-b5e1-6a5e640f7c6e/impact HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:57391 - \"GET /api/v1/projects/2497de5f-cc20-4f6d-8beb-4f942602865a/technical-workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:57392 - \"GET /api/v1/projects/2497de5f-cc20-4f6d-8beb-4f942602865a/technical-workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:57391 - \"GET /api/v1/projects/2497de5f-cc20-4f6d-8beb-4f942602865a/events?after=4-RWm12SGlV-JsgMbq5gd85nDYfOQhfHsImEtNgkZxRbMSwiMjQ5N2RlNWYtY2MyMC00ZjZkLThiZWItNGY5NDI2MDI4NjVhIiwiYjIxOTc3NDUtMzA1Mi00MTM3LWJmMGItNzY0NzEwMzg4YmQyIiwidGVhbWxlYWQiLDAsMzYsMjBd HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:57391 - \"POST /api/v1/auth/logout HTTP/1.1\" 204 No Content\nINFO:     127.0.0.1:57391 - \"GET /api/v1/auth/me HTTP/1.1\" 401 Unauthorized\nINFO:     127.0.0.1:57391 - \"GET /api/v1/auth/me HTTP/1.1\" 401 Unauthorized\nINFO:     Shutting down\nINFO:     Waiting for application shutdown.\nINFO:     Application shutdown complete.\nINFO:     Finished server process [84954]\n"
+  "server_log_tail": "cb-560e-48a3-af02-dfca5c7957a7/artifacts/idea HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:58830 - \"GET /api/v1/projects/872627cb-560e-48a3-af02-dfca5c7957a7/skills/me HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:58829 - \"GET /api/v1/projects/872627cb-560e-48a3-af02-dfca5c7957a7/skills HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:58831 - \"GET /api/v1/projects/872627cb-560e-48a3-af02-dfca5c7957a7/skills HTTP/1.1\" 403 Forbidden\nINFO:     127.0.0.1:58831 - \"GET /api/v1/projects/872627cb-560e-48a3-af02-dfca5c7957a7/skills HTTP/1.1\" 403 Forbidden\nINFO:     127.0.0.1:58829 - \"GET /api/v1/projects/872627cb-560e-48a3-af02-dfca5c7957a7/snapshot HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:58829 - \"POST /api/v1/projects/872627cb-560e-48a3-af02-dfca5c7957a7/technical-workspace/resources HTTP/1.1\" 201 Created\nINFO:     127.0.0.1:58829 - \"POST /api/v1/projects/872627cb-560e-48a3-af02-dfca5c7957a7/technical-workspace/resources/c803858a-f31a-40dd-8dc4-d9c20cbd4ac2/approve HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:58829 - \"POST /api/v1/projects/872627cb-560e-48a3-af02-dfca5c7957a7/technical-workspace/resources HTTP/1.1\" 201 Created\nINFO:     127.0.0.1:58829 - \"POST /api/v1/projects/872627cb-560e-48a3-af02-dfca5c7957a7/technical-workspace/resources/d8f64d8f-b298-4adb-9f11-303702886c78/approve HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:58829 - \"POST /api/v1/projects/872627cb-560e-48a3-af02-dfca5c7957a7/technical-workspace/resources HTTP/1.1\" 201 Created\nINFO:     127.0.0.1:58829 - \"POST /api/v1/projects/872627cb-560e-48a3-af02-dfca5c7957a7/technical-workspace/resources/f3ae7f45-388e-543a-8384-4523f525a834/approve HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:58829 - \"POST /api/v1/projects/872627cb-560e-48a3-af02-dfca5c7957a7/technical-workspace/resources HTTP/1.1\" 201 Created\nINFO:     127.0.0.1:58829 - \"POST /api/v1/projects/872627cb-560e-48a3-af02-dfca5c7957a7/technical-workspace/resources/fa03f687-e49c-4958-bafb-e3e3e36df241/approve HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:58829 - \"POST /api/v1/projects/872627cb-560e-48a3-af02-dfca5c7957a7/technical-workspace/resources HTTP/1.1\" 201 Created\nINFO:     127.0.0.1:58829 - \"POST /api/v1/projects/872627cb-560e-48a3-af02-dfca5c7957a7/technical-workspace/resources/7e2991f2-161c-47a6-94f2-3cc2436a0de9/approve HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:58829 - \"GET /api/v1/projects/872627cb-560e-48a3-af02-dfca5c7957a7/technical-workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:58829 - \"GET /api/v1/projects/872627cb-560e-48a3-af02-dfca5c7957a7/technical-workspace/resources/fa03f687-e49c-4958-bafb-e3e3e36df241 HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:58829 - \"POST /api/v1/projects/872627cb-560e-48a3-af02-dfca5c7957a7/technical-workspace/resources/fa03f687-e49c-4958-bafb-e3e3e36df241/revisions HTTP/1.1\" 201 Created\nINFO:     127.0.0.1:58829 - \"POST /api/v1/projects/872627cb-560e-48a3-af02-dfca5c7957a7/technical-workspace/resources/fa03f687-e49c-4958-bafb-e3e3e36df241/approve HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:58829 - \"GET /api/v1/projects/872627cb-560e-48a3-af02-dfca5c7957a7/technical-workspace/revisions/a4e98d86-4160-4093-a77f-97c0d733b3c4/impact HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:58829 - \"GET /api/v1/projects/872627cb-560e-48a3-af02-dfca5c7957a7/technical-workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:58830 - \"GET /api/v1/projects/872627cb-560e-48a3-af02-dfca5c7957a7/technical-workspace HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:58829 - \"GET /api/v1/projects/872627cb-560e-48a3-af02-dfca5c7957a7/events?after=Gfm2pII7_4H4LnEhVNQf5rygfsurNwB7FALMp8oeaYJbMSwiODcyNjI3Y2ItNTYwZS00OGEzLWFmMDItZGZjYTVjNzk1N2E3IiwiMDRjNWFmZjctMDQ0NS00NDAyLWJmMDUtZTllYWI1MzIwYTA4IiwidGVhbWxlYWQiLDAsMzYsMjBd HTTP/1.1\" 200 OK\nINFO:     127.0.0.1:58829 - \"POST /api/v1/auth/logout HTTP/1.1\" 204 No Content\nINFO:     127.0.0.1:58829 - \"GET /api/v1/auth/me HTTP/1.1\" 401 Unauthorized\nINFO:     127.0.0.1:58829 - \"GET /api/v1/auth/me HTTP/1.1\" 401 Unauthorized\nINFO:     Shutting down\nINFO:     Waiting for application shutdown.\nINFO:     Application shutdown complete.\nINFO:     Finished server process [8945]\n"
 }

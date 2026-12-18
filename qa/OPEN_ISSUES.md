@@ -1,7 +1,7 @@
 # OPEN_ISSUES — остаток и владельцы
 
-Дата: 18.12.2026. База: `main` @ `c24f844` (ветка QA
-`qa/andre-baseline-20261218`).
+Дата: 18.12.2026. База: `main` @ `c24f844` (ветка
+`develop_local`, основной каталог репозитория).
 Полные шаги/expected/actual/evidence — в `qa/DEFECTS.csv`.
 
 ## 1. Дефекты

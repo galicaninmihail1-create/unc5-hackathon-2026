@@ -5,8 +5,9 @@
 - База продукта: `main` @ `c24f844114cc47d0488d373e950fe3fa1d0d8f0f`
   (`Merge integrated project progress into main`), совпадает с
   `origin/main` после отправки 18.12.2026.
-- Рабочая ветка QA: `qa/andre-baseline-20261218`; QA-изменения поверх
-  `c24f844` (backend/frontend/docs не изменяются).
+- Рабочая ветка: `develop_local` в основном каталоге
+  `/Users/andrekravitz/Documents/workplace/unc5-hackathon-2026`; QA-изменения
+  поверх `c24f844` (backend/frontend/docs не изменяются).
 - Исторический отчёт от 12.12.2026 на базе `0f2a2d7` сохранён в истории git;
   его PASS не переносились на новый SHA.
 - Действующий источник требований: `docs/SPECIFICATION.md` (редакция 2.3.1).
