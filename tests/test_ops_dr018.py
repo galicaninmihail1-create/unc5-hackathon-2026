@@ -317,6 +317,10 @@ def test_dr018_backup_and_restore_attachment_consistency(tmp_path: Path) -> None
     assert missing_check["consistent"] is False
     assert payload_sha in missing_check["missing_files"]
 
+    incomplete = create_backup(db_path, backup_dir, tag="missing")
+    assert incomplete["ok"] is False
+    assert "attachments_directory_required" in incomplete["attachment_consistency"]["reasons"]
+
     # Place valid external file -> backup & verify_restore succeed
     ext_file = att_dir / f"{payload_sha}.bin"
     ext_file.write_bytes(payload)

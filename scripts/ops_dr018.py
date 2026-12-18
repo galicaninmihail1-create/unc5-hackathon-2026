@@ -9,6 +9,7 @@ import re
 import sqlite3
 import tempfile
 import time
+from contextlib import closing
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
@@ -458,6 +459,16 @@ def _inspect_db(db_path: Path) -> dict[str, Any]:
         conn.close()
 
 
+def _check_inline_inventory(db_path: Path) -> dict[str, Any]:
+    """Without an attachments directory all required files must be in SQLite."""
+    with closing(sqlite3.connect(db_path)) as conn:
+        inventory = collect_attachment_inventory(conn)
+    reasons = list(inventory["reasons"])
+    if inventory["external_required_hashes"]:
+        reasons.append("attachments_directory_required")
+    return {"consistent": not reasons, "reasons": reasons, "attachments_manifest": {}}
+
+
 def create_backup(
     db_path: Path,
     backup_dir: Path,
@@ -469,28 +480,30 @@ def create_backup(
     if not db_path.is_file():
         raise FileNotFoundError(f"Database file not found: {db_path}")
     backup_dir.mkdir(parents=True, exist_ok=True)
-    stamp = tag or datetime.now(UTC).strftime("%Y%m%dT%H%M%SZ")
+    stamp = tag or datetime.now(UTC).strftime("%Y%m%dT%H%M%S%fZ")
     out_db = backup_dir / f"backup-{stamp}.sqlite3"
-    tmp_db = backup_dir / f".backup-{stamp}.tmp"
+    manifest_path = out_db.with_suffix(".manifest.json")
+    if manifest_path.exists() or out_db.exists():
+        raise FileExistsError(f"Backup already exists: {out_db.name}")
 
-    src = sqlite3.connect(db_path)
-    dst = sqlite3.connect(tmp_db)
-    try:
-        src.backup(dst)
-    finally:
-        dst.close()
-        src.close()
+    # Publish a complete snapshot without replacing another writer's backup.
+    with tempfile.TemporaryDirectory(dir=backup_dir, prefix=".snapshot-") as temp:
+        tmp_db = Path(temp) / "snapshot.sqlite3"
+        with closing(sqlite3.connect(db_path)) as src, closing(sqlite3.connect(tmp_db)) as dst:
+            src.backup(dst)
+        out_db.hardlink_to(tmp_db)
 
-    tmp_db.replace(out_db)
     stats = _inspect_db(out_db)
-    consistency: dict[str, Any] | None = None
-    if attachments_dir is not None:
-        consistency = verify_attachment_consistency(out_db, attachments_dir)
+    consistency = (
+        verify_attachment_consistency(out_db, attachments_dir)
+        if attachments_dir is not None
+        else _check_inline_inventory(out_db)
+    )
 
     ok = (
         stats["integrity_check"] == "ok"
         and stats["foreign_key_errors"] == 0
-        and (consistency is None or consistency["consistent"])
+        and consistency["consistent"]
     )
     manifest: dict[str, Any] = {
         "action": "backup",
@@ -501,14 +514,14 @@ def create_backup(
         "sha256": _sha256_file(out_db),
         "db_stats": stats,
     }
-    if consistency is not None:
+    if attachments_dir is not None or not consistency["consistent"]:
         manifest["attachment_consistency"] = {
             k: v for k, v in consistency.items() if k != "attachments_manifest"
         }
         manifest["attachments_manifest"] = consistency["attachments_manifest"]
 
-    manifest_path = out_db.with_suffix(".manifest.json")
-    manifest_path.write_text(json.dumps(manifest, indent=2), encoding="utf-8")
+    with manifest_path.open("x", encoding="utf-8") as file:
+        json.dump(manifest, file, indent=2)
     return manifest
 
 
@@ -544,7 +557,7 @@ def replay_tombstones(db_path: Path, tombstones_file: Path) -> dict[str, Any]:
             error_details.append(f"line_{line_no}:entry_not_object")
             continue
         kind = entry.get("kind")
-        entity_id = str(entry.get("id", "")).strip()
+        entity_id = entry.get("id")
         if not isinstance(kind, str) or not kind.strip():
             error_details.append(f"line_{line_no}:missing_kind")
             continue
@@ -553,10 +566,10 @@ def replay_tombstones(db_path: Path, tombstones_file: Path) -> dict[str, Any]:
             unsupported_kinds.append(kind_clean)
             error_details.append(f"line_{line_no}:unsupported_tombstone_kind:{kind_clean}")
             continue
-        if not entity_id:
+        if not isinstance(entity_id, str) or not entity_id.strip():
             error_details.append(f"line_{line_no}:missing_id")
             continue
-        entries.append((line_no, kind_clean, entity_id))
+        entries.append((line_no, kind_clean, entity_id.strip()))
 
     if error_details:
         return {
@@ -637,21 +650,38 @@ def verify_restore(
     if not backup_file.is_file():
         raise FileNotFoundError(f"Backup file not found: {backup_file}")
     actual_sha = _sha256_file(backup_file)
-    checksum_ok = expected_sha256 is None or actual_sha == expected_sha256
     failure_reasons: list[str] = []
-    if not checksum_ok:
-        failure_reasons.append("checksum_mismatch")
-
+    digests = [] if expected_sha256 is None else [expected_sha256]
     manifest_attachments = expected_attachments_manifest
-    if attachments_dir is not None and manifest_attachments is None:
-        manifest_path = backup_file.with_suffix(".manifest.json")
-        if manifest_path.is_file():
-            try:
-                loaded = json.loads(manifest_path.read_text(encoding="utf-8"))
-                if isinstance(loaded.get("attachments_manifest"), dict):
-                    manifest_attachments = loaded["attachments_manifest"]
-            except Exception:
-                failure_reasons.append("backup_manifest_unreadable")
+    manifest_path = backup_file.with_suffix(".manifest.json")
+    if manifest_path.is_file():
+        try:
+            loaded = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if not isinstance(loaded, dict) or loaded.get("backup_file") != backup_file.name:
+                raise ValueError
+            if loaded.get("ok") is not True:
+                failure_reasons.append("backup_incomplete")
+            digest = loaded.get("sha256")
+            if not isinstance(digest, str) or not SHA256_RE.fullmatch(digest):
+                raise ValueError
+            digests.append(digest)
+            if "attachments_manifest" in loaded:
+                recorded = loaded["attachments_manifest"]
+                if not isinstance(recorded, dict) or not all(
+                    isinstance(v, str) and SHA256_RE.fullmatch(v) for v in recorded.values()
+                ):
+                    raise ValueError
+                if manifest_attachments is not None and recorded != manifest_attachments:
+                    failure_reasons.append("attachments_manifest_conflict")
+                manifest_attachments = recorded
+        except (OSError, ValueError):
+            failure_reasons.append("backup_manifest_unreadable")
+
+    checksum_ok = bool(digests) and all(actual_sha == value.lower() for value in digests)
+    if not checksum_ok:
+        failure_reasons.append("checksum_mismatch" if digests else "checksum_required")
+    if manifest_attachments and attachments_dir is None:
+        failure_reasons.append("attachments_directory_required")
 
     with tempfile.TemporaryDirectory(prefix="dr018-restore-") as td:
         restored = Path(td) / "restored.sqlite3"
@@ -702,7 +732,9 @@ def verify_restore(
             failure_reasons.append(f"foreign_key_errors:{stats['foreign_key_errors']}")
 
         attachment_report: dict[str, Any] | None = None
-        if attachments_dir is not None:
+        if attachments_dir is None:
+            failure_reasons.extend(_check_inline_inventory(restored)["reasons"])
+        else:
             attachment_report = verify_attachment_consistency(
                 restored, attachments_dir, expected_manifest=manifest_attachments
             )
@@ -778,8 +810,10 @@ def cleanup_storage(
     conn = sqlite3.connect(db_path)
     try:
         inv = collect_attachment_inventory(conn)
-        wal_ckpt = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
-        conn.execute("VACUUM")
+        wal_ckpt = None
+        if not dry_run:
+            wal_ckpt = conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()
+            conn.execute("VACUUM")
     finally:
         conn.close()
     after = _inspect_db(db_path)
@@ -815,7 +849,11 @@ def cleanup_storage(
                         fp.unlink()
                     removed_orphans.append(fp.name)
 
-    ok = after["integrity_check"] == "ok" and len(refusal_reasons) == 0
+    if wal_ckpt and wal_ckpt[0]:
+        refusal_reasons.append("wal_checkpoint_busy")
+    if after["foreign_key_errors"]:
+        refusal_reasons.append("foreign_key_errors")
+    ok = after["integrity_check"] == "ok" and not refusal_reasons
     return {
         "action": "cleanup",
         "ok": ok,

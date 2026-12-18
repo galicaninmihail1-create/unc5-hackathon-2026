@@ -7,6 +7,7 @@ from sqlite3 import Connection, Row
 from uuid import uuid4
 
 from backend.database.store import encode
+from backend.services.discussion_basis import technical_references
 from backend.services.errors import DomainError, not_found
 
 
@@ -69,16 +70,7 @@ def _work_facts(conn: Connection, project: str, task_id: str) -> dict:
         if current and summary and summary.get("confirmation_current")
         else None
     )
-    approved_revisions = [
-        row[0]
-        for row in conn.execute(
-            """SELECT id FROM technical_revisions r
-               WHERE project_id=? AND state='approved' AND EXISTS (
-                   SELECT 1 FROM json_tree(r.data) WHERE atom=?)
-               ORDER BY id""",
-            (project, task_id),
-        )
-    ]
+    approved_revisions = technical_references(conn, project, task_id)
     return {
         "basis": "confirmed_work",
         "task_status": task["status"],
