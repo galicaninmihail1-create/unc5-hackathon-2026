@@ -43,7 +43,14 @@ def main():
         from serve_r06 import app
 
         print(
-            f"HAKAI R08 Atlas | http://127.0.0.1:{port} | Ctrl+C to stop | External AI disabled",
+            (
+                f"HAKAI R08 Atlas | http://127.0.0.1:{port} | Ctrl+C to stop | "
+                + (
+                    "Live AI enabled"
+                    if os.getenv("HAKAI_LIVE_AI", "").strip().lower() in {"1", "true", "yes"}
+                    else "External AI disabled"
+                )
+            ),
             flush=True,
         )
         uvicorn.Server(uvicorn.Config(app, log_level="warning")).run(sockets=[server])

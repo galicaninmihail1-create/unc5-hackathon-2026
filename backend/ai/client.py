@@ -35,7 +35,14 @@ class GigaChatClient:
     def __init__(self, timeout: float = 45, model: str | None = None) -> None:
         self.timeout = timeout
         self.ca_bundle = (os.getenv("GIGACHAT_CA_BUNDLE_FILE") or "").strip()
-        self.credentials = (os.getenv("GIGACHAT_CREDENTIALS") or "").strip()
+        raw_credentials = os.getenv("GIGACHAT_CREDENTIALS")
+        if raw_credentials is not None:
+            self.credentials = raw_credentials.strip()
+            self.use_access_token = False
+        else:
+            self.credentials = (os.getenv("GIGACHAT_API_KEY") or "").strip()
+            self.use_access_token = bool(self.credentials)
+        self.base_url = (os.getenv("GIGACHAT_BASE_URL") or "").strip() or None
         self.scope = (os.getenv("GIGACHAT_SCOPE") or "GIGACHAT_API_PERS").strip()
         self.model = model or (os.getenv("GIGACHAT_MODEL") or "GigaChat-2").strip()
 
@@ -44,15 +51,21 @@ class GigaChatClient:
 
     def _get_sdk_client(self) -> GigaChat:
         """Создает SDK с обязательной проверкой TLS."""
-        return GigaChat(
-            credentials=self.credentials,
-            scope=self.scope,
-            model=self.model,
-            verify_ssl_certs=True,
-            ca_bundle_file=self.ca_bundle or None,
-            timeout=self.timeout,
-            max_retries=0,
-        )
+        kwargs: dict[str, Any] = {
+            "model": self.model,
+            "verify_ssl_certs": True,
+            "ca_bundle_file": self.ca_bundle or None,
+            "timeout": self.timeout,
+            "max_retries": 0,
+        }
+        if self.use_access_token:
+            kwargs["access_token"] = self.credentials
+        else:
+            kwargs["credentials"] = self.credentials
+            kwargs["scope"] = self.scope
+        if self.base_url:
+            kwargs["base_url"] = self.base_url
+        return GigaChat(**kwargs)
 
     @staticmethod
     def _clean_json_string(raw_text: str) -> str:
