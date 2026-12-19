@@ -14,7 +14,7 @@ def main():
         if not 1 <= port <= 65535:
             raise ValueError()
     except ValueError:
-        raise SystemExit("HAKAI_PORT must be a number from 1 to 65535.") from None
+        raise SystemExit("HAKAI_PORT must be a number from 1 to 65535.")
     if (
         not (ROOT / "frontend/dist/index.html").is_file()
         or not (ROOT / "backend/requirements.txt").is_file()
@@ -31,8 +31,7 @@ def main():
         except OSError as exc:
             print(f"HAKAI R08 did NOT start on 127.0.0.1:{port}: {exc}", file=sys.stderr)
             print(
-                "Close the old HAKAI server (Ctrl+C), or select a different HAKAI_PORT. "
-                "See README_R08.md.",
+                "Close the old HAKAI server (Ctrl+C), or select a different HAKAI_PORT. See README_R08.md.",
                 file=sys.stderr,
             )
             return 1
@@ -43,14 +42,7 @@ def main():
         from serve_r06 import app
 
         print(
-            (
-                f"HAKAI R08 Atlas | http://127.0.0.1:{port} | Ctrl+C to stop | "
-                + (
-                    "Live AI enabled"
-                    if os.getenv("HAKAI_LIVE_AI", "").strip().lower() in {"1", "true", "yes"}
-                    else "External AI disabled"
-                )
-            ),
+            f"HAKAI R08 Atlas | http://127.0.0.1:{port} | Ctrl+C to stop | External AI disabled",
             flush=True,
         )
         uvicorn.Server(uvicorn.Config(app, log_level="warning")).run(sockets=[server])

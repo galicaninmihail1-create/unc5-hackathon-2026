@@ -12,3 +12,7 @@ createRoot(document.getElementById('root')).render(
 import "./live.css";
 
 import "./r07.css";
+
+import "./r09.css";
+
+import "./r10.css";

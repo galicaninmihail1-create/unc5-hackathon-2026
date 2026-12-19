@@ -64,7 +64,7 @@ export function startWorld(container,mapId,callbacks,model) {
   function updateTargets() {
     const slots=model.current.slots||{}, sig=JSON.stringify(Object.entries(slots).map(([id,t])=>[id,t.id,t.station]));
     if(sig!==slotKey){slotKey=sig;crystals.sync(slots);choices=crystals.meshes();markerRevision++;markerTime=-1;}
-    people.assign(model.current.members||[]);shadowNeeds=true;needs=true;
+    people.assign(model.current.members||[]);container.dataset.visibleParticipants=String(people.actor.visible?1:0);shadowNeeds=true;needs=true;
   }
   function resize() {
     width=container.clientWidth;
@@ -152,17 +152,17 @@ export function startWorld(container,mapId,callbacks,model) {
     const dt=Math.min(frameGap,85);
     elapsed+=frameGap*.001;lastTime=now;
     const still=reduced.matches;
-    const justMoved=model.current.panelOpen?people.pause(elapsed):people.animate(elapsed,still);
+    const justMoved=model.current.panelOpen?people.pause(elapsed):people.animate(elapsed,still,model.current.previewSpeed||1);
     if(playing!==justMoved||(justMoved&&Math.floor(elapsed*21)!==Math.floor((elapsed-dt*.001)*21)))shadowNeeds=true;
     if (playing!==justMoved){container.dataset.participantMoving=String(justMoved);callbacks.current.onMotion?.(justMoved)}
     if(needs||playing||justMoved) container.dataset.participantElevation=people.actor.position.y.toFixed(2);
     playing=justMoved;
-    const {at,to}=people.state();const dots=trail.draw(at,to,playing);
+    const {at,to,legs}=people.state();const dots=trail.draw(at,to,playing,legs);
     container.dataset.routeDots=String(dots);container.dataset.routeAt=at.toFixed(4);
     container.dataset.routeTarget=to.toFixed(4);
     if(goal.mode==='hero'){
       goal.center.copy(people.actor.position);
-
+      
       goal.center.y+=1.38;
 
       if(model.current.panelOpen&&width>850){

@@ -1,0 +1,5 @@
+/* A tab arrives once when mounted. No looping UI displacement or hidden tabs. */
+@keyframes atlas-panel-in{from{opacity:0;transform:translateY(6px)}to{opacity:1;transform:translateY(0)}}
+@keyframes atlas-map-in{from{opacity:.55}to{opacity:1}}
+@media(prefers-reduced-motion:no-preference){.workspace:not(.workspace--world)>.content-view,.workspace:not(.workspace--world)>.route-view,.workspace:not(.workspace--world)>.journal-view,.sheet[open],.control-popover,.chapter-body,.task-path,.project-create-form{animation:atlas-panel-in .22s cubic-bezier(.2,.7,.24,1) both}.workspace--world .world-viewport{animation:atlas-map-in .24s ease-out both}}
+.team-checkpoints{max-width:760px;margin:26px 0 16px}.team-checkpoints h3{margin:0 0 10px}.team-checkpoints ul{list-style:none;padding:0}.team-checkpoints li{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:12px 0;border-bottom:1px solid #d5dad1}.team-checkpoints small,.team-checkpoints p{color:#65756b}

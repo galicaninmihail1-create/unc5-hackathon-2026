@@ -30,7 +30,7 @@ def collect(v):
 
 ops = json.loads((base / "frontend/src/actions.json").read_text())
 for entries in ops.values():
-    for _title, verb, path, *_opts in entries:
+    for title, verb, path, *opts in entries:
         if verb in ("GET", "DOWNLOAD", "TASKS", "DEFENSE", "DECISION", "UPLOAD"):
             continue
         schema = (

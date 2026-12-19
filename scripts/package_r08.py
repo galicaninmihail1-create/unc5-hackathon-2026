@@ -1,6 +1,4 @@
-"""Reproducible release from allowlisted product files;
-exclude databases, credentials and environments.
-"""
+"""Reproducible release, from the allowlisted product files; exclude databases, credentials and environments."""
 
 import hashlib
 import sys
@@ -38,7 +36,6 @@ for n in [
     "README_R07.md",
     "README_R08.md",
     "scripts/serve_r08.py",
-    "scripts/live_hako_worker.py",
     "scripts/package_r08.py",
     "START_WINDOWS.cmd",
     "START_POSIX.sh",

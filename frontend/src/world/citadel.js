@@ -88,7 +88,7 @@ export function observatory(k) {
   const entry=[-4.72,4.45,4.3],top=[-4.72,6.82,2.215],stop=[-4.72,6.82,1.70];
   const walk=segment('stairs','ward-stair',entry,top,1.75,linen,{steps:11});
   const keepFlight=segment('stairs','keep-east-stair',[4.48,6.82,-.425],[4.48,9.72,-2.615],1.42,ash,{steps:13});
-  segment('stairs','keep-west-stair',[-6.61,6.82,-.425],[-6.61,9.72,-2.615],1.30,ash,{steps:13});
+  const westFlight=segment('stairs','keep-west-stair',[-6.61,6.82,-.425],[-6.61,9.72,-2.615],1.30,ash,{steps:13});
   for(const [x,z,w] of [[-6.55,1.94,1.73],[-.68,1.94,1.45],[2.48,1.94,1.36]])planter(x,6.82,z,w,0x82a28a);
   for(const [x,y,z] of [[-6.62,4.45,6.13],[-3.38,4.45,6.78],[-5.87,4.45,4.68],[-6.90,6.82,1.15],[1.43,6.82,1.58],[4.8,9.72,-3.36],[-7.66,9.72,-3.39],[7.94,4.45,.92]])
     lantern(x,y,z,1.01);
@@ -153,7 +153,7 @@ export function observatory(k) {
   }
   for(const [x,z,s] of [[-13.35,5.28,1.0],[-12.6,6.95,.77],[13.5,2.43,1.09],[12.4,-7.57,.94],[10.7,-8.50,1.04],[-11.84,-7.58,.87]])rock(x,-.12,z,s,s*.57,s*.77,0x789d93,x*.28);
   return {
-    ...castleLandings(k,moat,walk,keepFlight),
+    ...castleLandings(k,moat,walk,keepFlight,westFlight),
     taskPlatform:stop, markers:{'HK-128':[-4.72,8.61,1.43],'HK-134':[8.42,6.05,2.73],'HK-141':[4.23,11.47,-3.47]},
     otherPeople:[[-5.94,2.42,11.88],[-2.84,6.82,-.53]],lead:[5.70,9.72,-3.41],
     target:[-.72,9.86,.30], angle:[20,17.4,39], fit:[15.9,12.92], limits:[18,14,15], boats:[], joins,

@@ -42,7 +42,7 @@ def main():
             return p
 
         def wait(port):
-            for _i in range(120):
+            for i in range(120):
                 try:
                     with socket.create_connection(("127.0.0.1", port), 0.5):
                         return
@@ -125,11 +125,7 @@ def main():
                     page.get_by_role("button", name="Собрать прототип маяка", exact=False).click()
                     page.get_by_role("heading", name="Собрать прототип маяка").wait_for()
 
-                def act(page, label, values=None, checks=None):
-                    if checks is None:
-                        checks = []
-                    if values is None:
-                        values = {}
+                def act(page, label, values={}, checks=[]):
                     page.get_by_role("button", name=label, exact=True).click()
                     form = page.locator("form.action-form")
                     for k, v in values.items():

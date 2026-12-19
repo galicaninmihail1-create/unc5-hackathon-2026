@@ -11,9 +11,7 @@ s = ET.Element(
 )
 
 
-def node(tag, attrs=None, parent=s):
-    if attrs is None:
-        attrs = {}
+def node(tag, attrs={}, parent=s):
     return ET.SubElement(parent, tag, attrs)
 
 

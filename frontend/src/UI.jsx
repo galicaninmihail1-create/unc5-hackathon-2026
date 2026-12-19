@@ -4,3 +4,4 @@ export function Dialog({title,onClose,children,wide=false}){const box=useRef(),c
 export function Notice({error,msg}){return <>{error&&<div role="alert" className="warn">{error}</div>}{msg&&<div role="status" className="note">{msg}</div>}</>}
 export function Empty({children}){return <p className="empty">{children}</p>}
 export function Progress({metric,label='Задачи'}){const val=metric?.percent;return <div className="score"><div><span>{label}</span><b>{val==null?'Нет базы':Math.round(val)+'%'}</b></div><div className="track"><i style={{width:Math.max(0,Math.min(100,val||0))+'%'}}/></div>{metric&&<small>{metric.numerator} из {metric.denominator}</small>}</div>}
+

@@ -1,6 +1,4 @@
-"""Reproducible release from allowlisted product files;
-exclude databases, credentials and environments.
-"""
+"""Reproducible release, from the allowlisted product files; exclude databases, credentials and environments."""
 
 import hashlib
 import sys

@@ -200,7 +200,7 @@ button:focus-visible { outline: 3px solid rgba(48, 59, 64, .55); outline-offset:
   .camera-tools { display: none; }.scene-caption { left: 14px; bottom: 74px; max-width: 185px; line-height: 1.35; }
   .bottom-nav { left: 8px; right: 8px; bottom: 44px; transform: none; height: 58px; justify-content: space-around; border-radius: 15px; }.bottom-nav button { min-width: 48px; flex: 1; padding: 4px; }.bottom-nav button i { font-size: 17px; }
   .statusbar { padding: 0 14px; }.statusbar span:nth-child(2), .statusbar span:nth-child(3) { display: none; }
-  .content-view { padding: 26px 16px 110px; }.view-heading { margin-bottom: 20px; align-items: start; }.view-heading h2 { font-size: 40px; }.quiet-button, .sync-label, .scope-badge { display: none; }
+  .content-view { padding: 26px 16px 110px; }.view-heading { margin-bottom: 20px; align-items: start; }.view-heading h2 { font-size: 40px; }.sync-label, .scope-badge { display: none; }
   .task-row { grid-template-columns: 58px 1fr; gap: 8px; min-height: 78px; }.task-row .status { display: none; }.task-row__main b { font-size: 15px; }.task-row__main small { font-size: 10px; }
   .kanban-grid { gap: 10px; }.kanban-column { padding: 10px; }
   .team-grid { grid-template-columns: 1fr; }.person-card { min-height: 330px; }

@@ -1,6 +1,4 @@
-"""Optional, local-only training environment.
-Uses real HTTP and creates NEW users/projects; never place fixtures in a real project.
-"""
+"""Optional, local-only training environment. Uses real HTTP and creates NEW users/projects; never place fixtures in a real project."""
 
 import secrets
 import sys
@@ -38,6 +36,7 @@ def seed(url):
             "register local training account",
         )
         role_names[k] = {"username": login, "password": password}
+    checks = []
     base.BEGIN = (datetime.now(UTC) + timedelta(days=1)).replace(
         hour=10, minute=0, second=0, microsecond=0
     )
@@ -55,9 +54,7 @@ def seed(url):
             API + "/projects",
             json={
                 "name": "Архипелаг идей · практикум",
-                "description": (
-                    "Учебные данные в настоящем локальном API. Действия сохраняются в SQLite."
-                ),
+                "description": "Учебные данные в настоящем локальном API. Действия сохраняются в SQLite.",
             },
         ),
         201,
@@ -134,7 +131,7 @@ def seed(url):
     req = published["items"][0]["id"]
 
     lobby = require(lead.get(path + "/lobby"), 200, "lobby").json()
-    require(
+    confirmation = require(
         lead.post(
             path + "/lobby/confirm-team",
             json={"expected_version": lobby["lobby_version"], "reason": "Roster checked"},
@@ -176,7 +173,7 @@ def seed(url):
         "concepts",
     ).json()
     chosen, declined = concepts["data"]["concepts"]
-    require(
+    selected = require(
         lead.post(
             path + "/concepts/" + chosen["id"] + "/select",
             headers={"Idempotency-Key": "concept-select"},
@@ -185,7 +182,7 @@ def seed(url):
         200,
         "concept select",
     )
-    require(
+    reconfirmed = require(
         lead.post(
             path + "/working-roles/reconfirm",
             headers={"Idempotency-Key": "roles-reconfirm"},
@@ -289,7 +286,7 @@ def seed(url):
         200,
         "plan draft",
     ).json()
-    require(
+    approved = require(
         lead.post(
             path + "/plan/approve",
             headers={"Idempotency-Key": "plan-approve"},
@@ -298,7 +295,7 @@ def seed(url):
         200,
         "plan approve",
     ).json()
-    require(lead.get(path + "/plan"), 200, "plan state").json()
+    state = require(lead.get(path + "/plan"), 200, "plan state").json()
     lead.close()
     member.close()
     return role_names

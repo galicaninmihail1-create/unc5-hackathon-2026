@@ -87,8 +87,8 @@ export function modeling(scene) {
       const x=a[0]+dx*f,z=a[2]+dz*f;
       // Identical widths and no overhang at the endpoints: the adjoining
       // walking surface uses the same port height and exactly the same edge.
-      box(x,y-.23,z,w,.30,run,palette[0],yaw);
-      box(x,y-.04,z,w,.08,run,palette[1],yaw);
+      box(x,y-.23,z,w,.30,run+.004,palette[0],yaw);
+      box(x,y-.04,z,w,.08,run+.004,palette[1],yaw);
       points.push(vec(a[0]+dx*i/n,y,a[2]+dz*i/n));
       points.push(vec(a[0]+dx*(i+1)/n,y,a[2]+dz*(i+1)/n));
     }

@@ -130,7 +130,7 @@ export function harbor(k) {
   beam([-12.86,.46,8.80],[-13.35,.20,9.15],.033,0xb89571,{cast:false});
   beam([7.68,.43,7.38],[8.17,.18,7.47],.030,0xb89571,{cast:false});
   return {
-    ...harborLandings(k,westFlight,frontFlight,pierFlight), taskPlatform:designStop,
+    ...harborLandings(k,westFlight,frontFlight,pierFlight,beaconFlight), taskPlatform:designStop,
     markers:{'HK-128':[-10.42,2.90,2.2],'HK-134':[7.48,2.69,5.15],'HK-141':[13.08,4.81,-3.16]},
     otherPeople:[[-11.72,1.24,3.04],[4.48,.91,4.47]],lead:[-8.91,1.24,4.18],
     target:[-.5,2.3,.80], angle:[16.5,18.2,36], fit:[18.9,8.45], limits:[18,7,13], boats, joins, inspections:{
@@ -174,9 +174,17 @@ export function garden(k) {
   slab(-.39,.23,11.05,11.38,.88,1.10,lilac,false);
   const riseD=stairs([-.08,11.38,.14],[2.25,13.62,1.29],1.19,honey,10);
   const riseE=stairs([3.72,13.62,.20],[2.72,15.27,-1.53],1.22,cream,8);
-  stairs([-1.83,15.27,-2.19],[-.96,17.05,-.97],1.11,petal,8);
+  const riseF=stairs([-1.83,15.27,-2.19],[-.96,17.05,-.97],1.11,petal,8);
   slab(-.96,-.99,16.75,17.05,1.18,1.34,lilac,false);
-  stairs([-.48,17.05,-.98],[.18,19.24,-.05],1.11,cream,10);
+  const riseG=stairs([-.48,17.05,-.98],[.18,19.24,-.05],1.11,cream,10);
+  // The original inner stairs disappear beneath the pavilion's solid core.
+  // An external folded stair rises along the east face, like a garden loggia.
+  slab(3.23,-2.75,14.95,15.27,.40,1.02,petal,false);
+  const ascent1=stairs([3.43,15.27,-2.75],[5.15,17.13,-2.75],1.02,petal,9);
+  slab(5.66,-2.75,16.79,17.13,1.02,1.02,lilac,false);
+  const ascent2=stairs([5.65,17.13,-2.24],[5.65,19.24,-.535],1.02,honey,10);
+  slab(4.60,-.04,18.86,19.24,3.10,.99,cream,false);
+  // The return landing is cantilevered; the two flights and its walkable slab stay intact.
   for(const [x,y,z] of [[-8.55,7.12,2.29],[-.73,11.38,.23],[2.72,15.27,-1.53],[-.96,17.05,-.99]]){
     // Slender ceramic brackets visually bear the stair corners.
     spindle(k,x,z,y-1.42,y-.14,.29,.43,6,0xcea097,.10);
@@ -227,7 +235,7 @@ export function garden(k) {
   bench(-7.88,5.68,5.43,.89);
   const start=[-7.62,5.68,5.22];
   return {
-    ...gardenLandings(k,riseA,riseB,riseC,riseD,riseE),taskPlatform:stop,
+    ...gardenLandings(k,riseA,riseB,riseC,riseD,riseE,ascent1,ascent2),taskPlatform:stop,
     markers:{'HK-128':[-4.78,10.54,2.03],'HK-134':[5.2,15.14,2.70],'HK-141':[-.50,17.03,-3.12]},
     otherPeople:[[-6.50,5.68,3.34],[-5.85,8.84,2.85]],lead:[3.92,13.62,3.05],
     target:[-.1,13.0,-.13], angle:[19.5,11.5,37],fit:[11.15,13.76],limits:[12,11,11], boats:[],waterspots:[],

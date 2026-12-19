@@ -52,6 +52,8 @@ Team = Annotated[list[TeamMember], Field(max_length=50)]
 
 
 class ProjectCreate(Model):
+    # Stored in the existing project JSON. Old records use harbor without migration.
+    world_id: Literal["harbor", "garden", "observatory"] = "harbor"
     event: EventDetails = Field(default_factory=EventDetails)
     name: Title
     description: Text = ""

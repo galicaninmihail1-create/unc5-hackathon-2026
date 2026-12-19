@@ -70,7 +70,13 @@ class _LiveDemoProvider:
 
 
 async def main() -> None:
-    os.environ.setdefault("DATABASE_PATH", str(ROOT / "run" / "local.sqlite3"))
+    if os.getenv("HAKAI_LIVE_AI", "").strip().lower() not in {"1", "true", "yes"}:
+        raise SystemExit("Set HAKAI_LIVE_AI=1 only for an isolated synthetic demo.")
+    # This upstream demo adapter is not the production consent path.
+    # Never point it at the standard local workspace or a team database.
+    run = ROOT / "run"
+    run.mkdir(exist_ok=True)
+    os.environ["DATABASE_PATH"] = str(run / "live-demo.sqlite3")
     settings = Settings.from_env()
     if not settings.case_ai_available():
         raise SystemExit(
